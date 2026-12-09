@@ -3,39 +3,10 @@
 
 use core::f64::consts::TAU;
 
-use button_look_contract::{Aura, Srgb};
+use button_look_contract::Aura;
 
 /// The point size of the symbol. The contract scales it with `SymbolScale`.
 pub(crate) const SYMBOL_POINT_SIZE: f64 = 24.0;
-
-/// Turns the hue of `color` by `degrees` and keeps its luminance, as the
-/// CSS `hue-rotate` filter does. Each channel stays in 0..=1.
-pub(crate) fn hue_rotated(color: Srgb, degrees: f64) -> Srgb {
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    let mix = |r: [f64; 3], g: [f64; 3], b: [f64; 3]| {
-        let weight = |k: [f64; 3]| k[2].mul_add(sin, k[1].mul_add(cos, k[0]));
-        weight(b)
-            .mul_add(color.b, weight(r).mul_add(color.r, weight(g) * color.g))
-            .clamp(0.0, 1.0)
-    };
-    Srgb {
-        r: mix(
-            [0.213, 0.787, -0.213],
-            [0.715, -0.715, -0.715],
-            [0.072, -0.072, 0.928],
-        ),
-        g: mix(
-            [0.213, -0.213, 0.143],
-            [0.715, 0.285, 0.140],
-            [0.072, -0.072, -0.283],
-        ),
-        b: mix(
-            [0.213, -0.213, -0.787],
-            [0.715, -0.715, 0.715],
-            [0.072, 0.928, 0.072],
-        ),
-    }
-}
 
 /// Gives the superformula radius of `aura` at `angle`, with `a = b = 1` and
 /// `n3 = n2`.
@@ -95,37 +66,12 @@ pub(crate) fn burst_shape(serial: u64) -> (u32, f64, f64) {
 
 #[cfg(test)]
 mod tests {
-    use button_look_contract::{Aura, Srgb};
+    use button_look_contract::Aura;
 
-    use super::{aura_outline, aura_radius, burst_shape, gradient_points, hue_rotated};
+    use super::{aura_outline, aura_radius, burst_shape, gradient_points};
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-6
-    }
-
-    #[test]
-    fn hue_rotation_keeps_gray_and_turns_color() {
-        let gray = hue_rotated(
-            Srgb {
-                r: 0.5,
-                g: 0.5,
-                b: 0.5,
-            },
-            90.0,
-        );
-        assert!(
-            close(gray.r, 0.5) && close(gray.g, 0.5) && close(gray.b, 0.5),
-            "gray has no hue to turn"
-        );
-        let red = hue_rotated(
-            Srgb {
-                r: 1.0,
-                g: 0.0,
-                b: 0.0,
-            },
-            120.0,
-        );
-        assert!(red.g > red.r, "red turns toward green");
     }
 
     #[test]

@@ -79,6 +79,7 @@ dependencies = [
 name = "button-look-adapters"
 version = "0.0.0"
 dependencies = [
+ "button-look",
  "button-look-contract",
  "libtest-mimic",
  "objc2",

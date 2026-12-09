@@ -40,7 +40,7 @@ use super::geometry::{
 use super::menu::context_menu;
 use super::render::{
     Burst, LoopTargets, animation_keys, aura_layer, burst, burst_size, end_symbol_effects,
-    fade_opacity, gradient_layer, jump_to, ns_color, paint_aura, paint_gradient,
+    fade_opacity, gradient_layer, jump_to, ns_color, paint_aura, paint_gradient, paint_shadow,
     play_symbol_effect, replace_symbol, scale_about_center, shown_transform, spring_to, start_loop,
     stop_loops,
 };
@@ -389,6 +389,10 @@ impl ButtonView {
             glyph.srgb,
             ivars.stage.bounds().size,
         );
+        if let Some(layer) = ivars.symbol.layer() {
+            // The shadow lifts the white glyph off a light background at rest.
+            paint_shadow(&layer, palette.glyph_shadow, !hovered, seconds);
+        }
         ivars
             .symbol
             .setContentTintColor(Some(&ns_color(glyph.srgb, 1.0)));

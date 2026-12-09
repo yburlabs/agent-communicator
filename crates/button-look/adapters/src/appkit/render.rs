@@ -8,7 +8,8 @@
 
 use core::f64::consts::{PI, TAU};
 
-use button_look_contract::{Aura, Color, Loop, LoopKind, Spring, Srgb, SymbolEffect};
+use button_look::hue_drift_frames;
+use button_look_contract::{Aura, Color, Loop, LoopKind, Shadow, Spring, Srgb, SymbolEffect};
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -28,7 +29,7 @@ use objc2_symbols::{
     NSSymbolVariableColorEffect, NSSymbolWiggleEffect,
 };
 
-use super::style::{aura_outline, gradient_points, hue_rotated};
+use super::style::{aura_outline, gradient_points};
 
 /// The animation key of the hover spring.
 const HOVER_KEY: &str = "hover";
@@ -119,11 +120,38 @@ pub(crate) fn fade_opacity(layer: &CALayer, to: f32, seconds: f64) {
     // SAFETY: the presentation layer is a read-only copy of what is on screen.
     let shown = unsafe { layer.presentationLayer() };
     let from = shown.map_or_else(|| layer.opacity(), |shown| shown.opacity());
-    let animation = CABasicAnimation::animationWithKeyPath(Some(ns_string!("opacity")));
+    layer.setOpacity(to);
+    fade_number(layer, ns_string!("opacity"), from, to, seconds);
+}
+
+/// Adds a fade of the number at `key_path` from `from` to `to`. The caller
+/// has set the model value to `to`.
+fn fade_number(layer: &CALayer, key_path: &NSString, from: f32, to: f32, seconds: f64) {
+    if seconds <= 0.0 {
+        return;
+    }
+    let animation = CABasicAnimation::animationWithKeyPath(Some(key_path));
     animation.setDuration(seconds);
     set_range(&animation, &NSNumber::new_f32(from), &NSNumber::new_f32(to));
-    layer.setOpacity(to);
-    layer.addAnimation_forKey(&animation, Some(ns_string!("fade")));
+    layer.addAnimation_forKey(&animation, Some(key_path));
+}
+
+/// Draws the glyph shadow of `shadow`, faded in `seconds` to its full
+/// opacity if `visible`, or to none.
+pub(crate) fn paint_shadow(layer: &CALayer, shadow: Shadow, visible: bool, seconds: f64) {
+    layer.setShadowColor(Some(&cg_color(shadow.color.srgb, 1.0)));
+    layer.setShadowRadius(shadow.radius_pt);
+    layer.setShadowOffset(CGSize::new(0.0, shadow.offset_y_pt));
+    // SAFETY: the presentation layer is a read-only copy of what is on screen.
+    let shown = unsafe { layer.presentationLayer() };
+    let from = shown.map_or_else(|| layer.shadowOpacity(), |shown| shown.shadowOpacity());
+    let to = if visible {
+        NSNumber::new_f64(shadow.alpha.clamp(0.0, 1.0)).as_f32()
+    } else {
+        0.0
+    };
+    layer.setShadowOpacity(to);
+    fade_number(layer, ns_string!("shadowOpacity"), from, to, seconds);
 }
 
 /// Builds the gradient layer that tints the circle.
@@ -135,13 +163,10 @@ pub(crate) fn gradient_layer(size: CGSize) -> Retained<CAGradientLayer> {
     gradient
 }
 
-/// The colors of `stops` with the hue turned by `degrees`, as an array of
-/// `CGColor` objects.
-fn gradient_colors(stops: &[Color; 3], degrees: f64) -> Retained<NSArray> {
-    let colors: Vec<Retained<CGColor>> = stops
-        .iter()
-        .map(|stop| cg_color(hue_rotated(stop.srgb, degrees), 1.0))
-        .collect();
+/// The colors of `stops` as an array of `CGColor` objects.
+fn gradient_colors(stops: &[Color; 3]) -> Retained<NSArray> {
+    let colors: Vec<Retained<CGColor>> =
+        stops.iter().map(|stop| cg_color(stop.srgb, 1.0)).collect();
     let objects: Vec<&AnyObject> = colors.iter().map(|color| as_object(color)).collect();
     NSArray::from_slice(&objects)
 }
@@ -154,7 +179,7 @@ pub(crate) fn paint_gradient(
     angle: f64,
     seconds: f64,
 ) {
-    let colors = gradient_colors(stops, 0.0);
+    let colors = gradient_colors(stops);
     if seconds > 0.0 {
         // SAFETY: the presentation layer is a read-only copy of what is on screen.
         let shown = unsafe { gradient.presentationLayer() };
@@ -318,9 +343,9 @@ pub(crate) fn start_loop(targets: &LoopTargets<'_>, index: usize, motion: Loop) 
             targets.glyph.addAnimation_forKey(&animation, Some(&key));
         }
         LoopKind::HueDrift => {
-            let values: Vec<Retained<AnyObject>> = [0.0, amp, 0.0, -amp, 0.0]
+            let values: Vec<Retained<AnyObject>> = hue_drift_frames(targets.stops, amp)
                 .iter()
-                .map(|turn| object(gradient_colors(targets.stops, *turn)))
+                .map(|frame| object(gradient_colors(frame)))
                 .collect();
             let animation = keyframes(ns_string!("colors"), &values, motion.period_s);
             targets.gradient.addAnimation_forKey(&animation, Some(&key));

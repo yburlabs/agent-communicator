@@ -3,7 +3,7 @@
 use button_look_adapters::appkit::LookSource;
 use button_look_contract::{
     Animation, Aura, ButtonLook, Color, Glyph, Harmony, Loop, LoopKind, Material, Oklch, Palette,
-    Spring, Srgb, SymbolEffect, SymbolRendering, SymbolScale, SymbolWeight,
+    Shadow, Spring, Srgb, SymbolEffect, SymbolRendering, SymbolScale, SymbolWeight,
 };
 
 /// Gives test looks in a cycle that covers every loop kind.
@@ -120,6 +120,12 @@ pub(crate) fn look(serial: u64) -> ButtonLook {
             gradient_angle_deg: 30.0,
             glyph_rest: gray(0.1),
             glyph_hover: gray(0.95),
+            glyph_shadow: Shadow {
+                color: gray(0.1),
+                alpha: 0.35,
+                radius_pt: 2.0,
+                offset_y_pt: -1.0,
+            },
         },
         material: Material {
             rest_tint_alpha: 0.24,
