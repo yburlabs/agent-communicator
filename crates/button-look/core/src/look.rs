@@ -33,29 +33,23 @@ use button_look_contract::{
 };
 use core::f64::consts::TAU;
 
-const WEIGHTS: [SymbolWeight; 9] = [
-    SymbolWeight::UltraLight,
-    SymbolWeight::Thin,
-    SymbolWeight::Light,
+/// Regular to heavy: lighter strokes vanish on the glass.
+const WEIGHTS: [SymbolWeight; 5] = [
     SymbolWeight::Regular,
     SymbolWeight::Medium,
     SymbolWeight::Semibold,
     SymbolWeight::Bold,
     SymbolWeight::Heavy,
-    SymbolWeight::Black,
 ];
-const RENDERINGS: [SymbolRendering; 4] = [
+/// No multicolor: most symbols draw it in black or in their own colors,
+/// which ignore the palette.
+const RENDERINGS: [SymbolRendering; 3] = [
     SymbolRendering::Monochrome,
     SymbolRendering::Hierarchical,
     SymbolRendering::Palette,
-    SymbolRendering::Multicolor,
 ];
 const SCALES: [SymbolScale; 3] = [SymbolScale::Small, SymbolScale::Medium, SymbolScale::Large];
-const HARMONIES: [Harmony; 3] = [
-    Harmony::Analogous,
-    Harmony::SplitComplementary,
-    Harmony::Triadic,
-];
+const HARMONIES: [Harmony; 3] = [Harmony::Tonal, Harmony::Analogous, Harmony::Wide];
 const EFFECTS: [SymbolEffect; 6] = [
     SymbolEffect::Bounce,
     SymbolEffect::Pulse,
@@ -208,31 +202,24 @@ fn aura(digit: u64) -> Option<Aura> {
     let symmetry = 3 + u8::try_from(parts.take(AURA_SYMMETRIES)).unwrap_or(0);
     Some(Aura {
         symmetry,
-        n1: parts.level(LEVELS, 2.0, 8.0),
-        n2: parts.level(LEVELS, 2.0, 8.0),
-        opacity: parts.level(AURA_OPACITIES, 0.12, 0.30),
+        n1: parts.level(LEVELS, 6.0, 12.0),
+        n2: parts.level(LEVELS, 2.0, 4.0),
+        opacity: parts.level(AURA_OPACITIES, 0.06, 0.16),
     })
 }
 
 fn palette(hue: f64, digits: &mut Digits) -> Palette {
     let harmony = digits.pick(&HARMONIES, Harmony::Analogous);
     let width = digits.take(LEVELS);
-    // Each list is in gradient order, with the base hue first. Far hues
-    // get less chroma, so a long sweep stays soft, not a rainbow.
-    let (hues, rest_cap, hover_cap) = match harmony {
-        Harmony::Analogous => {
-            let o = grid(width, LEVELS, 12.0, 26.0);
-            ([hue, hue + o, 2.0f64.mul_add(o, hue)], 0.12, 0.19)
-        }
-        Harmony::SplitComplementary => {
-            let o = grid(width, LEVELS, 16.0, 30.0);
-            ([hue, hue + 180.0 - o, hue + 180.0 + o], 0.09, 0.14)
-        }
-        Harmony::Triadic => {
-            let o = grid(width, LEVELS, 110.0, 130.0);
-            ([hue, hue + o, 2.0f64.mul_add(o, hue)], 0.07, 0.10)
-        }
+    // Each list is in gradient order, with the base hue first. Every hue
+    // turns the same way and the sweep stays under 100 degrees, so the
+    // gradient never becomes a rainbow. Wider sweeps get less chroma.
+    let (offset, rest_cap, hover_cap, rest_step, hover_step) = match harmony {
+        Harmony::Tonal => (grid(width, LEVELS, 3.0, 8.0), 0.12, 0.19, 0.045, 0.05),
+        Harmony::Analogous => (grid(width, LEVELS, 12.0, 26.0), 0.12, 0.19, 0.03, 0.04),
+        Harmony::Wide => (grid(width, LEVELS, 32.0, 46.0), 0.10, 0.16, 0.02, 0.03),
     };
+    let hues = [hue, hue + offset, 2.0f64.mul_add(offset, hue)];
     let hues = hues.map(wrap);
     let gradient_angle_deg = grid(digits.take(ANGLES), ANGLES, 0.0, 360.0 - 360.0 / 32.0);
     let rest_stops = stops(
@@ -241,7 +228,7 @@ fn palette(hue: f64, digits: &mut Digits) -> Palette {
             digit: digits.take(FINE),
             usual: (0.72, 0.86),
             warm: (0.86, 0.92),
-            step: 0.03,
+            step: rest_step,
         },
         &Band {
             digit: digits.take(FINE),
@@ -257,7 +244,7 @@ fn palette(hue: f64, digits: &mut Digits) -> Palette {
             digit: digits.take(FINE),
             usual: (0.58, 0.74),
             warm: (0.80, 0.88),
-            step: 0.04,
+            step: hover_step,
         },
         &Band {
             digit: digits.take(FINE),
@@ -420,9 +407,9 @@ mod tests {
 
     /// Every radix that `look_for` reads, in order.
     pub(crate) const RADICES: [u64; 20] = [
-        9,         // weight
+        5,         // weight
         2,         // filled
-        4,         // rendering
+        3,         // rendering
         3,         // scale
         AURA,      // aura
         3,         // harmony

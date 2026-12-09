@@ -46,6 +46,7 @@ pub struct Glyph {
 }
 
 /// The stroke weight of an SF Symbol, from the thinnest to the heaviest.
+/// The generator uses only `Regular` to `Heavy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SymbolWeight {
     /// `NSFont.Weight.ultraLight`.
@@ -68,7 +69,7 @@ pub enum SymbolWeight {
     Black,
 }
 
-/// How an SF Symbol uses colors.
+/// How an SF Symbol uses colors. The generator never uses `Multicolor`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SymbolRendering {
     /// One color: the glyph color of the current state.
@@ -101,11 +102,11 @@ pub enum SymbolScale {
 pub struct Aura {
     /// The symmetry `m`: the number of lobes, 3 to 8.
     pub symmetry: u8,
-    /// The exponent `n1`, 2 to 8.
+    /// The exponent `n1`, 6 to 12.
     pub n1: f64,
-    /// The exponents `n2` and `n3`, which are equal, 2 to 8.
+    /// The exponents `n2` and `n3`, which are equal, 2 to 4.
     pub n2: f64,
-    /// The opacity of the shape over the glass, 0.12 to 0.30.
+    /// The opacity of the shape over the glass, 0.06 to 0.16.
     pub opacity: f64,
 }
 
@@ -140,16 +141,16 @@ pub struct Srgb {
     pub b: f64,
 }
 
-/// The color harmony of the gradient stops.
+/// The color harmony of the gradient stops. In each one the 3 hues turn
+/// the same way from the base hue, and the sweep stays under 100 degrees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Harmony {
-    /// Hues near the base hue.
+    /// Nearly one hue: steps of 3 to 8 degrees, with more lightness change.
+    Tonal,
+    /// Neighbour hues: steps of 12 to 26 degrees.
     Analogous,
-    /// The base hue and the 2 hues next to its complement, at a lower
-    /// chroma.
-    SplitComplementary,
-    /// 3 hues about 120 degrees apart, at a lower chroma.
-    Triadic,
+    /// A wider sweep: steps of 32 to 46 degrees, at a lower chroma.
+    Wide,
 }
 
 /// The colors of the button.

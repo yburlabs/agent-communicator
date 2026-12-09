@@ -61,7 +61,7 @@ fn look_ok(look: &ButtonLook) {
         color_ok(stop);
     }
     for stop in palette.rest_stops {
-        within(stop.oklch.l, 0.69, 0.95, "a rest lightness");
+        within(stop.oklch.l, 0.67, 0.97, "a rest lightness");
         within(stop.oklch.c, 0.0, 0.12, "a rest chroma");
     }
     assert!(
@@ -76,7 +76,7 @@ fn look_ok(look: &ButtonLook) {
     );
     within(shadow.alpha, 0.2, 0.6, "the shadow alpha");
     for stop in palette.hover_stops {
-        within(stop.oklch.l, 0.54, 0.92, "a hover lightness");
+        within(stop.oklch.l, 0.51, 0.95, "a hover lightness");
         within(stop.oklch.c, 0.0, 0.19, "a hover chroma");
         assert!(
             contrast(palette.glyph_hover, stop) >= 3.0,
@@ -140,8 +140,8 @@ fn glyph_ok(look: &ButtonLook) {
             "aura symmetry {}",
             aura.symmetry
         );
-        within(aura.n1, 2.0, 8.0, "aura n1");
-        within(aura.n2, 2.0, 8.0, "aura n2");
+        within(aura.n1, 6.0, 12.0, "aura n1");
+        within(aura.n2, 2.0, 4.0, "aura n2");
     }
     assert!(
         [".circle", ".square", ".rectangle", ".app"]
