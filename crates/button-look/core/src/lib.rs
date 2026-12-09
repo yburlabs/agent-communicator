@@ -8,8 +8,11 @@
 //! serial always give the same look. No 2 serials give the same look, and
 //! 2 neighbours always differ in hue, symbol and loop kind.
 
+#![forbid(unsafe_code)]
+
 mod color;
 mod drift;
+mod gradient;
 mod look;
 mod permute;
 mod symbols;
@@ -37,6 +40,17 @@ pub fn rotated(color: Color, degrees: f64) -> Color {
 #[must_use]
 pub fn hue_drift_frames(stops: &[Color; 3], amplitude: f64) -> [[Color; 3]; 9] {
     drift::frames(stops, amplitude)
+}
+
+/// `N` colors in `OKLCH` along the path stop 0, stop 1, stop 2.
+///
+/// Draw a gradient with these colors, not with the 3 stops: Core
+/// Animation blends in sRGB, where far hues meet in mud. Lightness and
+/// chroma run in a line, and the hue takes the shorter arc. About 7
+/// colors are enough.
+#[must_use]
+pub fn gradient_colors<const N: usize>(stops: &[Color; 3]) -> [Color; N] {
+    gradient::colors(stops)
 }
 
 /// Take the next serial from the ledger and return its look.

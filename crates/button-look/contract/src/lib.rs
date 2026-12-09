@@ -7,6 +7,8 @@
 //! colors, its glass and its motion. Each click gets a new look. No two
 //! serials give the same look.
 
+#![forbid(unsafe_code)]
+
 use core::fmt;
 
 /// The full look of the button for one click.
@@ -143,9 +145,10 @@ pub struct Srgb {
 pub enum Harmony {
     /// Hues near the base hue.
     Analogous,
-    /// The base hue and the 2 hues next to its complement.
+    /// The base hue and the 2 hues next to its complement, at a lower
+    /// chroma.
     SplitComplementary,
-    /// 3 hues about 120 degrees apart.
+    /// 3 hues about 120 degrees apart, at a lower chroma.
     Triadic,
 }
 
@@ -154,10 +157,12 @@ pub enum Harmony {
 pub struct Palette {
     /// The rule that placed the stop hues.
     pub harmony: Harmony,
-    /// The 3 gradient stops of the glass tint at rest. Draw them with the
-    /// alpha `Material::rest_tint_alpha`.
+    /// The 3 gradient stops of the glass tint at rest, in gradient order.
+    /// Draw them with the alpha `Material::rest_tint_alpha`, through the
+    /// samples of `button_look::gradient_colors`.
     pub rest_stops: [Color; 3],
-    /// The 3 gradient stops of the opaque fill on hover.
+    /// The 3 gradient stops of the opaque fill on hover, in gradient order.
+    /// Draw them through the samples of `button_look::gradient_colors`.
     pub hover_stops: [Color; 3],
     /// The direction of the gradient in degrees, 0 up to 360.
     pub gradient_angle_deg: f64,
@@ -166,8 +171,8 @@ pub struct Palette {
     pub glyph_rest: Color,
     /// The soft shadow under the glyph at rest. Draw no shadow on hover.
     pub glyph_shadow: Shadow,
-    /// The glyph color on hover. Its contrast to each hover stop is at
-    /// least 3:1.
+    /// The glyph color on hover. Its contrast to each of 7 gradient
+    /// samples of the hover stops is at least 3:1.
     pub glyph_hover: Color,
 }
 
@@ -268,8 +273,9 @@ pub enum LoopKind {
     /// Scale the button by 1 ± `amplitude`, 0.02 to 0.06.
     Pulse,
     /// Turn the hue of every hover stop by ± `amplitude` degrees, at most
-    /// 40. Draw it with the frames of `button_look::hue_drift_frames`: the
-    /// glyph contrast is at least 3:1 at each frame.
+    /// 40. Draw it with the frames of `button_look::hue_drift_frames`, each
+    /// through `button_look::gradient_colors`. The glyph contrast is at
+    /// least 3:1 at each frame.
     HueDrift,
     /// Turn the gradient direction by ± `amplitude` degrees, 30 to 90.
     GradientSway,

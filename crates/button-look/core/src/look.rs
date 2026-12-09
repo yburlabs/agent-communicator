@@ -24,6 +24,7 @@
 
 use crate::color::{color, contrast, max_chroma};
 use crate::drift;
+use crate::gradient;
 use crate::permute::{high32, mix64, permute64, spread};
 use crate::symbols::SYMBOLS;
 use button_look_contract::{
@@ -216,35 +217,55 @@ fn aura(digit: u64) -> Option<Aura> {
 fn palette(hue: f64, digits: &mut Digits) -> Palette {
     let harmony = digits.pick(&HARMONIES, Harmony::Analogous);
     let width = digits.take(LEVELS);
-    let hues = match harmony {
+    // Each list is in gradient order, with the base hue first. Far hues
+    // get less chroma, so a long sweep stays soft, not a rainbow.
+    let (hues, rest_cap, hover_cap) = match harmony {
         Harmony::Analogous => {
-            let o = grid(width, LEVELS, 24.0, 40.0);
-            [hue, hue + o, hue - o]
+            let o = grid(width, LEVELS, 12.0, 26.0);
+            ([hue, hue + o, 2.0f64.mul_add(o, hue)], 0.12, 0.19)
         }
         Harmony::SplitComplementary => {
-            let o = grid(width, LEVELS, 20.0, 36.0);
-            [hue, hue + 180.0 + o, hue + 180.0 - o]
+            let o = grid(width, LEVELS, 16.0, 30.0);
+            ([hue, hue + 180.0 - o, hue + 180.0 + o], 0.09, 0.14)
         }
         Harmony::Triadic => {
             let o = grid(width, LEVELS, 110.0, 130.0);
-            [hue, hue + o, hue - o]
+            ([hue, hue + o, 2.0f64.mul_add(o, hue)], 0.07, 0.10)
         }
-    }
-    .map(wrap);
+    };
+    let hues = hues.map(wrap);
     let gradient_angle_deg = grid(digits.take(ANGLES), ANGLES, 0.0, 360.0 - 360.0 / 32.0);
     let rest_stops = stops(
         hues,
-        digits.level(FINE, 0.72, 0.86),
-        0.03,
-        digits.level(FINE, 0.40, 0.80),
-        0.12,
+        &Band {
+            digit: digits.take(FINE),
+            usual: (0.72, 0.86),
+            warm: (0.86, 0.92),
+            step: 0.03,
+        },
+        &Band {
+            digit: digits.take(FINE),
+            usual: (0.40, 0.80),
+            warm: (0.60, 0.90),
+            step: 0.0,
+        },
+        rest_cap,
     );
     let hover_stops = stops(
         hues,
-        digits.level(FINE, 0.58, 0.74),
-        0.04,
-        digits.level(FINE, 0.55, 0.95),
-        0.19,
+        &Band {
+            digit: digits.take(FINE),
+            usual: (0.58, 0.74),
+            warm: (0.80, 0.88),
+            step: 0.04,
+        },
+        &Band {
+            digit: digits.take(FINE),
+            usual: (0.55, 0.95),
+            warm: (0.75, 0.98),
+            step: 0.0,
+        },
+        hover_cap,
     );
     Palette {
         harmony,
@@ -258,22 +279,62 @@ fn palette(hue: f64, digits: &mut Digits) -> Palette {
             radius_pt: 3.0,
             offset_y_pt: -1.0,
         },
-        glyph_hover: glyph_color(&hover_stops, hue),
+        glyph_hover: glyph_color(&gradient::colors::<GRADIENT_SAMPLES>(&hover_stops), hue),
     }
 }
 
-/// 3 stops at lightness `l`, `l + step` and `l - step`. Each chroma is
-/// `share` of the most that its gamut allows, never above `cap`. The
-/// share keeps each level distinct: the look never clips a color.
-fn stops(hues: [f64; 3], l: f64, step: f64, share: f64, cap: f64) -> [Color; 3] {
+/// How many gradient samples the glyph contrast is checked against.
+const GRADIENT_SAMPLES: usize = 7;
+
+/// One digit of lightness or chroma share, and its range. Warm hues (about
+/// 25 to 135 degrees: orange, yellow, yellow-green) turn olive or brown
+/// when dark or dull, so they get the `warm` range.
+struct Band {
+    digit: u64,
+    usual: (f64, f64),
+    warm: (f64, f64),
+    step: f64,
+}
+
+impl Band {
+    /// The value at warmth `w`. The range depends only on the hues, which
+    /// the look shows, so each digit stays distinct.
+    fn at(&self, w: f64) -> f64 {
+        let low = (self.warm.0 - self.usual.0).mul_add(w, self.usual.0);
+        let high = (self.warm.1 - self.usual.1).mul_add(w, self.usual.1);
+        grid(self.digit, FINE, low, high)
+    }
+}
+
+/// 1 at hue 80 (yellow-orange), falling smoothly to 0 at 55 degrees away.
+fn warmth(h: f64) -> f64 {
+    let d = (h - 80.0).rem_euclid(360.0);
+    let d = d.min(360.0 - d);
+    if d >= 55.0 {
+        0.0
+    } else {
+        f64::midpoint(1.0, (core::f64::consts::PI * d / 55.0).cos())
+    }
+}
+
+/// 3 stops at lightness `l`, `l + step` and `l - step`. Each chroma is a
+/// share of the most that its gamut allows, never above `cap`. The share
+/// keeps each level distinct: the look never clips a color.
+fn stops(hues: [f64; 3], lightness: &Band, share: &Band, cap: f64) -> [Color; 3] {
     let [h0, h1, h2] = hues;
-    [(l, h0), (l + step, h1), (l - step, h2)]
-        .map(|(l, h)| color(l, share * max_chroma(l, h).min(cap), h))
+    let step = lightness.step;
+    // The warmest hue lifts the whole palette, so the stops stay close in
+    // lightness and one glyph color reads on all of them.
+    let w = hues.iter().copied().map(warmth).fold(0.0, f64::max);
+    [(h0, 0.0), (h1, step), (h2, -step)].map(|(h, offset)| {
+        let l = lightness.at(w) + offset;
+        color(l, share.at(warmth(h)) * max_chroma(l, h).min(cap), h)
+    })
 }
 
 /// White or a dark ink of the base hue: the one with the higher contrast
-/// to the weakest stop.
-fn glyph_color(stops: &[Color; 3], hue: f64) -> Color {
+/// to the weakest color.
+fn glyph_color<const N: usize>(stops: &[Color; N], hue: f64) -> Color {
     let white = color(0.985, 0.0, hue);
     let ink = ink(hue);
     let weakest = |glyph: Color| {

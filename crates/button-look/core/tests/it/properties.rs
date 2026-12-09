@@ -1,7 +1,7 @@
 //! Every look stays in the ranges that the contract states.
 
 use crate::support::Stream;
-use button_look::{hue_drift_frames, look_for};
+use button_look::{gradient_colors, hue_drift_frames, look_for};
 use button_look_contract::{ButtonLook, Color, Loop, LoopKind};
 
 fn within(value: f64, low: f64, high: f64, what: &str) {
@@ -61,7 +61,7 @@ fn look_ok(look: &ButtonLook) {
         color_ok(stop);
     }
     for stop in palette.rest_stops {
-        within(stop.oklch.l, 0.69, 0.89, "a rest lightness");
+        within(stop.oklch.l, 0.69, 0.95, "a rest lightness");
         within(stop.oklch.c, 0.0, 0.12, "a rest chroma");
     }
     assert!(
@@ -76,17 +76,30 @@ fn look_ok(look: &ButtonLook) {
     );
     within(shadow.alpha, 0.2, 0.6, "the shadow alpha");
     for stop in palette.hover_stops {
-        within(stop.oklch.l, 0.54, 0.78, "a hover lightness");
+        within(stop.oklch.l, 0.54, 0.92, "a hover lightness");
         within(stop.oklch.c, 0.0, 0.19, "a hover chroma");
         assert!(
             contrast(palette.glyph_hover, stop) >= 3.0,
             "hover glyph contrast: {look:?}"
         );
     }
+    for sample in gradient_colors::<7>(&palette.hover_stops) {
+        color_ok(sample);
+        assert!(
+            contrast(palette.glyph_hover, sample) >= 3.0,
+            "hover gradient contrast: {look:?}"
+        );
+    }
     color_ok(palette.glyph_rest);
     color_ok(palette.glyph_hover);
     within(look.material.rest_tint_alpha, 0.18, 0.30, "the tint alpha");
     within(look.material.hover_scale, 1.04, 1.10, "the hover scale");
+    motion_ok(look);
+    glyph_ok(look);
+}
+
+fn motion_ok(look: &ButtonLook) {
+    let palette = look.palette;
     let animation = look.animation;
     within(
         animation.hover_in.response_s,
@@ -102,7 +115,7 @@ fn look_ok(look: &ButtonLook) {
         .filter(|m| m.kind == LoopKind::HueDrift);
     for drift in drifts {
         for frame in hue_drift_frames(&palette.hover_stops, drift.amplitude) {
-            for stop in frame {
+            for stop in gradient_colors::<7>(&frame) {
                 color_ok(stop);
                 assert!(
                     contrast(palette.glyph_hover, stop) >= 3.0,
@@ -118,6 +131,9 @@ fn look_ok(look: &ButtonLook) {
             "the 2 loops differ in kind"
         );
     }
+}
+
+fn glyph_ok(look: &ButtonLook) {
     if let Some(aura) = look.glyph.aura {
         assert!(
             (3..=8).contains(&aura.symmetry),
@@ -127,6 +143,13 @@ fn look_ok(look: &ButtonLook) {
         within(aura.n1, 2.0, 8.0, "aura n1");
         within(aura.n2, 2.0, 8.0, "aura n2");
     }
+    assert!(
+        [".circle", ".square", ".rectangle", ".app"]
+            .iter()
+            .all(|shape| !look.glyph.symbol.contains(shape)),
+        "{} is an enclosed symbol",
+        look.glyph.symbol
+    );
     assert_eq!(
         look.glyph.filled,
         look.glyph.symbol.strip_suffix(".fill").is_some(),
