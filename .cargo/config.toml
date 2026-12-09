@@ -1,0 +1,4 @@
+[build]
+# Every Cargo warning fails, such as a crate with no `[lints] workspace = true`.
+# A Cargo setting, not a rustc flag, so it does not rebuild dependencies.
+warnings = "deny"

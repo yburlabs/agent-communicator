@@ -1,0 +1,35 @@
+name: harness
+
+# A separate workflow, so adding or removing a label reruns only this check.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions: {}
+
+# Queue runs, never cancel: a push run must not be lost, because it can drop a stale approval.
+concurrency:
+  group: harness-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  harness:
+    name: harness
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # to remove a stale harness-approved label and write the result comment
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: ./bin/mise run ci:harness
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.action == 'synchronize' && github.event.before || '' }}
+          APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'harness-approved') }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}

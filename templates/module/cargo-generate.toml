@@ -1,0 +1,13 @@
+# The crates of one business module, generated into crates/<name>/.
+# Run it with `mise run new:module`. Rules: .claude/skills/new-module/SKILL.md.
+
+[template]
+cargo_generate_version = ">=0.26.1"
+
+[placeholders.adapters]
+type = "bool"
+prompt = "Does the module do I/O?"
+default = true
+
+[conditional."adapters == false"]
+ignore = ["adapters"]

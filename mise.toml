@@ -1,0 +1,330 @@
+min_version = "2026.12.5"
+
+[tools]
+biome = "2.6.10"
+# No release binaries: mise builds it from crates.io with --locked.
+"cargo:cargo-strata" = "0.5.2"
+cargo-deny = "0.22.3"
+cargo-nextest = "0.9.152"
+"github:Boshen/cargo-shear" = "1.14.1"
+"github:agent-sh/agnix" = "0.66.0"
+"github:cargo-generate/cargo-generate" = "0.26.1"
+"github:mongodb/kingfisher" = "2.22.0"
+"github:taiki-e/cargo-llvm-cov" = "0.9.4"
+# The only maintained tool with a 3-way template update. mise installs it
+# with uv, so uv comes first.
+uv = "0.13.13"
+"pypi:copier" = "9.19.1"
+rumdl = "0.4.1"
+tombi = "1.11.4"
+typos = "1.53.0"
+zizmor = "1.33.1"
+# Keep rust last: PATH follows this order, and ~/.cargo/bin holds
+# cargo-installed tools that would hide the pins above.
+# llvm-tools: cargo-llvm-cov needs it for coverage.
+rust = { version = "1.100.1", components = "clippy,rustfmt,llvm-tools" }
+
+# ---------------------------------------------------------------- check
+# Every check fails on any finding, warnings included.
+
+[tasks.check]
+description = "Run every check"
+# One failing check must not cancel the others, so one run shows every failure.
+# summary: one line for each check that passes, full output for a check that fails.
+# check:** also matches names with more colons, such as check:rust:clippy.
+run = "./bin/mise run --continue-on-error --output summary 'check:**'"
+
+[tasks."check:md"]
+description = "Lint and format-check Markdown (rumdl)"
+run = "rumdl check --no-cache --deny-config-warnings ."
+
+[tasks."check:agents"]
+description = "Validate CLAUDE.md and .claude/ (agnix)"
+run = "agnix --strict --ignore-inline-suppressions --target claude-code ."
+
+[tasks."check:toml"]
+description = "Lint and format-check TOML (tombi)"
+run = ["tombi lint --error-on-warnings", "tombi format --check --error-on-warnings"]
+
+[tasks."check:json"]
+description = "Lint and format-check JSON (biome)"
+run = "biome check --error-on-warnings --files-ignore-unknown=true ."
+
+[tasks."check:typos"]
+description = "Check spelling (typos)"
+# --hidden also reads .git, and its compressed objects look like typos.
+run = "typos --hidden --exclude .git --exclude bin/mise"
+
+[tasks."check:actions"]
+description = "Audit GitHub Actions workflows for security problems (zizmor)"
+run = "zizmor --offline ."
+
+[tasks."check:secrets"]
+description = "Scan files and all git history for secrets (kingfisher)"
+# --no-validate: never send a found secret to its provider's API to test it.
+run = "kingfisher scan . --no-validate --no-update-check --quiet"
+
+[tasks."check:deny"]
+description = "Audit Rust dependencies: advisories, licenses, bans, sources (cargo-deny)"
+# Policy in deny.toml.
+run = "cargo-deny --locked check -D warnings"
+
+# The lint levels live in Cargo.toml, not in RUSTFLAGS: a flag there changes
+# the build fingerprint and rebuilds every dependency.
+
+[tasks."check:fmt"]
+description = "Check Rust formatting (rustfmt)"
+run = "cargo fmt --all --check"
+
+[tasks."check:clippy"]
+description = "Lint Rust code (clippy and rustc lints)"
+run = "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings"
+
+[tasks."check:doc"]
+description = "Check Rust docs and their links (rustdoc)"
+env = { RUSTDOCFLAGS = "-D warnings" }
+run = "cargo doc --workspace --no-deps --document-private-items --locked"
+
+[tasks."check:test"]
+description = "Run Rust tests with a line-coverage gate (cargo-nextest, cargo-llvm-cov), then doctests"
+# One instrumented run gives both the results and the coverage. main.rs only
+# calls the library, so it is not measured.
+run = [
+  "cargo llvm-cov nextest --workspace --all-features --locked --ignore-filename-regex 'apps/[^/]+/src/main\\.rs$' --fail-under-lines 80",
+  "cargo test --doc --workspace --all-features --locked",
+]
+
+[tasks."check:arch"]
+description = "Check which crates may depend on which across modules (cargo-strata)"
+# Rules in strata.toml. --strict: a file that the parser cannot read is an error.
+run = "cargo strata check --strict"
+
+[tasks."check:shear"]
+description = "Find unused Rust dependencies and unlinked files (cargo-shear)"
+run = "cargo shear --deny-warnings --locked"
+
+[tasks."check:tools"]
+description = "Check every check tool runs the version that mise pins"
+run = '''
+set -eu
+fail=0
+for bin in agnix biome cargo-deny cargo-generate cargo-llvm-cov cargo-strata cargo-nextest cargo-shear copier kingfisher rumdl tombi typos uv zizmor; do
+  path=$(command -v "$bin" || echo "not found")
+  case "$path" in
+    */mise/installs/*) ;;
+    *)
+      echo "$bin runs $path, not the mise pin → keep rust last in [tools]" >&2
+      fail=1
+      ;;
+  esac
+done
+exit "$fail"
+'''
+
+[tasks."check:mise"]
+description = "Check bin/mise is unedited and min_version matches its pin"
+run = '''
+set -eu
+pin=$(sed -n 's/.*mise_version="${MISE_VERSION:-\([^}]*\)}".*/\1/p' bin/mise)
+min=$(sed -n 's/^min_version = "\(.*\)"$/\1/p' mise.toml)
+if [ -z "$pin" ]; then
+  echo "cannot read the pinned version from bin/mise → run: mise run mise:update" >&2
+  exit 1
+fi
+fail=0
+if [ "$min" != "$pin" ]; then
+  echo "min_version ($min) != bin/mise pin ($pin) → run: mise run mise:update" >&2
+  fail=1
+fi
+# The launcher for one version never changes, so download it once per pin.
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/rust-bootstrap/mise-launcher-$pin"
+generate() {
+  mkdir -p "$(dirname "$cache")"
+  # A unique temp file, so parallel runs never read a half-written cache.
+  part=$(mktemp "$cache.XXXXXX")
+  # Unset the overrides so bin/mise runs the pinned mise, not another version.
+  env -u MISE_VERSION -u MISE_INSTALL_PATH ./bin/mise generate install-script --version "$pin" --write "$part" >/dev/null
+  mv -f "$part" "$cache"
+}
+if [ ! -f "$cache" ]; then generate; fi
+# On a difference, download again once: a damaged cache must not blame bin/mise.
+if ! cmp -s "$cache" bin/mise; then generate; fi
+if ! cmp -s "$cache" bin/mise; then
+  echo "bin/mise differs from the generated launcher for $pin (hand edit?) → run: mise run mise:update" >&2
+  fail=1
+fi
+exit "$fail"
+'''
+
+# ---------------------------------------------------------------- fix
+# Safe fixes only, one tool at a time, so no two tools write one file at once.
+# The formatters run last, after the tools that change text.
+
+[tasks.fix]
+description = "Apply every safe automatic fix"
+run = '''
+status=0
+agnix --fix-safe --target claude-code . || status=1
+typos --hidden --exclude .git --exclude bin/mise --write-changes || status=1
+zizmor --offline --fix=safe . || status=1
+# clippy --fix applies only the suggestions that clippy marks safe.
+cargo clippy --fix --allow-dirty --allow-staged --workspace --all-targets --all-features --locked || status=1
+cargo shear --fix || status=1
+cargo fmt --all || status=1
+rumdl fmt --no-cache . || status=1
+tombi format || status=1
+biome check --write --files-ignore-unknown=true . || status=1
+exit "$status"
+'''
+
+# ---------------------------------------------------------------- new
+
+[tasks."new:module"]
+description = "Generate the crates of a new business module from templates/module (cargo-generate)"
+usage = '''
+arg "<name>" help="The business term, in lowercase kebab-case, such as order-book"
+flag "--no-io" help="The module does no I/O, so it gets no adapters crate"
+'''
+# It writes crates/<name>/, one folder per module. It checks before it writes
+# anything, so a failure leaves no half-made module. --no-workspace:
+# cargo-generate would rewrite the root Cargo.toml. cargo check adds the new
+# crates to Cargo.lock.
+run = '''
+set -eu
+name="$usage_name"
+# Outside the members glob, no check would see the new crates.
+if ! grep -q '"crates/\*/\*"' Cargo.toml; then
+  echo 'add "crates/*/*" to members in the root Cargo.toml first' >&2
+  exit 1
+fi
+# cargo-strata tells a contract crate by its -contract name, so a module
+# name must not look like one.
+case "$name" in
+  *-contract | *-adapters)
+    echo "a module name cannot end in -contract or -adapters" >&2
+    exit 1
+    ;;
+esac
+# A manifest search, not cargo: before the first module the members glob
+# matches nothing, so cargo cannot load the workspace yet.
+for package in "$name" "$name-contract" "$name-adapters"; do
+  if grep -rqsx --include=Cargo.toml "name = \"$package\"" apps crates; then
+    echo "the workspace already has a package named $package" >&2
+    exit 1
+  fi
+done
+adapters=true
+if [ "${usage_no_io:-false}" = true ]; then adapters=false; fi
+mkdir -p crates
+cargo generate --path templates/module --name "$usage_name" --destination crates \
+  --vcs none --silent --no-workspace --define adapters="$adapters"
+cargo check --workspace --quiet
+cargo pkgid --quiet "$name" >/dev/null
+'''
+
+# ---------------------------------------------------------------- harness
+
+[tasks."harness:update"]
+description = "Merge the latest rust-bootstrap harness into this app repo (Copier)"
+# Only an app repo has .copier-answers.yml. It follows main of rust-bootstrap:
+# main is protected, so every commit there passed the checks. A file changed
+# on both sides gets inline conflict markers, and git diff --check finds them.
+run = '''
+set -eu
+if [ ! -f .copier-answers.yml ]; then
+  echo "harness:update runs only in an app repo made from rust-bootstrap" >&2
+  exit 1
+fi
+copier update --vcs-ref HEAD --defaults --conflict inline
+git diff --check
+'''
+
+# ---------------------------------------------------------------- mise
+
+[tasks."mise:update"]
+description = "Update global mise, re-pin bin/mise and min_version to it"
+run = '''
+set -eu
+if ! command -v mise >/dev/null 2>&1; then
+  echo "mise:update needs a global mise install (see mise.jdx.dev)" >&2
+  exit 1
+fi
+# A package-manager install (Homebrew, apt) refuses self-update; pin the version it has.
+if ! mise self-update --yes; then
+  echo "self-update failed; update mise with your package manager to get a newer pin" >&2
+fi
+mise generate install-script --write
+pin=$(sed -n 's/.*mise_version="${MISE_VERSION:-\([^}]*\)}".*/\1/p' bin/mise)
+mise config set --file mise.toml min_version "$pin"
+echo "pinned mise $pin; commit bin/mise and mise.toml"
+'''
+
+# ---------------------------------------------------------------- ci
+
+[tasks."ci:harness"]
+description = "Fail a pull request that changes the harness without the harness-approved label"
+run = '''
+set -eu
+: "${BASE_SHA:?}" "${HEAD_SHA:?}" "${APPROVED:?}" "${PR_NUMBER:?}"
+# The harness: files that steer Claude or decide what the checks enforce.
+harness() {
+  git diff --name-only "$@" | while IFS= read -r f; do
+    case "$f" in
+      CLAUDE.md | */CLAUDE.md | CLAUDE.local.md | .claude/* | .github/* | bin/* | .gitignore | \
+        mise.toml | mise.*.toml | .mise.toml | .mise/* | .tool-versions | \
+        biome.json | biome.jsonc | tombi.toml | rumdl.toml | .rumdl.toml | \
+        typos.toml | _typos.toml | .typos.toml | .agnix.toml | zizmor.yml | \
+        rustfmt.toml | .rustfmt.toml | clippy.toml | .clippy.toml | */clippy.toml | \
+        Cargo.toml | .cargo/* | .config/* | \
+        rust-toolchain | rust-toolchain.toml | deny.toml | strata.toml | templates/* | \
+        copier.yml | .copier-answers.yml | *.jinja)
+        echo "$f" ;;
+    esac
+  done
+}
+# Print the result. In CI, also show it in the run summary and in one pull
+# request comment that each run updates.
+marker='<!-- harness-check -->'
+report() {
+  body=$(printf '%s\n### Harness check\n\n%s\n' "$marker" "$1")
+  if [ -n "$changed" ]; then
+    body=$(printf '%s\n\nChanged harness files:\n\n%s\n' "$body" "$(echo "$changed" | sed 's/.*/- `&`/')")
+  fi
+  echo "$body"
+  if [ "${GITHUB_ACTIONS:-}" != true ]; then return; fi
+  echo "$body" >> "$GITHUB_STEP_SUMMARY"
+  # Find this check's own comment by its marker, so other bot comments stay as they are.
+  id=$(gh api --paginate "repos/$GH_REPO/issues/$PR_NUMBER/comments" \
+    --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n 1) || id=""
+  if [ -n "$id" ]; then
+    gh api -X PATCH "repos/$GH_REPO/issues/comments/$id" -f body="$body" >/dev/null || echo "Could not update the pull request comment." >&2
+  elif [ -n "$changed" ]; then
+    gh api -X POST "repos/$GH_REPO/issues/$PR_NUMBER/comments" -f body="$body" >/dev/null || echo "Could not write the pull request comment." >&2
+  fi
+}
+changed=$(harness "$BASE_SHA...$HEAD_SHA")
+if [ -z "$changed" ]; then
+  report "✅ This pull request does not change the harness."
+  exit 0
+fi
+# An approval covers only the commits the user saw. A push that changes the harness again drops it.
+dropped=false
+if [ "$APPROVED" = true ] && [ -n "${BEFORE_SHA:-}" ]; then
+  if ! git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null || [ -n "$(harness "$BEFORE_SHA" "$HEAD_SHA")" ]; then
+    gh pr edit "$PR_NUMBER" --remove-label harness-approved
+    APPROVED=false
+    dropped=true
+  fi
+fi
+if [ "$APPROVED" = true ]; then
+  report "✅ The user approved the harness changes with the \`harness-approved\` label."
+  exit 0
+fi
+if [ "$dropped" = true ]; then
+  report "❌ A new push changed the harness again, so this check removed the approval. To approve the new changes, add the \`harness-approved\` label again."
+else
+  report "❌ This pull request changes the harness. To approve it, add the \`harness-approved\` label."
+fi
+echo "::error::The harness changes need the harness-approved label."
+exit 1
+'''

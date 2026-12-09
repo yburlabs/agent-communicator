@@ -1,0 +1,58 @@
+# Which crates may depend on which, checked by cargo-strata (`mise run check:arch`).
+# Only this rule lives here. Lints, I/O and unsafe are in Cargo.toml and clippy.toml.
+
+# Every crate must fit one kind (layer) and one module (group).
+require_layer = true
+require_group = true
+# Tests follow the same rules, so a test cannot make a dependency cycle.
+check_dev = true
+layer_dev = true
+# No module crate exists yet. Set it to false with the first module that has
+# an adapters crate, so a glob that matches nothing is an error.
+allow_unknown_names = true
+
+# ---------------------------------------------------------------- kinds
+# The folder sets the kind, not the crate name, so a business name such as
+# smart-contract cannot change it. `may_depend_on` is the exact allowed list.
+
+[[layer]]
+name = "contract"
+dir = "crates/*/contract"
+may_depend_on = ["contract"]
+
+[[layer]]
+name = "core"
+dir = "crates/*/core"
+may_depend_on = ["contract"]
+
+[[layer]]
+name = "adapters"
+dir = "crates/*/adapters"
+may_depend_on = ["core", "contract"]
+
+# No kind lists "app", so no crate can depend on an app.
+[[layer]]
+name = "app"
+dir = "apps"
+may_depend_on = ["contract", "core", "adapters"]
+
+# ---------------------------------------------------------------- modules
+# `{module}` allows an edge only inside one module folder, so another module
+# is reachable only through its contract. `exclude` takes only names: a core
+# crate named *-contract falls in no group, and require_group rejects it.
+
+[[group]]
+name = "module"
+dir = "crates/{module}"
+exclude = ["*-contract"]
+may_depend_on = ["module", "contract"]
+
+[[group]]
+name = "contract"
+dir = "crates/*/contract"
+may_depend_on = ["contract"]
+
+[[group]]
+name = "app"
+dir = "apps"
+may_depend_on = ["module", "contract"]

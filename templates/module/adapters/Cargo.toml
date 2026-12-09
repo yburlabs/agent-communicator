@@ -1,0 +1,10 @@
+[package]
+name = "{{project-name}}-adapters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The I/O of the {{project-name}} module: trait implementations"
+publish.workspace = true
+
+[lints]
+workspace = true

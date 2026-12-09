@@ -1,0 +1,51 @@
+# Clippy settings for the pure crates: <module> and <module>-contract.
+# Clippy reads only the nearest clippy.toml, so each adapters crate and app
+# has its own copy of this file without the disallowed lists. Change all
+# copies together.
+
+# The crates are not published, so lints also apply to public items.
+avoid-breaking-exported-api = false
+excessive-nesting-threshold = 5
+too-many-lines-threshold = 80
+cognitive-complexity-threshold = 15
+
+# A failing test must stop, so tests can unwrap, panic, index and print.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-print-in-tests = true
+allow-dbg-in-tests = true
+
+# Pure crates have no I/O. They get time, files, network, processes and
+# the environment through a port trait that an adapter implements.
+disallowed-methods = [
+  { path = "std::env::args", reason = "I/O belongs in an adapter or app" },
+  { path = "std::env::var", reason = "I/O belongs in an adapter or app" },
+  { path = "std::env::vars", reason = "I/O belongs in an adapter or app" },
+  { path = "std::fs::copy", reason = "I/O belongs in an adapter" },
+  { path = "std::fs::create_dir_all", reason = "I/O belongs in an adapter" },
+  { path = "std::fs::read", reason = "I/O belongs in an adapter" },
+  { path = "std::fs::read_dir", reason = "I/O belongs in an adapter" },
+  { path = "std::fs::read_to_string", reason = "I/O belongs in an adapter" },
+  { path = "std::fs::remove_dir_all", reason = "I/O belongs in an adapter" },
+  { path = "std::fs::remove_file", reason = "I/O belongs in an adapter" },
+  { path = "std::fs::rename", reason = "I/O belongs in an adapter" },
+  { path = "std::fs::write", reason = "I/O belongs in an adapter" },
+  { path = "std::io::stdin", reason = "I/O belongs in an adapter or app" },
+  { path = "std::io::stdout", reason = "I/O belongs in an adapter or app" },
+  { path = "std::io::stderr", reason = "I/O belongs in an adapter or app" },
+  { path = "std::process::exit", reason = "only an app can end the process" },
+  { path = "std::thread::sleep", reason = "use a clock port" },
+  { path = "std::thread::spawn", reason = "concurrency belongs in an adapter or app" },
+  { path = "std::time::Instant::now", reason = "use a clock port" },
+  { path = "std::time::SystemTime::now", reason = "use a clock port" },
+]
+disallowed-types = [
+  { path = "std::fs::File", reason = "I/O belongs in an adapter" },
+  { path = "std::fs::OpenOptions", reason = "I/O belongs in an adapter" },
+  { path = "std::net::TcpListener", reason = "I/O belongs in an adapter" },
+  { path = "std::net::TcpStream", reason = "I/O belongs in an adapter" },
+  { path = "std::net::UdpSocket", reason = "I/O belongs in an adapter" },
+  { path = "std::process::Command", reason = "I/O belongs in an adapter" },
+]
