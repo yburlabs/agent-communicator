@@ -320,7 +320,7 @@ fn stops(hues: [f64; 3], lightness: &Band, share: &Band, cap: f64) -> [Color; 3]
     })
 }
 
-/// White if it keeps 3.3:1 to every color, as on Apple's own colored icons.
+/// White if it keeps 3.15:1 to every color, as on Apple's own colored icons.
 /// Otherwise the one of white and a dark ink of the base hue with the
 /// higher contrast to the weakest color.
 fn glyph_color<const N: usize>(stops: &[Color; N], hue: f64) -> Color {
@@ -333,8 +333,8 @@ fn glyph_color<const N: usize>(stops: &[Color; N], hue: f64) -> Color {
             .fold(f64::INFINITY, f64::min)
     };
     let white_contrast = weakest(white);
-    // A margin above 3:1 leaves room for a hue drift.
-    if white_contrast >= 3.3 || white_contrast >= weakest(ink) {
+    // A margin above 3:1 leaves room for a visible hue drift.
+    if white_contrast >= 3.15 || white_contrast >= weakest(ink) {
         white
     } else {
         ink
