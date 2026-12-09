@@ -23,11 +23,12 @@
 //! same item to 2 neighbours.
 
 use crate::color::{color, contrast, max_chroma};
+use crate::drift;
 use crate::permute::{high32, mix64, permute64, spread};
 use crate::symbols::SYMBOLS;
 use button_look_contract::{
     Animation, Aura, ButtonLook, Color, Glyph, Harmony, LookKey, Loop, LoopKind, Material, Palette,
-    Spring, SymbolEffect, SymbolRendering, SymbolScale, SymbolWeight,
+    Shadow, Spring, SymbolEffect, SymbolRendering, SymbolScale, SymbolWeight,
 };
 use core::f64::consts::TAU;
 
@@ -105,7 +106,7 @@ impl Digits {
     }
 }
 
-fn grid(digit: u64, levels: u64, low: f64, high: f64) -> f64 {
+pub(crate) fn grid(digit: u64, levels: u64, low: f64, high: f64) -> f64 {
     let step = small(digit) / small(levels.saturating_sub(1).max(1));
     (high - low).mul_add(step, low)
 }
@@ -176,7 +177,7 @@ pub(crate) fn look_for(key: LookKey, serial: u64) -> ButtonLook {
         hover_opacity: 1.0,
         hover_scale: digits.level(LEVELS, 1.04, 1.10),
     };
-    let animation = animation(serial, &seeds, &mut digits);
+    let animation = animation(serial, &seeds, &palette, &mut digits);
     ButtonLook {
         serial,
         glyph,
@@ -250,7 +251,13 @@ fn palette(hue: f64, digits: &mut Digits) -> Palette {
         rest_stops,
         hover_stops,
         gradient_angle_deg,
-        glyph_rest: glyph_color(&rest_stops, hue),
+        glyph_rest: color(1.0, 0.0, hue),
+        glyph_shadow: Shadow {
+            color: ink(hue),
+            alpha: 0.45,
+            radius_pt: 3.0,
+            offset_y_pt: -1.0,
+        },
         glyph_hover: glyph_color(&hover_stops, hue),
     }
 }
@@ -268,7 +275,7 @@ fn stops(hues: [f64; 3], l: f64, step: f64, share: f64, cap: f64) -> [Color; 3] 
 /// to the weakest stop.
 fn glyph_color(stops: &[Color; 3], hue: f64) -> Color {
     let white = color(0.985, 0.0, hue);
-    let ink = color(0.25, (0.9 * max_chroma(0.25, hue)).min(0.04), hue);
+    let ink = ink(hue);
     let weakest = |glyph: Color| {
         stops
             .iter()
@@ -282,6 +289,11 @@ fn glyph_color(stops: &[Color; 3], hue: f64) -> Color {
     }
 }
 
+/// A dark ink of the hue, for a glyph or a shadow.
+fn ink(hue: f64) -> Color {
+    color(0.25, (0.9 * max_chroma(0.25, hue)).min(0.04), hue)
+}
+
 fn spring(response_s: f64, bounce: f64) -> Spring {
     let stiffness = (TAU / response_s).powi(2);
     Spring {
@@ -292,7 +304,9 @@ fn spring(response_s: f64, bounce: f64) -> Spring {
     }
 }
 
-fn animation(serial: u64, seeds: &Seeds, digits: &mut Digits) -> Animation {
+fn animation(serial: u64, seeds: &Seeds, palette: &Palette, digits: &mut Digits) -> Animation {
+    // Only a hue drift needs the limit, and at most one loop drifts.
+    let drift_limit = || drift::limit(&palette.hover_stops, palette.glyph_hover, LEVELS);
     let hover_in = spring(
         digits.level(LEVELS, 0.30, 0.55),
         digits.level(LEVELS, 0.0, 0.25),
@@ -300,13 +314,13 @@ fn animation(serial: u64, seeds: &Seeds, digits: &mut Digits) -> Animation {
     let symbol_effect = digits.pick(&EFFECTS, SymbolEffect::Bounce);
     let position = spread(serial, count(KINDS.len()), seeds.kind);
     let kind = nth(&KINDS, position, LoopKind::Wobble);
-    let primary = motion(kind, digits.take(LEVELS), digits.take(LEVELS));
+    let primary = motion(kind, digits.take(LEVELS), digits.take(LEVELS), drift_limit);
     let secondary = digits.take(SECONDARY).checked_sub(1).map(|digit| {
         let mut parts = Digits(digit);
         // Skip 1 to 4 places from the primary kind: never the primary kind.
         let other = (position + 1 + parts.take(4)) % count(KINDS.len());
         let other = nth(&KINDS, other, LoopKind::Orbit);
-        motion(other, parts.take(LEVELS), parts.take(LEVELS))
+        motion(other, parts.take(LEVELS), parts.take(LEVELS), drift_limit)
     });
     Animation {
         hover_in,
@@ -318,13 +332,17 @@ fn animation(serial: u64, seeds: &Seeds, digits: &mut Digits) -> Animation {
 }
 
 /// A loop of `kind`. The ranges keep every motion calm: each cycle takes
-/// at least 1.2 s, far below the 3 flashes a second of WCAG 2.3.1.
-fn motion(kind: LoopKind, amplitude: u64, period: u64) -> Loop {
+/// at least 1.2 s, far below the 3 flashes a second of WCAG 2.3.1. A hue
+/// drift goes up to `drift_limit`, so the glyph stays readable.
+fn motion(kind: LoopKind, amplitude: u64, period: u64, drift_limit: impl Fn() -> f64) -> Loop {
     let (amplitude_range, period_range) = match kind {
         LoopKind::Wobble => ((4.0, 10.0), (1.8, 3.5)),
         LoopKind::Orbit => ((1.0, 3.0), (3.0, 6.0)),
         LoopKind::Pulse => ((0.02, 0.06), (1.2, 2.4)),
-        LoopKind::HueDrift => ((20.0, 40.0), (4.0, 9.0)),
+        LoopKind::HueDrift => {
+            let high = drift_limit();
+            ((high / 2.0, high), (4.0, 9.0))
+        }
         LoopKind::GradientSway => ((30.0, 90.0), (6.0, 12.0)),
     };
     Loop {

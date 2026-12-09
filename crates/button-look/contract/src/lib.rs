@@ -161,12 +161,28 @@ pub struct Palette {
     pub hover_stops: [Color; 3],
     /// The direction of the gradient in degrees, 0 up to 360.
     pub gradient_angle_deg: f64,
-    /// The glyph color at rest. Its contrast to each rest stop is at least
-    /// 3:1.
+    /// The glyph color at rest: white, at alpha 1. The glass behind it is
+    /// clear, so `glyph_shadow` gives it contrast on any desktop.
     pub glyph_rest: Color,
+    /// The soft shadow under the glyph at rest. Draw no shadow on hover.
+    pub glyph_shadow: Shadow,
     /// The glyph color on hover. Its contrast to each hover stop is at
     /// least 3:1.
     pub glyph_hover: Color,
+}
+
+/// A soft drop shadow, as `CALayer` shadow values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow {
+    /// The shadow color: a dark ink of the base hue.
+    pub color: Color,
+    /// The shadow opacity, 0 to 1.
+    pub alpha: f64,
+    /// The blur radius in points.
+    pub radius_pt: f64,
+    /// The vertical offset in points. A negative value moves the shadow
+    /// down, as in `AppKit` layer coordinates.
+    pub offset_y_pt: f64,
 }
 
 /// The glass of the button.
@@ -251,7 +267,9 @@ pub enum LoopKind {
     Orbit,
     /// Scale the button by 1 ± `amplitude`, 0.02 to 0.06.
     Pulse,
-    /// Turn the hue of every stop by ± `amplitude` degrees, 20 to 40.
+    /// Turn the hue of every hover stop by ± `amplitude` degrees, at most
+    /// 40. Draw it with the frames of `button_look::hue_drift_frames`: the
+    /// glyph contrast is at least 3:1 at each frame.
     HueDrift,
     /// Turn the gradient direction by ± `amplitude` degrees, 30 to 90.
     GradientSway,

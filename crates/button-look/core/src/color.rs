@@ -88,6 +88,11 @@ pub(crate) fn max_chroma(l: f64, h: f64) -> f64 {
     low
 }
 
+/// True if the coordinates are inside the sRGB gamut.
+pub(crate) fn fits(l: f64, c: f64, h: f64) -> bool {
+    to_linear(Oklch { l, c, h }).in_gamut()
+}
+
 /// The color at these coordinates. Give only an in-gamut chroma, such as
 /// one below `max_chroma`.
 pub(crate) fn color(l: f64, c: f64, h: f64) -> Color {
@@ -111,13 +116,8 @@ pub(crate) fn contrast(first: Color, second: Color) -> f64 {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::{color, contrast, max_chroma, to_linear};
-    use button_look_contract::Color;
-
-    pub(crate) fn in_gamut(color: Color) -> bool {
-        to_linear(color.oklch).in_gamut()
-    }
+mod tests {
+    use super::{color, contrast, fits, max_chroma};
 
     #[test]
     fn white_and_black_match_srgb() {
@@ -137,14 +137,8 @@ pub(crate) mod tests {
             let h = f64::from(step) * 10.0;
             let c = max_chroma(0.7, h);
             assert!(c > 0.05, "hue {h} must have some chroma at L 0.7");
-            assert!(
-                in_gamut(color(0.7, c, h)),
-                "hue {h} at the edge is in gamut"
-            );
-            assert!(
-                !in_gamut(color(0.7, c + 0.01, h)),
-                "hue {h} past the edge is out"
-            );
+            assert!(fits(0.7, c, h), "hue {h} at the edge is in gamut");
+            assert!(!fits(0.7, c + 0.01, h), "hue {h} past the edge is out");
         }
     }
 }

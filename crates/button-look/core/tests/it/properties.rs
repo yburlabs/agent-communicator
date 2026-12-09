@@ -1,7 +1,7 @@
 //! Every look stays in the ranges that the contract states.
 
 use crate::support::Stream;
-use button_look::look_for;
+use button_look::{hue_drift_frames, look_for};
 use button_look_contract::{ButtonLook, Color, Loop, LoopKind};
 
 fn within(value: f64, low: f64, high: f64, what: &str) {
@@ -42,7 +42,7 @@ fn loop_ok(motion: Loop) {
         LoopKind::Wobble => ((4.0, 10.0), (1.8, 3.5)),
         LoopKind::Orbit => ((1.0, 3.0), (3.0, 6.0)),
         LoopKind::Pulse => ((0.02, 0.06), (1.2, 2.4)),
-        LoopKind::HueDrift => ((20.0, 40.0), (4.0, 9.0)),
+        LoopKind::HueDrift => ((0.25, 40.0), (4.0, 9.0)),
         LoopKind::GradientSway => ((30.0, 90.0), (6.0, 12.0)),
     };
     within(
@@ -63,11 +63,18 @@ fn look_ok(look: &ButtonLook) {
     for stop in palette.rest_stops {
         within(stop.oklch.l, 0.69, 0.89, "a rest lightness");
         within(stop.oklch.c, 0.0, 0.12, "a rest chroma");
-        assert!(
-            contrast(palette.glyph_rest, stop) >= 3.0,
-            "rest glyph contrast: {look:?}"
-        );
     }
+    assert!(
+        palette.glyph_rest.srgb.r > 0.999 && palette.glyph_rest.srgb.b > 0.999,
+        "the rest glyph is white"
+    );
+    let shadow = palette.glyph_shadow;
+    color_ok(shadow.color);
+    assert!(
+        contrast(palette.glyph_rest, shadow.color) >= 7.0,
+        "the shadow sets the white glyph apart"
+    );
+    within(shadow.alpha, 0.2, 0.6, "the shadow alpha");
     for stop in palette.hover_stops {
         within(stop.oklch.l, 0.54, 0.78, "a hover lightness");
         within(stop.oklch.c, 0.0, 0.19, "a hover chroma");
@@ -89,6 +96,21 @@ fn look_ok(look: &ButtonLook) {
     );
     within(animation.hover_in.bounce, 0.0, 0.25, "the hover-in bounce");
     loop_ok(animation.primary);
+    let drifts = [Some(animation.primary), animation.secondary]
+        .into_iter()
+        .flatten()
+        .filter(|m| m.kind == LoopKind::HueDrift);
+    for drift in drifts {
+        for frame in hue_drift_frames(&palette.hover_stops, drift.amplitude) {
+            for stop in frame {
+                color_ok(stop);
+                assert!(
+                    contrast(palette.glyph_hover, stop) >= 3.0,
+                    "a hue drift frame loses the glyph: {look:?}"
+                );
+            }
+        }
+    }
     if let Some(second) = animation.secondary {
         loop_ok(second);
         assert_ne!(
