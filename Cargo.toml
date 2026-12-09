@@ -3,9 +3,8 @@
 
 [workspace]
 resolver = "3"
-# Cargo rejects a glob that matches no crate: add the glob crates/*/* with
-# the first module. new:module looks for it here.
-members = ["apps/*"]
+# new:module looks for the glob crates/*/* here.
+members = ["apps/*", "crates/*/*"]
 
 [workspace.package]
 version = "0.0.0"
