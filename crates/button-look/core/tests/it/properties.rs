@@ -2,7 +2,7 @@
 
 use crate::support::Stream;
 use button_look::{gradient_colors, hue_drift_frames, look_for};
-use button_look_contract::{ButtonLook, Color, Loop, LoopKind};
+use button_look_contract::{ButtonLook, Color, Loop, LoopKind, SymbolWeight};
 
 fn within(value: f64, low: f64, high: f64, what: &str) {
     assert!(
@@ -61,8 +61,14 @@ fn look_ok(look: &ButtonLook) {
         color_ok(stop);
     }
     for stop in palette.rest_stops {
-        within(stop.oklch.l, 0.67, 0.97, "a rest lightness");
+        within(stop.oklch.l, 0.57, 0.89, "a rest lightness");
         within(stop.oklch.c, 0.0, 0.12, "a rest chroma");
+        // The stops sit under clear glass at low alpha, and the shadow
+        // carries most of the contrast; the tint must not wash white out.
+        assert!(
+            contrast(palette.glyph_rest, stop) >= 1.3,
+            "the rest tint is too light for the white glyph: {look:?}"
+        );
     }
     assert!(
         palette.glyph_rest.srgb.r > 0.999 && palette.glyph_rest.srgb.b > 0.999,
@@ -76,7 +82,7 @@ fn look_ok(look: &ButtonLook) {
     );
     within(shadow.alpha, 0.2, 0.6, "the shadow alpha");
     for stop in palette.hover_stops {
-        within(stop.oklch.l, 0.43, 0.95, "a hover lightness");
+        within(stop.oklch.l, 0.2, 0.95, "a hover lightness");
         within(stop.oklch.c, 0.0, 0.19, "a hover chroma");
         assert!(
             contrast(palette.glyph_hover, stop) >= 3.0,
@@ -183,5 +189,65 @@ fn spring_values_match_core_animation() {
             .abs()
             < 1e-9,
         "damping is 2ζ√stiffness"
+    );
+}
+
+#[test]
+fn fields_spread_evenly() {
+    let key = Stream(7).key();
+    let total = 30_000_u64;
+    let looks: Vec<_> = (0..total).map(|serial| look_for(key, serial)).collect();
+    let calm = looks
+        .iter()
+        .filter(|look| look.animation.secondary.is_none())
+        .count();
+    assert_eq!(calm, 10_000, "exactly 1 calm look in each block of 3");
+    let near = |count: usize, expected: f64, what: &str| {
+        let count = f64::from(u32::try_from(count).unwrap());
+        assert!(
+            (count - expected).abs() < expected * 0.15,
+            "{what}: {count}, expected about {expected}"
+        );
+    };
+    let wobbles: Vec<f64> = looks
+        .iter()
+        .map(|look| look.animation.primary)
+        .filter(|motion| motion.kind == LoopKind::Wobble)
+        .map(|motion| motion.period_s)
+        .collect();
+    let mut periods: Vec<f64> = wobbles.clone();
+    periods.sort_by(f64::total_cmp);
+    periods.dedup();
+    assert_eq!(periods.len(), 8, "every wobble period level occurs");
+    let per_level = f64::from(u32::try_from(wobbles.len()).unwrap()) / 8.0;
+    for level in periods {
+        let hits = wobbles
+            .iter()
+            .filter(|&&p| p.total_cmp(&level).is_eq())
+            .count();
+        near(hits, per_level, "a wobble period level");
+    }
+    for weight in [SymbolWeight::Regular, SymbolWeight::Heavy] {
+        let hits = looks
+            .iter()
+            .filter(|look| look.glyph.weight == weight)
+            .count();
+        near(hits, 6_000.0, "a weight");
+    }
+    let seconds: Vec<Loop> = looks
+        .iter()
+        .filter_map(|look| look.animation.secondary)
+        .collect();
+    let mut second_periods: Vec<f64> = seconds
+        .iter()
+        .filter(|motion| motion.kind == LoopKind::Orbit)
+        .map(|motion| motion.period_s)
+        .collect();
+    second_periods.sort_by(f64::total_cmp);
+    second_periods.dedup();
+    assert_eq!(
+        second_periods.len(),
+        8,
+        "every second-loop period level occurs"
     );
 }

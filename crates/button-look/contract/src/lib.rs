@@ -299,29 +299,39 @@ pub trait LookLedger {
     ///
     /// # Errors
     ///
-    /// Returns an error if it cannot store the counter, or if every serial
-    /// is used.
+    /// Returns `LedgerError::InUse` if another process holds the ledger,
+    /// `LedgerError::Exhausted` if every serial is used, or
+    /// `LedgerError::Failed` if it cannot store the counter.
     fn take_next(&mut self) -> Result<u64, LedgerError>;
 }
 
 /// The ledger could not give a serial.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LedgerError {
-    message: String,
+pub enum LedgerError {
+    /// Another app process holds the ledger. Only one process may give
+    /// serials, or 2 clicks would share one.
+    InUse,
+    /// Every serial with a unique look is used.
+    Exhausted,
+    /// The ledger cannot read or store its state. The message is for a
+    /// person.
+    Failed(String),
 }
 
 impl LedgerError {
-    /// Make an error with a message for a person.
+    /// Make a `Failed` error with a message for a person.
     pub fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
+        Self::Failed(message.into())
     }
 }
 
 impl fmt::Display for LedgerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        match self {
+            Self::InUse => f.write_str("another copy of the app holds the look ledger"),
+            Self::Exhausted => f.write_str("every serial with a unique look is used"),
+            Self::Failed(message) => f.write_str(message),
+        }
     }
 }
 
@@ -337,6 +347,14 @@ mod tests {
             LedgerError::new("disk full").to_string(),
             "disk full",
             "the message must pass through"
+        );
+        assert!(
+            LedgerError::InUse.to_string().contains("another copy"),
+            "in use"
+        );
+        assert!(
+            LedgerError::Exhausted.to_string().contains("every serial"),
+            "exhausted"
         );
     }
 }

@@ -19,7 +19,12 @@ mod symbols;
 
 use button_look_contract::{ButtonLook, Color, LedgerError, LookKey, LookLedger};
 
-/// The look of `serial` for the installation with `key`.
+/// How many serials have a unique look: about 1.1e17. A serial at or
+/// above it repeats an earlier look, so `next_look` refuses it.
+pub const LOOK_COUNT: u64 = look::LOOK_COUNT;
+
+/// The look of `serial` for the installation with `key`. Below
+/// `LOOK_COUNT`, no 2 serials give the same look.
 #[must_use]
 pub fn look_for(key: LookKey, serial: u64) -> ButtonLook {
     look::look_for(key, serial)
@@ -57,8 +62,12 @@ pub fn gradient_colors<const N: usize>(stops: &[Color; 3]) -> [Color; N] {
 ///
 /// # Errors
 ///
-/// Returns the ledger's error if it cannot give a serial.
+/// Returns the ledger's error if it cannot give a serial, and
+/// `LedgerError::Exhausted` from serial `LOOK_COUNT` on.
 pub fn next_look(ledger: &mut dyn LookLedger) -> Result<ButtonLook, LedgerError> {
     let serial = ledger.take_next()?;
+    if serial >= LOOK_COUNT {
+        return Err(LedgerError::Exhausted);
+    }
     Ok(look_for(ledger.key(), serial))
 }
