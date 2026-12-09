@@ -9,19 +9,21 @@
     reason = "an NSView subclass and the symbol-effect messages have no safe binding"
 )]
 
-use core::cell::Cell;
+use core::cell::{Cell, OnceCell};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSAnimationContext, NSBackingStoreType, NSColor, NSEvent,
-    NSFloatingWindowLevel, NSFontWeightSemibold, NSGlassEffectView, NSGlassEffectViewStyle,
-    NSImage, NSImageSymbolConfiguration, NSImageSymbolScale, NSImageView, NSPanel, NSResponder,
-    NSScreen, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior,
-    NSWindowStyleMask,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSBackingStoreType, NSBitmapImageFileType,
+    NSBox, NSBoxType, NSColor, NSEvent, NSFloatingWindowLevel, NSFontWeightSemibold,
+    NSGlassEffectView, NSGlassEffectViewStyle, NSImage, NSImageSymbolConfiguration,
+    NSImageSymbolScale, NSImageView, NSPanel, NSResponder, NSScreen, NSTitlePosition,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
-use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSValue, ns_string};
+use objc2_foundation::{
+    NSDictionary, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSValue, ns_string,
+};
 use objc2_quartz_core::{
     CALayer, CAMediaTiming, CASpringAnimation, CATransform3D, NSValueCATransform3DAdditions,
 };
@@ -62,6 +64,8 @@ struct Ivars {
     hovered: Cell<bool>,
     press: Cell<Option<Press>>,
     next_symbol: Cell<usize>,
+    /// A solid circle in place of the glass, for snapshots only.
+    fill: OnceCell<Retained<NSBox>>,
 }
 
 define_class!(
@@ -140,6 +144,7 @@ impl ButtonView {
             hovered: Cell::new(false),
             press: Cell::new(None),
             next_symbol: Cell::new(0),
+            fill: OnceCell::new(),
         });
         let bounds = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(PANEL_SIDE, PANEL_SIDE));
         // SAFETY: initWithFrame: is the designated initializer of NSView.
@@ -184,6 +189,7 @@ impl ButtonView {
                 .symbol
                 .setContentTintColor(Some(&NSColor::whiteColor()));
             fade_alpha(&ivars.glass, 1.0);
+            self.paint_fill();
             self.spring_scale(HOVER_SCALE);
             self.bounce_symbol();
         } else {
@@ -201,6 +207,48 @@ impl ButtonView {
         ivars
             .symbol
             .setContentTintColor(Some(&NSColor::labelColor()));
+        self.paint_fill();
+    }
+
+    /// Hides the glass and puts the symbol on a solid circle. Liquid Glass
+    /// does not draw offscreen, so only snapshots need this.
+    fn use_solid_fill(&self, mtm: MainThreadMarker) {
+        let ivars = self.ivars();
+        let fill = NSBox::initWithFrame(NSBox::alloc(mtm), ivars.glass.frame());
+        fill.setBoxType(NSBoxType::Custom);
+        fill.setTitlePosition(NSTitlePosition::NoTitle);
+        fill.setBorderWidth(0.0);
+        fill.setCornerRadius(ivars.glass.cornerRadius());
+        // The symbol sits above the circle, not in the box, so the box
+        // layout cannot move it.
+        ivars.symbol.removeFromSuperview();
+        // The glass lays out its content view with constraints; a frame
+        // needs them off.
+        ivars
+            .symbol
+            .setTranslatesAutoresizingMaskIntoConstraints(true);
+        ivars.symbol.setFrame(ivars.glass.frame());
+        ivars.glass.removeFromSuperview();
+        self.addSubview(&fill);
+        self.addSubview(&ivars.symbol);
+        if ivars.fill.set(fill).is_ok() {
+            self.paint_fill();
+        }
+    }
+
+    /// Paints the solid circle, if any, in the colors of the current look.
+    fn paint_fill(&self) {
+        let ivars = self.ivars();
+        let Some(fill) = ivars.fill.get() else {
+            return;
+        };
+        if ivars.hovered.get() {
+            fill.setFillColor(&NSColor::systemIndigoColor());
+        } else {
+            // The alpha goes in the color: offscreen drawing skips a view
+            // whose alpha is below 1.
+            fill.setFillColor(&NSColor::systemGrayColor().colorWithAlphaComponent(REST_ALPHA));
+        }
     }
 
     fn press_at(&self, mouse: NSPoint) {
@@ -427,5 +475,26 @@ impl FloatingButton {
     /// Releases the mouse button. A press with no drag is a click.
     pub fn release(&self) {
         self.view.release();
+    }
+
+    /// Draws a solid circle in place of the glass, for snapshots only:
+    /// Liquid Glass does not draw offscreen.
+    pub fn use_solid_fill(&self, mtm: MainThreadMarker) {
+        self.view.use_solid_fill(mtm);
+    }
+
+    /// Draws the panel content offscreen and encodes it as a PNG.
+    #[must_use]
+    pub fn render_png(&self) -> Option<Vec<u8>> {
+        let bounds = self.view.bounds();
+        let bitmap = self.view.bitmapImageRepForCachingDisplayInRect(bounds)?;
+        self.view
+            .cacheDisplayInRect_toBitmapImageRep(bounds, &bitmap);
+        let properties = NSDictionary::new();
+        // SAFETY: an empty property dictionary is valid for every file type.
+        let data = unsafe {
+            bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &properties)
+        }?;
+        Some(data.to_vec())
     }
 }

@@ -1,0 +1,41 @@
+//! The verification mode: draws the button in its 3 states to PNG files,
+//! so a person or a test can see it with no screen. Liquid Glass does not
+//! draw offscreen, so the snapshots show a solid circle in its place.
+
+use std::path::{Path, PathBuf};
+
+use objc2::MainThreadMarker;
+use objc2_foundation::NSPoint;
+
+use crate::FloatingButton;
+
+/// Writes `rest.png`, `hover.png` and `after-click.png` into `dir` and gives
+/// their paths.
+///
+/// # Errors
+///
+/// Gives an error if `AppKit` cannot draw the panel or a file cannot be written.
+pub fn snapshot(mtm: MainThreadMarker, dir: &Path) -> Result<Vec<PathBuf>, String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    let button = FloatingButton::new(mtm);
+    button.use_solid_fill(mtm);
+    let mut paths = Vec::new();
+    paths.push(write(&button, dir, "rest")?);
+    button.set_hovered(true);
+    paths.push(write(&button, dir, "hover")?);
+    button.press_at(NSPoint::ZERO);
+    button.release();
+    paths.push(write(&button, dir, "after-click")?);
+    Ok(paths)
+}
+
+fn write(button: &FloatingButton, dir: &Path, state: &str) -> Result<PathBuf, String> {
+    let png = button
+        .render_png()
+        .ok_or_else(|| format!("AppKit cannot draw the {state} state"))?;
+    let path = dir.join(format!("{state}.png"));
+    std::fs::write(&path, png)
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    Ok(path)
+}
