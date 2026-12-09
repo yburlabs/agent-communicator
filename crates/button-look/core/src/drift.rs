@@ -62,8 +62,8 @@ pub(crate) fn limit(stops: &[Color; 3], glyph: Color, levels: u64) -> f64 {
             .all(|&sample| contrast(glyph, sample) >= MIN_CONTRAST)
     };
     let mut high = MAX_AMPLITUDE;
-    // 12 tries shrink the top from 40 to about 1.3 degrees.
-    for _ in 0..12 {
+    // 20 tries shrink the top from 40 to about 0.13 degrees.
+    for _ in 0..20 {
         let safe = (0..levels).all(|digit| {
             let top = amplitude(digit, levels, high);
             [top, -top, FRAC_1_SQRT_2 * top, -FRAC_1_SQRT_2 * top]

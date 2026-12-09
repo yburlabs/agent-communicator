@@ -242,7 +242,7 @@ fn palette(hue: f64, digits: &mut Digits) -> Palette {
         hues,
         &Band {
             digit: digits.take(FINE),
-            usual: (0.58, 0.74),
+            usual: (0.54, 0.68),
             warm: (0.80, 0.88),
             step: hover_step,
         },
@@ -274,7 +274,7 @@ fn palette(hue: f64, digits: &mut Digits) -> Palette {
 const GRADIENT_SAMPLES: usize = 7;
 
 /// One digit of lightness or chroma share, and its range. Warm hues (about
-/// 25 to 135 degrees: orange, yellow, yellow-green) turn olive or brown
+/// 20 to 150 degrees: orange, yellow, yellow-green) turn olive or brown
 /// when dark or dull, so they get the `warm` range.
 struct Band {
     digit: u64,
@@ -293,14 +293,15 @@ impl Band {
     }
 }
 
-/// 1 at hue 80 (yellow-orange), falling smoothly to 0 at 55 degrees away.
+/// 1 at hue 85 (yellow), falling smoothly to 0 at 65 degrees away: from
+/// orange to yellow-green, the hues that turn olive or brown when dark.
 fn warmth(h: f64) -> f64 {
-    let d = (h - 80.0).rem_euclid(360.0);
+    let d = (h - 85.0).rem_euclid(360.0);
     let d = d.min(360.0 - d);
-    if d >= 55.0 {
+    if d >= 65.0 {
         0.0
     } else {
-        f64::midpoint(1.0, (core::f64::consts::PI * d / 55.0).cos())
+        f64::midpoint(1.0, (core::f64::consts::PI * d / 65.0).cos())
     }
 }
 
@@ -319,8 +320,9 @@ fn stops(hues: [f64; 3], lightness: &Band, share: &Band, cap: f64) -> [Color; 3]
     })
 }
 
-/// White or a dark ink of the base hue: the one with the higher contrast
-/// to the weakest color.
+/// White if it keeps 3.3:1 to every color, as on Apple's own colored icons.
+/// Otherwise the one of white and a dark ink of the base hue with the
+/// higher contrast to the weakest color.
 fn glyph_color<const N: usize>(stops: &[Color; N], hue: f64) -> Color {
     let white = color(0.985, 0.0, hue);
     let ink = ink(hue);
@@ -330,7 +332,9 @@ fn glyph_color<const N: usize>(stops: &[Color; N], hue: f64) -> Color {
             .map(|&stop| contrast(glyph, stop))
             .fold(f64::INFINITY, f64::min)
     };
-    if weakest(white) >= weakest(ink) {
+    let white_contrast = weakest(white);
+    // A margin above 3:1 leaves room for a hue drift.
+    if white_contrast >= 3.3 || white_contrast >= weakest(ink) {
         white
     } else {
         ink
