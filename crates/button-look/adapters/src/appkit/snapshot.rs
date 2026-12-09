@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use objc2_foundation::NSPoint;
 
+use button_look_contract::ButtonLook;
+
 use super::{FloatingButton, LookSource, main_thread};
 
 /// Writes `rest.png`, `hover.png` and `after-click.png` into `dir` and gives
@@ -27,6 +29,42 @@ pub fn snapshot(source: Box<dyn LookSource>, dir: &Path) -> Result<Vec<PathBuf>,
     button.press_at(NSPoint::ZERO);
     button.release();
     paths.push(write(&button, dir, "after-click")?);
+    Ok(paths)
+}
+
+/// Gives the same look every time, so one look can be drawn in each state.
+#[derive(Debug)]
+struct Still(ButtonLook);
+
+impl LookSource for Still {
+    fn first_look(&mut self) -> ButtonLook {
+        self.0
+    }
+
+    fn next_look(&mut self) -> Option<ButtonLook> {
+        Some(self.0)
+    }
+}
+
+/// Writes `<serial>-rest.png` and `<serial>-hover.png` into `dir` for each
+/// look, and gives their paths.
+///
+/// # Errors
+///
+/// Gives an error if it is not on the main thread, if `AppKit` cannot draw
+/// the panel or if a file cannot be written.
+pub fn snapshot_looks(looks: &[ButtonLook], dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mtm = main_thread()?;
+    std::fs::create_dir_all(dir)
+        .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    let mut paths = Vec::new();
+    for look in looks {
+        let button = FloatingButton::new(mtm, Box::new(Still(*look)));
+        button.use_solid_fill(mtm);
+        paths.push(write(&button, dir, &format!("{}-rest", look.serial))?);
+        button.set_hovered(true);
+        paths.push(write(&button, dir, &format!("{}-hover", look.serial))?);
+    }
     Ok(paths)
 }
 

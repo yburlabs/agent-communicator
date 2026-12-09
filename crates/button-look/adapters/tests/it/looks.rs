@@ -13,10 +13,16 @@ pub(crate) struct TestLooks {
 }
 
 impl LookSource for TestLooks {
-    fn next_look(&mut self) -> ButtonLook {
+    fn first_look(&mut self) -> ButtonLook {
         let serial = self.next;
         self.next += 1;
         look(serial)
+    }
+
+    /// Serial 9 stands for a ledger error: it gives no look.
+    fn next_look(&mut self) -> Option<ButtonLook> {
+        let look = self.first_look();
+        (look.serial != 9).then_some(look)
     }
 }
 

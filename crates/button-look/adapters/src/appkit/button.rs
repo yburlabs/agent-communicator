@@ -24,8 +24,8 @@ use objc2_app_kit::{
     NSFontWeightRegular, NSFontWeightSemibold, NSFontWeightThin, NSFontWeightUltraLight,
     NSGlassEffectView, NSGlassEffectViewStyle, NSImage, NSImageSymbolConfiguration,
     NSImageSymbolScale, NSImageView, NSPanel, NSResponder, NSScreen, NSTitlePosition,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
-    NSWorkspace,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior,
+    NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::CGPoint;
 use objc2_foundation::{
@@ -64,6 +64,9 @@ struct Press {
 /// The views, layers and state that the button view owns.
 #[derive(Debug)]
 struct Ivars {
+    /// Holds the glass and the symbol, so the hover spring scales both,
+    /// while only the glass dims at rest.
+    stage: Retained<NSView>,
     glass: Retained<NSGlassEffectView>,
     content: Retained<NSView>,
     symbol: Retained<NSImageView>,
@@ -132,35 +135,53 @@ define_class!(
     unsafe impl NSObjectProtocol for ButtonView {}
 );
 
-/// Builds the glass circle with its content view: gradient, aura and symbol.
-fn build_glass(
-    mtm: MainThreadMarker,
-) -> (
-    Retained<NSGlassEffectView>,
-    Retained<NSView>,
-    Retained<NSImageView>,
-) {
+/// Builds the glass circle: a stage with the glass, its tint and the symbol.
+fn build_glass(mtm: MainThreadMarker) -> Parts {
     let size = NSSize::new(GLASS_SIDE, GLASS_SIDE);
-    let glass_frame = NSRect::new(NSPoint::new(GLASS_INSET, GLASS_INSET), size);
-    let glass = NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(mtm), glass_frame);
+    let bounds = NSRect::new(NSPoint::ZERO, size);
+    let stage = NSView::initWithFrame(
+        NSView::alloc(mtm),
+        NSRect::new(NSPoint::new(GLASS_INSET, GLASS_INSET), size),
+    );
+    stage.setWantsLayer(true);
+    let glass = NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(mtm), bounds);
     glass.setCornerRadius(GLASS_SIDE / 2.0);
-    glass.setWantsLayer(true);
-    let content = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, size));
+    let content = NSView::initWithFrame(NSView::alloc(mtm), bounds);
     content.setWantsLayer(true);
-    let symbol =
-        NSImageView::initWithFrame(NSImageView::alloc(mtm), NSRect::new(NSPoint::ZERO, size));
-    symbol.setWantsLayer(true);
-    content.addSubview(&symbol);
     glass.setContentView(Some(&content));
-    (glass, content, symbol)
+    let symbol = NSImageView::initWithFrame(NSImageView::alloc(mtm), bounds);
+    symbol.setWantsLayer(true);
+    stage.addSubview(&glass);
+    stage.addSubview(&symbol);
+    Parts {
+        stage,
+        glass,
+        content,
+        symbol,
+    }
+}
+
+/// The views of the glass circle: the stage holds the glass, whose content
+/// view holds the tint layers, and the symbol above the glass.
+struct Parts {
+    stage: Retained<NSView>,
+    glass: Retained<NSGlassEffectView>,
+    content: Retained<NSView>,
+    symbol: Retained<NSImageView>,
 }
 
 impl ButtonView {
     fn new(mtm: MainThreadMarker, mut source: Box<dyn LookSource>) -> Retained<Self> {
-        let (glass, content, symbol) = build_glass(mtm);
+        let Parts {
+            stage,
+            glass,
+            content,
+            symbol,
+        } = build_glass(mtm);
         let size = NSSize::new(GLASS_SIDE, GLASS_SIDE);
-        let look = source.next_look();
+        let look = source.first_look();
         let this = Self::alloc(mtm).set_ivars(Ivars {
+            stage,
             glass,
             content,
             symbol,
@@ -178,7 +199,7 @@ impl ButtonView {
         // SAFETY: initWithFrame: is the designated initializer of NSView.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: bounds] };
         this.setWantsLayer(true);
-        this.addSubview(&this.ivars().glass);
+        this.addSubview(&this.ivars().stage);
         this.add_layers(bounds);
         this.add_tracking_area();
         // SAFETY: the menu lives as long as the view that holds it.
@@ -209,7 +230,7 @@ impl ButtonView {
         let area = unsafe {
             NSTrackingArea::initWithRect_options_owner_userInfo(
                 NSTrackingArea::alloc(),
-                self.ivars().glass.frame(),
+                self.ivars().stage.frame(),
                 options,
                 Some(owner),
                 None,
@@ -234,7 +255,7 @@ impl ButtonView {
     /// Runs `body` with the layers that the loops move.
     fn with_targets(&self, body: impl FnOnce(&LoopTargets<'_>)) {
         let ivars = self.ivars();
-        let (Some(glyph), Some(glass)) = (ivars.symbol.layer(), ivars.glass.layer()) else {
+        let (Some(glyph), Some(glass)) = (ivars.symbol.layer(), ivars.stage.layer()) else {
             return;
         };
         let look = ivars.look.get();
@@ -314,7 +335,7 @@ impl ButtonView {
     }
 
     fn scale_glass(&self, scale: f64, spring: button_look_contract::Spring) {
-        if let Some(layer) = self.ivars().glass.layer() {
+        if let Some(layer) = self.ivars().stage.layer() {
             spring_to(
                 &layer,
                 scale_about_center(self.ivars().glass.bounds().size, scale),
@@ -324,7 +345,7 @@ impl ButtonView {
     }
 
     fn jump_glass(&self, scale: f64) {
-        if let Some(layer) = self.ivars().glass.layer() {
+        if let Some(layer) = self.ivars().stage.layer() {
             jump_to(
                 &layer,
                 scale_about_center(self.ivars().glass.bounds().size, scale),
@@ -362,6 +383,12 @@ impl ButtonView {
         ivars
             .symbol
             .setSymbolConfiguration(Some(&symbol_configuration(&look, hovered)));
+        paint_aura(
+            &ivars.aura,
+            look.glyph.aura,
+            glyph.srgb,
+            ivars.stage.bounds().size,
+        );
         ivars
             .symbol
             .setContentTintColor(Some(&ns_color(glyph.srgb, 1.0)));
@@ -382,13 +409,6 @@ impl ButtonView {
                 ivars.symbol.setImage(Some(&image));
             }
         }
-        let size = ivars.glass.bounds().size;
-        paint_aura(
-            &ivars.aura,
-            look.glyph.aura,
-            look.palette.glyph_rest.srgb,
-            size,
-        );
         if !ivars.hovered.get() {
             ivars.glass.setStyle(NSGlassEffectViewStyle::Clear);
             ivars.glass.setTintColor(None);
@@ -431,7 +451,10 @@ impl ButtonView {
     /// Fires the burst and shows the next look.
     fn click(&self) {
         let ivars = self.ivars();
-        let look = ivars.source.borrow_mut().next_look();
+        // With no new look, such as on a ledger error, the look stays.
+        let Some(look) = ivars.source.borrow_mut().next_look() else {
+            return;
+        };
         let hovered = ivars.hovered.get();
         let reduce = self.reduce_motion();
         if hovered {
@@ -463,8 +486,8 @@ impl ButtonView {
     /// Glass does not draw offscreen, so only snapshots need this.
     fn use_solid_fill(&self, mtm: MainThreadMarker) {
         let ivars = self.ivars();
-        let frame = ivars.glass.frame();
-        let fill = NSBox::initWithFrame(NSBox::alloc(mtm), frame);
+        let bounds = ivars.stage.bounds();
+        let fill = NSBox::initWithFrame(NSBox::alloc(mtm), bounds);
         fill.setBoxType(NSBoxType::Custom);
         fill.setTitlePosition(NSTitlePosition::NoTitle);
         fill.setBorderWidth(0.0);
@@ -475,10 +498,15 @@ impl ButtonView {
         ivars
             .content
             .setTranslatesAutoresizingMaskIntoConstraints(true);
-        ivars.content.setFrame(frame);
+        ivars.content.setFrame(bounds);
         ivars.glass.removeFromSuperview();
-        self.addSubview(&fill);
-        self.addSubview(&ivars.content);
+        let below = NSWindowOrderingMode::Below;
+        ivars
+            .stage
+            .addSubview_positioned_relativeTo(&fill, below, Some(&ivars.symbol));
+        ivars
+            .stage
+            .addSubview_positioned_relativeTo(&ivars.content, below, Some(&ivars.symbol));
         if ivars.fill.set(fill).is_ok() {
             self.paint_fill();
         }
@@ -544,10 +572,10 @@ fn symbol_configuration(look: &ButtonLook, hovered: bool) -> Retained<NSImageSym
         scale,
     );
     let palette = look.palette;
-    let (glyph, stops) = if hovered {
-        (palette.glyph_hover, palette.hover_stops)
+    let glyph = if hovered {
+        palette.glyph_hover
     } else {
-        (palette.glyph_rest, palette.rest_stops)
+        palette.glyph_rest
     };
     let colors = match look.glyph.rendering {
         SymbolRendering::Monochrome => return base,
@@ -557,8 +585,9 @@ fn symbol_configuration(look: &ButtonLook, hovered: bool) -> Retained<NSImageSym
             ))
         }
         SymbolRendering::Palette => {
-            let mut layers = vec![ns_color(glyph.srgb, 1.0)];
-            layers.extend(stops.iter().map(|stop| ns_color(stop.srgb, 1.0)));
+            // Tones of the glyph color: the stops would blend into the
+            // background and hide layers 2 and 3.
+            let layers = [1.0, 0.7, 0.45].map(|alpha| ns_color(glyph.srgb, alpha));
             NSImageSymbolConfiguration::configurationWithPaletteColors(
                 &NSArray::from_retained_slice(&layers),
             )
@@ -684,7 +713,7 @@ impl FloatingButton {
     pub fn running_loops(&self) -> usize {
         let ivars = self.view.ivars();
         let mut keys = animation_keys(&ivars.gradient);
-        for layer in [ivars.symbol.layer(), ivars.glass.layer()]
+        for layer in [ivars.symbol.layer(), ivars.stage.layer()]
             .into_iter()
             .flatten()
         {

@@ -15,12 +15,15 @@ pub use button::FloatingButton;
 use button_look_contract::ButtonLook;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
-pub use snapshot::snapshot;
+pub use snapshot::{snapshot, snapshot_looks};
 
 /// Gives looks one at a time: the first look, then one for each click.
 pub trait LookSource: core::fmt::Debug {
-    /// Gives the next look.
-    fn next_look(&mut self) -> ButtonLook;
+    /// Gives the look at launch. It always gives one, such as a fallback.
+    fn first_look(&mut self) -> ButtonLook;
+
+    /// Gives the look for a click, or `None` to keep the current look.
+    fn next_look(&mut self) -> Option<ButtonLook>;
 }
 
 /// Gives the main-thread marker that every `AppKit` call needs.

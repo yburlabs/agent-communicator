@@ -1,37 +1,73 @@
 //! The composition root of the product.
 //!
-//! [`run`] wires a look source to the macOS shell and runs it. `main.rs`
-//! only calls [`run`], so tests can run the whole product through
+//! [`run`] opens the look ledger, wires it to the macOS shell and runs it.
+//! `main.rs` only calls [`run`], so tests can run the whole product through
 //! [`run_with`].
 
-mod fixed;
+mod looks;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use button_look::look_for;
+use button_look_adapters::FileLedger;
 use button_look_adapters::appkit;
-pub use fixed::FixedLooks;
+use button_look_contract::LedgerError;
+pub use looks::{LedgerLooks, PreviewLooks, fallback_look};
 
-/// Runs the product with the command-line arguments.
+/// The most serials that one snapshot run draws.
+const MAX_SNAPSHOT_SERIALS: u64 = 500;
+
+/// Runs the product with the command-line arguments and the default ledger.
 pub fn run() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    run_with(&args)
+    run_with(&args, FileLedger::open_default())
 }
 
 /// Runs the product with `args`, the arguments after the program name.
 ///
-/// With `--snapshot <dir>`, it draws the button states to PNG files in
-/// `<dir>`, prints their paths and exits. With no arguments, it shows the
-/// floating button until the user quits.
-pub fn run_with(args: &[String]) -> ExitCode {
-    let source = Box::new(FixedLooks::default());
+/// - No arguments: show the floating button, with a new look from `ledger`
+///   at launch and on each click, until the user quits.
+/// - `--snapshot <dir>`: draw the rest, hover and after-click states.
+/// - `--snapshot <dir> --serials A..B`: draw the rest and hover states of
+///   serials A up to B, without B. The ledger key is used, but the ledger
+///   does not move.
+pub fn run_with(args: &[String], ledger: Result<FileLedger, LedgerError>) -> ExitCode {
     let result = match args {
-        [flag, dir] if flag == "--snapshot" => appkit::snapshot(source, Path::new(dir)),
-        [] => appkit::run(source).map(|()| Vec::new()),
-        _ => Err("usage: agent-communicator [--snapshot <dir>]".to_owned()),
+        [] => appkit::run(Box::new(LedgerLooks::new(ledger))).map(|()| Vec::new()),
+        [flag, dir] if flag == "--snapshot" => appkit::snapshot(
+            Box::new(PreviewLooks::new(ledger.ok().as_ref(), 0)),
+            Path::new(dir),
+        ),
+        [flag, dir, serials_flag, range] if flag == "--snapshot" && serials_flag == "--serials" => {
+            parse_range(range).and_then(|(start, end)| {
+                let key = looks::preview_key(ledger.ok().as_ref());
+                let previews: Vec<_> = (start..end).map(|serial| look_for(key, serial)).collect();
+                appkit::snapshot_looks(&previews, Path::new(dir))
+            })
+        }
+        _ => Err("usage: agent-communicator [--snapshot <dir> [--serials A..B]]".to_owned()),
     };
     report(result)
+}
+
+/// Parses `A..B` into its bounds. B must be above A, by no more than
+/// [`MAX_SNAPSHOT_SERIALS`].
+fn parse_range(range: &str) -> Result<(u64, u64), String> {
+    let invalid = || format!("--serials takes A..B with A < B, such as 0..6, not {range}");
+    let (start, end) = range.split_once("..").ok_or_else(invalid)?;
+    let start: u64 = start.parse().map_err(|_parse| invalid())?;
+    let end: u64 = end.parse().map_err(|_parse| invalid())?;
+    if start >= end {
+        return Err(invalid());
+    }
+    if end - start > MAX_SNAPSHOT_SERIALS {
+        return Err(format!(
+            "--serials draws at most {MAX_SNAPSHOT_SERIALS} serials"
+        ));
+    }
+    Ok((start, end))
 }
 
 /// Prints the written paths, or the error, and gives the exit code.
@@ -53,5 +89,19 @@ fn report(result: Result<Vec<PathBuf>, String>) -> ExitCode {
             let _ignored: std::io::Result<()> = writeln!(std::io::stderr(), "error: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_range;
+
+    #[test]
+    fn ranges_parse_and_reject_bad_input() {
+        assert_eq!(parse_range("0..6"), Ok((0, 6)), "a plain range parses");
+        assert!(parse_range("6..6").is_err(), "an empty range fails");
+        assert!(parse_range("a..b").is_err(), "letters fail");
+        assert!(parse_range("7").is_err(), "a range needs ..");
+        assert!(parse_range("0..100000").is_err(), "a huge range fails");
     }
 }

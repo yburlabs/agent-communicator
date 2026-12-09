@@ -33,6 +33,10 @@ pub(crate) fn trials() -> Vec<Trial> {
             unknown_symbol_falls_back,
         ),
         trial("button::right_click_has_a_menu", right_click_has_a_menu),
+        trial(
+            "button::no_new_look_keeps_the_look",
+            no_new_look_keeps_the_look,
+        ),
     ]
 }
 
@@ -196,5 +200,20 @@ fn right_click_has_a_menu() -> Result<(), String> {
     check(
         button()?.has_context_menu(),
         "a right-click opens a menu with Quit",
+    )
+}
+
+fn no_new_look_keeps_the_look() -> Result<(), String> {
+    let button = button()?;
+    for _ in 0..8 {
+        button.press_at(NSPoint::ZERO);
+        button.release();
+    }
+    check(button.look().serial == 8, "8 clicks show serial 8")?;
+    button.press_at(NSPoint::ZERO);
+    button.release();
+    check(
+        button.look().serial == 8,
+        "a click with no new look keeps the current look",
     )
 }
