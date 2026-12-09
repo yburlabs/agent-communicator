@@ -15,7 +15,9 @@ concurrency:
 jobs:
   check:
     name: check
-    runs-on: ubuntu-latest
+    # The app links AppKit, which exists only on macOS. A pinned image, not
+    # macos-latest, so an image change never breaks CI by surprise.
+    runs-on: macos-26
     permissions:
       contents: read
     env:
