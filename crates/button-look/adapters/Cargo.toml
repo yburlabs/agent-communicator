@@ -15,7 +15,7 @@ path = "tests/it/main.rs"
 
 # Only the features in use, so the build compiles no unused bindings.
 [dependencies]
-button-look-contract = { path = "../contract" }
+button-look-contract = { path = "../contract", version = "0.0.0" }
 objc2 = "0.6.5"
 objc2-app-kit = {
   version = "0.3.2",
