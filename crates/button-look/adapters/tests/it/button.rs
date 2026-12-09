@@ -37,6 +37,10 @@ pub(crate) fn trials() -> Vec<Trial> {
             "button::no_new_look_keeps_the_look",
             no_new_look_keeps_the_look,
         ),
+        trial(
+            "button::no_other_copy_to_bring_forward",
+            no_other_copy_to_bring_forward,
+        ),
     ]
 }
 
@@ -215,5 +219,12 @@ fn no_new_look_keeps_the_look() -> Result<(), String> {
     check(
         button.look().serial == 8,
         "a click with no new look keeps the current look",
+    )
+}
+
+fn no_other_copy_to_bring_forward() -> Result<(), String> {
+    check(
+        !button_look_adapters::appkit::bring_forward("com.example.no-such-app"),
+        "an app that does not run is not found",
     )
 }

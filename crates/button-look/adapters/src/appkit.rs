@@ -16,7 +16,11 @@ mod trace;
 pub use button::FloatingButton;
 use button_look_contract::ButtonLook;
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy,
+    NSRunningApplication,
+};
+use objc2_foundation::NSString;
 pub use self_test::{Report, self_test};
 pub use snapshot::{snapshot, snapshot_looks};
 
@@ -27,6 +31,21 @@ pub trait LookSource: core::fmt::Debug {
 
     /// Gives the look for a click, or `None` to keep the current look.
     fn next_look(&mut self) -> Option<ButtonLook>;
+}
+
+/// Brings forward another running copy of the app with `bundle_id`, as
+/// when a second launch finds the first copy. Tells if it found one.
+#[must_use]
+pub fn bring_forward(bundle_id: &str) -> bool {
+    let own = NSRunningApplication::currentApplication();
+    let others = NSRunningApplication::runningApplicationsWithBundleIdentifier(
+        &NSString::from_str(bundle_id),
+    );
+    others
+        .iter()
+        // NSRunningApplication equality compares the process.
+        .filter(|app| **app != *own && !app.isTerminated())
+        .any(|app| app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows))
 }
 
 /// Gives the main-thread marker that every `AppKit` call needs.
