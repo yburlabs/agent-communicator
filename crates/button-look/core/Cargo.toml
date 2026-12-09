@@ -6,5 +6,8 @@ rust-version.workspace = true
 description = "The domain and use cases of the button-look module"
 publish.workspace = true
 
+[dependencies]
+button-look-contract = { path = "../contract", version = "0.0.0" }
+
 [lints]
 workspace = true

@@ -9,10 +9,16 @@ version = "0.0.0"
 [[package]]
 name = "button-look"
 version = "0.0.0"
+dependencies = [
+ "button-look-contract",
+]
 
 [[package]]
 name = "button-look-adapters"
 version = "0.0.0"
+dependencies = [
+ "button-look-contract",
+]
 
 [[package]]
 name = "button-look-contract"

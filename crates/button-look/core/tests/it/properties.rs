@@ -1,0 +1,142 @@
+//! Every look stays in the ranges that the contract states.
+
+use crate::support::Stream;
+use button_look::look_for;
+use button_look_contract::{ButtonLook, Color, Loop, LoopKind};
+
+fn within(value: f64, low: f64, high: f64, what: &str) {
+    assert!(
+        (low - 1e-9..=high + 1e-9).contains(&value),
+        "{what} is {value}, not in {low}..={high}"
+    );
+}
+
+fn luminance(color: Color) -> f64 {
+    let linear = |v: f64| {
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.0722_f64.mul_add(
+        linear(color.srgb.b),
+        0.2126_f64.mul_add(linear(color.srgb.r), 0.7152 * linear(color.srgb.g)),
+    )
+}
+
+fn contrast(first: Color, second: Color) -> f64 {
+    let (a, b) = (luminance(first), luminance(second));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn color_ok(color: Color) {
+    for channel in [color.srgb.r, color.srgb.g, color.srgb.b] {
+        within(channel, 0.0, 1.0, "an sRGB channel");
+    }
+    within(color.oklch.h, 0.0, 360.0, "a hue");
+}
+
+fn loop_ok(motion: Loop) {
+    let (amplitude, period) = match motion.kind {
+        LoopKind::Wobble => ((4.0, 10.0), (1.8, 3.5)),
+        LoopKind::Orbit => ((1.0, 3.0), (3.0, 6.0)),
+        LoopKind::Pulse => ((0.02, 0.06), (1.2, 2.4)),
+        LoopKind::HueDrift => ((20.0, 40.0), (4.0, 9.0)),
+        LoopKind::GradientSway => ((30.0, 90.0), (6.0, 12.0)),
+    };
+    within(
+        motion.amplitude,
+        amplitude.0,
+        amplitude.1,
+        "a loop amplitude",
+    );
+    within(motion.period_s, period.0, period.1, "a loop period");
+    assert!(motion.period_s >= 1.2, "no loop is faster than 1.2 s");
+}
+
+fn look_ok(look: &ButtonLook) {
+    let palette = look.palette;
+    for stop in palette.rest_stops.into_iter().chain(palette.hover_stops) {
+        color_ok(stop);
+    }
+    for stop in palette.rest_stops {
+        within(stop.oklch.l, 0.69, 0.89, "a rest lightness");
+        within(stop.oklch.c, 0.0, 0.12, "a rest chroma");
+        assert!(
+            contrast(palette.glyph_rest, stop) >= 3.0,
+            "rest glyph contrast: {look:?}"
+        );
+    }
+    for stop in palette.hover_stops {
+        within(stop.oklch.l, 0.54, 0.78, "a hover lightness");
+        within(stop.oklch.c, 0.0, 0.19, "a hover chroma");
+        assert!(
+            contrast(palette.glyph_hover, stop) >= 3.0,
+            "hover glyph contrast: {look:?}"
+        );
+    }
+    color_ok(palette.glyph_rest);
+    color_ok(palette.glyph_hover);
+    within(look.material.rest_tint_alpha, 0.18, 0.30, "the tint alpha");
+    within(look.material.hover_scale, 1.04, 1.10, "the hover scale");
+    let animation = look.animation;
+    within(
+        animation.hover_in.response_s,
+        0.30,
+        0.55,
+        "the hover-in response",
+    );
+    within(animation.hover_in.bounce, 0.0, 0.25, "the hover-in bounce");
+    loop_ok(animation.primary);
+    if let Some(second) = animation.secondary {
+        loop_ok(second);
+        assert_ne!(
+            second.kind, animation.primary.kind,
+            "the 2 loops differ in kind"
+        );
+    }
+    if let Some(aura) = look.glyph.aura {
+        assert!(
+            (3..=8).contains(&aura.symmetry),
+            "aura symmetry {}",
+            aura.symmetry
+        );
+        within(aura.n1, 2.0, 8.0, "aura n1");
+        within(aura.n2, 2.0, 8.0, "aura n2");
+    }
+    assert_eq!(
+        look.glyph.filled,
+        look.glyph.symbol.strip_suffix(".fill").is_some(),
+        "the name follows the filled flag"
+    );
+}
+
+#[test]
+fn random_looks_stay_in_range() {
+    let mut stream = Stream(5);
+    for _ in 0..20_000 {
+        let key = stream.key();
+        let look = look_for(key, stream.next());
+        look_ok(&look);
+        assert_eq!(look, look_for(key, look.serial), "a look is deterministic");
+    }
+}
+
+#[test]
+fn spring_values_match_core_animation() {
+    let look = look_for(Stream(6).key(), 7);
+    let spring = look.animation.hover_in;
+    let omega = core::f64::consts::TAU / spring.response_s;
+    assert!(
+        omega.mul_add(-omega, spring.stiffness).abs() < 1e-9,
+        "stiffness is (2π/response)²"
+    );
+    assert!(
+        (2.0 * (1.0 - spring.bounce))
+            .mul_add(-omega, spring.damping)
+            .abs()
+            < 1e-9,
+        "damping is 2ζ√stiffness"
+    );
+}
