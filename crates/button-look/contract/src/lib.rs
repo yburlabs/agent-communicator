@@ -7,6 +7,8 @@
 //! colors, its glass and its motion. Each click gets a new look. No two
 //! serials give the same look.
 
+#![forbid(unsafe_code)]
+
 use core::fmt;
 
 /// The full look of the button for one click.
@@ -44,6 +46,7 @@ pub struct Glyph {
 }
 
 /// The stroke weight of an SF Symbol, from the thinnest to the heaviest.
+/// The generator uses only `Regular` to `Heavy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SymbolWeight {
     /// `NSFont.Weight.ultraLight`.
@@ -66,7 +69,7 @@ pub enum SymbolWeight {
     Black,
 }
 
-/// How an SF Symbol uses colors.
+/// How an SF Symbol uses colors. The generator never uses `Multicolor`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SymbolRendering {
     /// One color: the glyph color of the current state.
@@ -99,11 +102,11 @@ pub enum SymbolScale {
 pub struct Aura {
     /// The symmetry `m`: the number of lobes, 3 to 8.
     pub symmetry: u8,
-    /// The exponent `n1`, 2 to 8.
+    /// The exponent `n1`, 6 to 12.
     pub n1: f64,
-    /// The exponents `n2` and `n3`, which are equal, 2 to 8.
+    /// The exponents `n2` and `n3`, which are equal, 2 to 4.
     pub n2: f64,
-    /// The opacity of the shape over the glass, 0.12 to 0.30.
+    /// The opacity of the shape over the glass, 0.06 to 0.16.
     pub opacity: f64,
 }
 
@@ -138,15 +141,16 @@ pub struct Srgb {
     pub b: f64,
 }
 
-/// The color harmony of the gradient stops.
+/// The color harmony of the gradient stops. In each one the 3 hues turn
+/// the same way from the base hue, and the sweep stays under 100 degrees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Harmony {
-    /// Hues near the base hue.
+    /// Nearly one hue: steps of 3 to 8 degrees, with more lightness change.
+    Tonal,
+    /// Neighbour hues: steps of 12 to 26 degrees.
     Analogous,
-    /// The base hue and the 2 hues next to its complement.
-    SplitComplementary,
-    /// 3 hues about 120 degrees apart.
-    Triadic,
+    /// A wider sweep: steps of 32 to 46 degrees, at a lower chroma.
+    Wide,
 }
 
 /// The colors of the button.
@@ -154,10 +158,12 @@ pub enum Harmony {
 pub struct Palette {
     /// The rule that placed the stop hues.
     pub harmony: Harmony,
-    /// The 3 gradient stops of the glass tint at rest. Draw them with the
-    /// alpha `Material::rest_tint_alpha`.
+    /// The 3 gradient stops of the glass tint at rest, in gradient order.
+    /// Draw them with the alpha `Material::rest_tint_alpha`, through the
+    /// samples of `button_look::gradient_colors`.
     pub rest_stops: [Color; 3],
-    /// The 3 gradient stops of the opaque fill on hover.
+    /// The 3 gradient stops of the opaque fill on hover, in gradient order.
+    /// Draw them through the samples of `button_look::gradient_colors`.
     pub hover_stops: [Color; 3],
     /// The direction of the gradient in degrees, 0 up to 360.
     pub gradient_angle_deg: f64,
@@ -166,8 +172,8 @@ pub struct Palette {
     pub glyph_rest: Color,
     /// The soft shadow under the glyph at rest. Draw no shadow on hover.
     pub glyph_shadow: Shadow,
-    /// The glyph color on hover. Its contrast to each hover stop is at
-    /// least 3:1.
+    /// The glyph color on hover. Its contrast to each of 7 gradient
+    /// samples of the hover stops is at least 3:1.
     pub glyph_hover: Color,
 }
 
@@ -268,8 +274,9 @@ pub enum LoopKind {
     /// Scale the button by 1 ± `amplitude`, 0.02 to 0.06.
     Pulse,
     /// Turn the hue of every hover stop by ± `amplitude` degrees, at most
-    /// 40. Draw it with the frames of `button_look::hue_drift_frames`: the
-    /// glyph contrast is at least 3:1 at each frame.
+    /// 40. Draw it with the frames of `button_look::hue_drift_frames`, each
+    /// through `button_look::gradient_colors`. The glyph contrast is at
+    /// least 3:1 at each frame.
     HueDrift,
     /// Turn the gradient direction by ± `amplitude` degrees, 30 to 90.
     GradientSway,
@@ -292,29 +299,39 @@ pub trait LookLedger {
     ///
     /// # Errors
     ///
-    /// Returns an error if it cannot store the counter, or if every serial
-    /// is used.
+    /// Returns `LedgerError::InUse` if another process holds the ledger,
+    /// `LedgerError::Exhausted` if every serial is used, or
+    /// `LedgerError::Failed` if it cannot store the counter.
     fn take_next(&mut self) -> Result<u64, LedgerError>;
 }
 
 /// The ledger could not give a serial.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LedgerError {
-    message: String,
+pub enum LedgerError {
+    /// Another app process holds the ledger. Only one process may give
+    /// serials, or 2 clicks would share one.
+    InUse,
+    /// Every serial with a unique look is used.
+    Exhausted,
+    /// The ledger cannot read or store its state. The message is for a
+    /// person.
+    Failed(String),
 }
 
 impl LedgerError {
-    /// Make an error with a message for a person.
+    /// Make a `Failed` error with a message for a person.
     pub fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
+        Self::Failed(message.into())
     }
 }
 
 impl fmt::Display for LedgerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        match self {
+            Self::InUse => f.write_str("another copy of the app holds the look ledger"),
+            Self::Exhausted => f.write_str("every serial with a unique look is used"),
+            Self::Failed(message) => f.write_str(message),
+        }
     }
 }
 
@@ -330,6 +347,14 @@ mod tests {
             LedgerError::new("disk full").to_string(),
             "disk full",
             "the message must pass through"
+        );
+        assert!(
+            LedgerError::InUse.to_string().contains("another copy"),
+            "in use"
+        );
+        assert!(
+            LedgerError::Exhausted.to_string().contains("every serial"),
+            "exhausted"
         );
     }
 }

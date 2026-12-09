@@ -19,6 +19,8 @@ const SHARES: [f64; FRAMES] = [
     -FRAC_1_SQRT_2,
     0.0,
 ];
+/// The gradient samples of each frame that keep the contrast.
+const SAMPLES: usize = 7;
 /// The largest drift, in degrees.
 const MAX_AMPLITUDE: f64 = 40.0;
 /// The lowest glyph contrast that a frame may have.
@@ -49,18 +51,19 @@ pub(crate) fn amplitude(digit: u64, levels: u64, high: f64) -> f64 {
 }
 
 /// The largest top amplitude, at most 40 degrees, for which every frame
-/// of every level keeps the contrast of `glyph` to each stop at 3:1 or
+/// of every level keeps the contrast of `glyph` to each gradient sample at 3:1 or
 /// more. It depends only on the stops and the glyph, which the look shows,
 /// so each amplitude level stays distinct.
 pub(crate) fn limit(stops: &[Color; 3], glyph: Color, levels: u64) -> f64 {
     let readable = |degrees: f64| {
-        stops
+        let turned = stops.map(|stop| rotated(stop, degrees));
+        crate::gradient::colors::<SAMPLES>(&turned)
             .iter()
-            .all(|&stop| contrast(glyph, rotated(stop, degrees)) >= MIN_CONTRAST)
+            .all(|&sample| contrast(glyph, sample) >= MIN_CONTRAST)
     };
     let mut high = MAX_AMPLITUDE;
-    // 12 tries shrink the top from 40 to about 1.3 degrees.
-    for _ in 0..12 {
+    // 20 tries shrink the top from 40 to about 0.13 degrees.
+    for _ in 0..20 {
         let safe = (0..levels).all(|digit| {
             let top = amplitude(digit, levels, high);
             [top, -top, FRAC_1_SQRT_2 * top, -FRAC_1_SQRT_2 * top]

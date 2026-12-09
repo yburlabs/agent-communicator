@@ -3,16 +3,6 @@
 //! A Feistel network is a bijection for any round function, so different
 //! inputs always give different outputs.
 
-/// A 32-bit integer hash with low bias (Chris Wellons, `lowbias32`).
-const fn mix32(value: u32) -> u32 {
-    let mut x = value;
-    x ^= x >> 16;
-    x = x.wrapping_mul(0x7feb_352d);
-    x ^= x >> 15;
-    x = x.wrapping_mul(0x846c_a68b);
-    x ^ (x >> 16)
-}
-
 /// The `SplitMix64` finalizer: a 64-bit integer hash.
 pub(crate) const fn mix64(value: u64) -> u64 {
     let mut x = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -27,21 +17,6 @@ const fn split(value: u64) -> (u32, u32) {
         u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
         u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
     )
-}
-
-fn join(high: u32, low: u32) -> u64 {
-    (u64::from(high) << 32) | u64::from(low)
-}
-
-/// A keyed bijection on `u64`: 4 balanced Feistel rounds of 32 bits.
-pub(crate) fn permute64(value: u64, keys: [u32; 4]) -> u64 {
-    let (mut left, mut right) = split(value);
-    for key in keys {
-        let next = left ^ mix32(right ^ key);
-        left = right;
-        right = next;
-    }
-    join(left, right)
 }
 
 /// The top 32 bits of a `u64`.
@@ -109,31 +84,22 @@ pub(crate) fn spread(serial: u64, size: u64, seed: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{join, permute_below, permute64, split, spread};
+    use super::{permute_below, spread};
     use std::collections::HashSet;
 
-    fn unpermute64(value: u64, keys: [u32; 4]) -> u64 {
-        let (mut left, mut right) = split(value);
-        for key in keys.into_iter().rev() {
-            let previous = right ^ super::mix32(left ^ key);
-            right = left;
-            left = previous;
-        }
-        join(left, right)
-    }
-
     #[test]
-    fn permute64_round_trips() {
-        let keys = [7, 99, 0xdead_beef, 12];
-        let mut x = 0x0123_4567_89ab_cdef_u64;
-        for _ in 0..10_000 {
-            x = super::mix64(x);
-            assert_eq!(
-                unpermute64(permute64(x, keys), keys),
-                x,
-                "the network must invert"
-            );
-        }
+    fn permute_below_handles_a_space_near_2_to_the_64() {
+        let size = (1_u64 << 63) + 12_345;
+        let codes: HashSet<u64> = (0..10_000).map(|i| permute_below(i, size, 9)).collect();
+        assert_eq!(codes.len(), 10_000, "distinct inputs give distinct codes");
+        assert!(
+            codes.iter().all(|&c| c < size),
+            "every code stays below the size"
+        );
+        assert!(
+            codes.iter().any(|&c| c > size / 2),
+            "the codes spread over the whole space"
+        );
     }
 
     #[test]

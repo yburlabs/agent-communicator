@@ -1,7 +1,7 @@
 //! `FileLedger`: the click counter and the key in one small text file.
 
 use button_look_contract::{LedgerError, LookKey, LookLedger};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -12,16 +12,24 @@ const FILE_NAME: &str = "button-look.ledger";
 /// The first line of every ledger file.
 const HEADER: &str = "button-look ledger v1";
 
+/// The name of the lock file in the app folder.
+const LOCK_NAME: &str = "button-look.lock";
+
 /// A `LookLedger` in a file.
 ///
-/// It writes each new counter to a temporary file, flushes it to disk and
-/// renames it over the old file. So the file always holds a whole state.
-/// One app process owns the file: 2 processes would give the same serial.
+/// It writes each new counter to a temporary file, flushes it to disk,
+/// renames it over the old file and flushes the folder. So the file always
+/// holds a whole state, even after a power loss. It holds an exclusive
+/// lock on a lock file for its whole life, so only one process gives
+/// serials: 2 processes would give the same serial.
 #[derive(Debug)]
 pub struct FileLedger {
     path: PathBuf,
     key: LookKey,
     next: u64,
+    /// The open lock file. The system drops the lock when the file closes,
+    /// also when the process ends.
+    _lock: File,
 }
 
 impl FileLedger {
@@ -41,24 +49,36 @@ impl FileLedger {
     ///
     /// # Errors
     ///
-    /// Returns an error if it cannot read or write the file, or if the
-    /// file is damaged. It never resets a damaged file, because a reset
-    /// would repeat old looks.
+    /// Returns `LedgerError::InUse` if another process holds the ledger.
+    /// Returns `LedgerError::Failed` if it cannot read or write the file,
+    /// or if the file is damaged. It never resets a damaged file, because a
+    /// reset would repeat old looks.
     pub fn open(folder: &Path) -> Result<Self, LedgerError> {
+        fs::create_dir_all(folder).map_err(|e| failure("make the folder", folder, &e))?;
+        if let Some(parent) = folder.parent() {
+            sync_folder(parent)?;
+        }
+        let lock = lock(folder)?;
+        // Every read and write below happens under the lock.
         let path = folder.join(FILE_NAME);
         match fs::read_to_string(&path) {
             Ok(text) => {
                 let (key, next) = parse(&text).ok_or_else(|| {
                     LedgerError::new(format!("the ledger {} is damaged", path.display()))
                 })?;
-                Ok(Self { path, key, next })
+                Ok(Self {
+                    path,
+                    key,
+                    next,
+                    _lock: lock,
+                })
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir_all(folder).map_err(|e| failure("make the folder", folder, &e))?;
                 let ledger = Self {
                     key: new_key()?,
                     path,
                     next: 0,
+                    _lock: lock,
                 };
                 ledger.store(0)?;
                 Ok(ledger)
@@ -77,8 +97,35 @@ impl FileLedger {
             .and_then(|()| file.sync_all())
             .map_err(|e| failure("write the ledger", &temporary, &e))?;
         fs::rename(&temporary, &self.path)
-            .map_err(|e| failure("replace the ledger", &self.path, &e))
+            .map_err(|e| failure("replace the ledger", &self.path, &e))?;
+        self.path.parent().map_or(Ok(()), sync_folder)
     }
+}
+
+/// Take the exclusive lock of the ledger in `folder`, or fail with
+/// `LedgerError::InUse` if another process holds it.
+fn lock(folder: &Path) -> Result<File, LedgerError> {
+    let path = folder.join(LOCK_NAME);
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| failure("open the lock", &path, &e))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(LedgerError::InUse),
+        Err(TryLockError::Error(error)) => Err(failure("lock", &path, &error)),
+    }
+}
+
+/// Flush a folder's entries to disk, so a new or renamed file survives a
+/// power loss.
+fn sync_folder(folder: &Path) -> Result<(), LedgerError> {
+    File::open(folder)
+        .and_then(|handle| handle.sync_all())
+        .map_err(|e| failure("flush the folder", folder, &e))
 }
 
 impl LookLedger for FileLedger {
@@ -88,9 +135,7 @@ impl LookLedger for FileLedger {
 
     fn take_next(&mut self) -> Result<u64, LedgerError> {
         let serial = self.next;
-        let after = serial
-            .checked_add(1)
-            .ok_or_else(|| LedgerError::new("every serial is used"))?;
+        let after = serial.checked_add(1).ok_or(LedgerError::Exhausted)?;
         self.store(after)?;
         self.next = after;
         Ok(serial)
@@ -142,8 +187,8 @@ fn parse(text: &str) -> Option<(LookKey, u64)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FILE_NAME, FileLedger, default_folder, parse, render};
-    use button_look_contract::{LookKey, LookLedger};
+    use super::{FILE_NAME, FileLedger, LOCK_NAME, default_folder, parse, render};
+    use button_look_contract::{LedgerError, LookKey, LookLedger};
     use std::fs;
     use std::path::PathBuf;
 
@@ -218,7 +263,55 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(FILE_NAME), render(LookKey([1, 2, 3, 4]), u64::MAX)).unwrap();
         let mut ledger = FileLedger::open(&dir).unwrap();
-        assert!(ledger.take_next().is_err(), "u64::MAX has no next serial");
+        assert_eq!(
+            ledger.take_next(),
+            Err(LedgerError::Exhausted),
+            "u64::MAX has no next serial"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_second_ledger_on_the_same_folder_is_in_use() {
+        let dir = folder("locked");
+        let mut first = FileLedger::open(&dir).unwrap();
+        assert_eq!(
+            FileLedger::open(&dir).unwrap_err(),
+            LedgerError::InUse,
+            "the lock keeps a second ledger out"
+        );
+        assert_eq!(
+            first.take_next().unwrap(),
+            0,
+            "the first ledger still works"
+        );
+        drop(first);
+        let mut again = FileLedger::open(&dir).unwrap();
+        assert_eq!(
+            again.take_next().unwrap(),
+            1,
+            "the lock ends with the ledger"
+        );
+        drop(again);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn no_temporary_file_stays_behind() {
+        let dir = folder("clean");
+        let mut ledger = FileLedger::open(&dir).unwrap();
+        ledger.take_next().unwrap();
+        let mut names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [FILE_NAME, LOCK_NAME],
+            "only the ledger and the lock"
+        );
+        drop(ledger);
         fs::remove_dir_all(&dir).unwrap();
     }
 

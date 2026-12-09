@@ -77,7 +77,8 @@ fn encode(channel: f64) -> f64 {
 /// The largest chroma at lightness `l` and hue `h` that stays in sRGB.
 pub(crate) fn max_chroma(l: f64, h: f64) -> f64 {
     let (mut low, mut high) = (0.0, 0.4);
-    for _ in 0..24 {
+    // 18 halvings find the edge within 2e-6, far below a visible step.
+    for _ in 0..18 {
         let mid = f64::midpoint(low, high);
         if to_linear(Oklch { l, c: mid, h }).in_gamut() {
             low = mid;
