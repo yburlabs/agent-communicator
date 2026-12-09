@@ -242,7 +242,7 @@ fn palette(hue: f64, digits: &mut Digits) -> Palette {
         hues,
         &Band {
             digit: digits.take(FINE),
-            usual: (0.54, 0.68),
+            usual: (0.50, 0.63),
             warm: (0.80, 0.88),
             step: hover_step,
         },

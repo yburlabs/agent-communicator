@@ -76,7 +76,7 @@ fn look_ok(look: &ButtonLook) {
     );
     within(shadow.alpha, 0.2, 0.6, "the shadow alpha");
     for stop in palette.hover_stops {
-        within(stop.oklch.l, 0.47, 0.95, "a hover lightness");
+        within(stop.oklch.l, 0.43, 0.95, "a hover lightness");
         within(stop.oklch.c, 0.0, 0.19, "a hover chroma");
         assert!(
             contrast(palette.glyph_hover, stop) >= 3.0,
