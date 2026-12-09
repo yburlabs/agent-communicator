@@ -92,7 +92,7 @@ pub fn fallback_look() -> ButtonLook {
 }
 
 /// Reports a ledger error. The button still works, so it only logs.
-fn log(message: &str) {
+pub(crate) fn log(message: &str) {
     // Nothing more can be done if stderr is closed.
     let _ignored: std::io::Result<()> =
         writeln!(std::io::stderr(), "button-look ledger: {message}");

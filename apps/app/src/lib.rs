@@ -16,6 +16,9 @@ use button_look_adapters::appkit;
 use button_look_contract::LedgerError;
 pub use looks::{LedgerLooks, PreviewLooks, fallback_look};
 
+/// The bundle id in `Info.plist`.
+const BUNDLE_ID: &str = "com.yburlabs.agent-communicator";
+
 /// The most serials that one snapshot run draws.
 const MAX_SNAPSHOT_SERIALS: u64 = 500;
 
@@ -28,7 +31,8 @@ pub fn run() -> ExitCode {
 /// Runs the product with `args`, the arguments after the program name.
 ///
 /// - No arguments: show the floating button, with a new look from `ledger`
-///   at launch and on each click, until the user quits.
+///   at launch and on each click, until the user quits. If another copy
+///   holds the ledger, bring that copy forward and end at once.
 /// - `--trace`: the same, and print each hover, click and look serial to
 ///   stderr.
 /// - `--self-test`: drive the real panel with synthetic mouse events and
@@ -39,6 +43,15 @@ pub fn run() -> ExitCode {
 ///   serials A up to B, without B. The ledger key is used, but the ledger
 ///   does not move.
 pub fn run_with(args: &[String], ledger: Result<FileLedger, LedgerError>) -> ExitCode {
+    let shows_button = args.is_empty() || args == ["--trace"];
+    if shows_button && matches!(ledger, Err(LedgerError::InUse)) {
+        // One copy shows the button and gives the serials: hand over to it.
+        let found = appkit::bring_forward(BUNDLE_ID);
+        looks::log(&format!(
+            "another copy runs, so this one ends (found it: {found})"
+        ));
+        return ExitCode::SUCCESS;
+    }
     let result = match args {
         [] => appkit::run(Box::new(LedgerLooks::new(ledger)), false).map(|()| Vec::new()),
         [flag] if flag == "--trace" => {

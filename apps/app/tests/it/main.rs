@@ -24,6 +24,7 @@ fn main() -> ExitCode {
         ),
         Trial::test("run::wrong_arguments_fail", wrong_arguments_fail),
         Trial::test("run::self_test_passes", self_test_passes),
+        Trial::test("run::a_second_copy_hands_over", a_second_copy_hands_over),
     ];
     libtest_mimic::run(&args, trials).exit_code()
 }
@@ -101,5 +102,13 @@ fn self_test_passes() -> Result<(), Failed> {
         Ok(())
     } else {
         Err("the self-test failed".into())
+    }
+}
+
+fn a_second_copy_hands_over() -> Result<(), Failed> {
+    if run(&[], Err(LedgerError::InUse)) == ExitCode::SUCCESS {
+        Ok(())
+    } else {
+        Err("a second copy did not end at once with success".into())
     }
 }

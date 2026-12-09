@@ -166,8 +166,10 @@ pub(crate) fn gradient_layer(size: CGSize) -> Retained<CAGradientLayer> {
 
 /// The colors of `stops` as an array of `CGColor` objects.
 fn gradient_colors(stops: &[Color; 3]) -> Retained<NSArray> {
-    let colors: Vec<Retained<CGColor>> =
-        stops.iter().map(|stop| cg_color(stop.srgb, 1.0)).collect();
+    let colors: Vec<Retained<CGColor>> = button_look::gradient_colors::<7>(stops)
+        .iter()
+        .map(|stop| cg_color(stop.srgb, 1.0))
+        .collect();
     let objects: Vec<&AnyObject> = colors.iter().map(|color| as_object(color)).collect();
     NSArray::from_slice(&objects)
 }

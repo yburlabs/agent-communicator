@@ -114,7 +114,11 @@ pub(crate) fn look(serial: u64) -> ButtonLook {
             }),
         },
         palette: Palette {
-            harmony: Harmony::Triadic,
+            harmony: pick(
+                &[Harmony::Tonal, Harmony::Analogous, Harmony::Wide],
+                serial,
+                Harmony::Tonal,
+            ),
             rest_stops: stops,
             hover_stops: stops,
             gradient_angle_deg: 30.0,
