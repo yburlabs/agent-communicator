@@ -5,3 +5,15 @@ version = 4
 [[package]]
 name = "app"
 version = "0.0.0"
+
+[[package]]
+name = "button-look"
+version = "0.0.0"
+
+[[package]]
+name = "button-look-adapters"
+version = "0.0.0"
+
+[[package]]
+name = "button-look-contract"
+version = "0.0.0"

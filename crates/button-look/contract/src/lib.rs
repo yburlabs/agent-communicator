@@ -1,0 +1,317 @@
+//! The public contract of the `button-look` module.
+//!
+//! Other modules use only this crate. It holds plain data types and the
+//! traits that the module offers, with no I/O and no `serde` derives.
+//!
+//! A *look* is everything that the floating button shows: its glyph, its
+//! colors, its glass and its motion. Each click gets a new look. No two
+//! serials give the same look.
+
+use core::fmt;
+
+/// The full look of the button for one click.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ButtonLook {
+    /// The click number that made this look. It starts at 0.
+    pub serial: u64,
+    /// The SF Symbol on the button.
+    pub glyph: Glyph,
+    /// The colors of the glass, the hover fill and the glyph.
+    pub palette: Palette,
+    /// The opacity and scale of the button at rest and on hover.
+    pub material: Material,
+    /// The springs, the effect and the loops that move the button on hover.
+    pub animation: Animation,
+}
+
+/// The SF Symbol on the button.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glyph {
+    /// The full SF Symbol name, such as `leaf` or `leaf.fill`. It ends with
+    /// `.fill` when `filled` is true. If the system has no symbol with this
+    /// name, draw `sparkles`.
+    pub symbol: &'static str,
+    /// True if `symbol` is the filled variant.
+    pub filled: bool,
+    /// The stroke weight of the symbol.
+    pub weight: SymbolWeight,
+    /// How the symbol uses the palette colors.
+    pub rendering: SymbolRendering,
+    /// The symbol scale relative to the button size.
+    pub scale: SymbolScale,
+    /// A soft shape behind the glyph, or none.
+    pub aura: Option<Aura>,
+}
+
+/// The stroke weight of an SF Symbol, from the thinnest to the heaviest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SymbolWeight {
+    /// `NSFont.Weight.ultraLight`.
+    UltraLight,
+    /// `NSFont.Weight.thin`.
+    Thin,
+    /// `NSFont.Weight.light`.
+    Light,
+    /// `NSFont.Weight.regular`.
+    Regular,
+    /// `NSFont.Weight.medium`.
+    Medium,
+    /// `NSFont.Weight.semibold`.
+    Semibold,
+    /// `NSFont.Weight.bold`.
+    Bold,
+    /// `NSFont.Weight.heavy`.
+    Heavy,
+    /// `NSFont.Weight.black`.
+    Black,
+}
+
+/// How an SF Symbol uses colors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SymbolRendering {
+    /// One color: the glyph color of the current state.
+    Monochrome,
+    /// One color in several opacities.
+    Hierarchical,
+    /// The glyph color, then the stops of the current state, in layer order.
+    Palette,
+    /// The symbol's own colors.
+    Multicolor,
+}
+
+/// The size of the symbol relative to the button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SymbolScale {
+    /// `NSImage.SymbolScale.small`.
+    Small,
+    /// `NSImage.SymbolScale.medium`.
+    Medium,
+    /// `NSImage.SymbolScale.large`.
+    Large,
+}
+
+/// A soft superformula shape behind the glyph.
+///
+/// The radius at angle `t` is
+/// `(|cos(m t / 4)|^n2 + |sin(m t / 4)|^n2)^(-1 / n1)`, with `a = b = 1`
+/// and `n3 = n2`. The ranges keep the shape round, with no spikes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Aura {
+    /// The symmetry `m`: the number of lobes, 3 to 8.
+    pub symmetry: u8,
+    /// The exponent `n1`, 2 to 8.
+    pub n1: f64,
+    /// The exponents `n2` and `n3`, which are equal, 2 to 8.
+    pub n2: f64,
+    /// The opacity of the shape over the glass, 0.12 to 0.30.
+    pub opacity: f64,
+}
+
+/// A color in `OKLCH`, the perceptual color space, with its sRGB value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Color {
+    /// The `OKLCH` coordinates that the generator chose.
+    pub oklch: Oklch,
+    /// The same color in gamma-encoded sRGB. It is always in gamut.
+    pub srgb: Srgb,
+}
+
+/// `OKLCH` coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Oklch {
+    /// The perceptual lightness, 0 to 1.
+    pub l: f64,
+    /// The chroma, 0 to about 0.37.
+    pub c: f64,
+    /// The hue angle in degrees, 0 up to 360.
+    pub h: f64,
+}
+
+/// Gamma-encoded sRGB, each channel 0 to 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Srgb {
+    /// Red.
+    pub r: f64,
+    /// Green.
+    pub g: f64,
+    /// Blue.
+    pub b: f64,
+}
+
+/// The color harmony of the gradient stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Harmony {
+    /// Hues near the base hue.
+    Analogous,
+    /// The base hue and the 2 hues next to its complement.
+    SplitComplementary,
+    /// 3 hues about 120 degrees apart.
+    Triadic,
+}
+
+/// The colors of the button.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Palette {
+    /// The rule that placed the stop hues.
+    pub harmony: Harmony,
+    /// The 3 gradient stops of the glass tint at rest. Draw them with the
+    /// alpha `Material::rest_tint_alpha`.
+    pub rest_stops: [Color; 3],
+    /// The 3 gradient stops of the opaque fill on hover.
+    pub hover_stops: [Color; 3],
+    /// The direction of the gradient in degrees, 0 up to 360.
+    pub gradient_angle_deg: f64,
+    /// The glyph color at rest. Its contrast to each rest stop is at least
+    /// 3:1.
+    pub glyph_rest: Color,
+    /// The glyph color on hover. Its contrast to each hover stop is at
+    /// least 3:1.
+    pub glyph_hover: Color,
+}
+
+/// The glass of the button.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Material {
+    /// The alpha of the tint over the glass at rest, 0.18 to 0.30.
+    pub rest_tint_alpha: f64,
+    /// The opacity of the fill on hover. It is 1: fully opaque.
+    pub hover_opacity: f64,
+    /// The scale of the button on hover, 1.04 to 1.10.
+    pub hover_scale: f64,
+}
+
+/// The motion of the button.
+///
+/// If the user turns on Reduce Motion, use only a 0.2 s crossfade. Ignore
+/// the springs, the symbol effect and the loops.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Animation {
+    /// The spring from rest to hover.
+    pub hover_in: Spring,
+    /// The spring from hover back to rest.
+    pub hover_out: Spring,
+    /// The SF Symbol effect that plays once when hover starts.
+    pub symbol_effect: SymbolEffect,
+    /// The first loop, which runs while the pointer is on the button.
+    pub primary: Loop,
+    /// A second loop of another kind, or none.
+    pub secondary: Option<Loop>,
+}
+
+/// A spring, in both the `SwiftUI` and the Core Animation terms.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spring {
+    /// The perceptual duration in seconds.
+    pub response_s: f64,
+    /// The bounce, 0 (no overshoot) to 0.25.
+    pub bounce: f64,
+    /// The `CASpringAnimation` stiffness for a mass of 1.
+    pub stiffness: f64,
+    /// The `CASpringAnimation` damping for a mass of 1.
+    pub damping: f64,
+}
+
+/// An SF Symbol effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SymbolEffect {
+    /// `NSSymbolBounceEffect`.
+    Bounce,
+    /// `NSSymbolPulseEffect`.
+    Pulse,
+    /// `NSSymbolWiggleEffect`.
+    Wiggle,
+    /// `NSSymbolBreatheEffect`.
+    Breathe,
+    /// `NSSymbolScaleEffect`.
+    Scale,
+    /// `NSSymbolVariableColorEffect`.
+    VariableColor,
+}
+
+/// A repeating motion while the pointer is on the button.
+///
+/// Every loop runs back and forth (autoreverse) with an ease-in-out curve.
+/// One `period_s` is one full cycle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Loop {
+    /// What the loop moves. It also sets the unit of `amplitude`.
+    pub kind: LoopKind,
+    /// How far the loop moves, in the unit that `kind` names.
+    pub amplitude: f64,
+    /// The length of one cycle in seconds. It is never below 1.2 s.
+    pub period_s: f64,
+}
+
+/// What a loop moves, and the unit of its amplitude.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LoopKind {
+    /// Rotate the glyph by ± `amplitude` degrees, 4 to 10.
+    Wobble,
+    /// Move the glyph on a circle of radius `amplitude` points, 1 to 3.
+    Orbit,
+    /// Scale the button by 1 ± `amplitude`, 0.02 to 0.06.
+    Pulse,
+    /// Turn the hue of every stop by ± `amplitude` degrees, 20 to 40.
+    HueDrift,
+    /// Turn the gradient direction by ± `amplitude` degrees, 30 to 90.
+    GradientSway,
+}
+
+/// The secret of one installation. It makes the order of looks different on
+/// every Mac.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LookKey(pub [u32; 4]);
+
+/// The store of the click counter and the key.
+pub trait LookLedger {
+    /// The key of this installation. It never changes.
+    fn key(&self) -> LookKey;
+
+    /// Return the next serial and store the one after it.
+    ///
+    /// It stores the new counter before it returns, so it never gives a
+    /// serial twice, even after a crash.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if it cannot store the counter, or if every serial
+    /// is used.
+    fn take_next(&mut self) -> Result<u64, LedgerError>;
+}
+
+/// The ledger could not give a serial.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedgerError {
+    message: String,
+}
+
+impl LedgerError {
+    /// Make an error with a message for a person.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for LedgerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for LedgerError {}
+
+#[cfg(test)]
+mod tests {
+    use super::LedgerError;
+
+    #[test]
+    fn ledger_error_shows_its_message() {
+        assert_eq!(
+            LedgerError::new("disk full").to_string(),
+            "disk full",
+            "the message must pass through"
+        );
+    }
+}
