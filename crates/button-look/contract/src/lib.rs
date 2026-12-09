@@ -5,7 +5,7 @@
 //!
 //! A *look* is everything that the floating button shows: its glyph, its
 //! colors, its glass and its motion. Each click gets a new look. No two
-//! serials give the same look.
+//! serials below `button_look::LOOK_COUNT` give the same look.
 
 #![forbid(unsafe_code)]
 
@@ -41,7 +41,7 @@ pub struct Glyph {
     pub rendering: SymbolRendering,
     /// The symbol scale relative to the button size.
     pub scale: SymbolScale,
-    /// A soft shape behind the glyph, or none.
+    /// A soft shape behind the glyph. The generator always sets it.
     pub aura: Option<Aura>,
 }
 
@@ -106,7 +106,7 @@ pub struct Aura {
     pub n1: f64,
     /// The exponents `n2` and `n3`, which are equal, 2 to 4.
     pub n2: f64,
-    /// The opacity of the shape over the glass, 0.06 to 0.16.
+    /// The opacity of the shape over the glass, 0.08 to 0.14.
     pub opacity: f64,
 }
 
@@ -216,7 +216,7 @@ pub struct Animation {
     pub symbol_effect: SymbolEffect,
     /// The first loop, which runs while the pointer is on the button.
     pub primary: Loop,
-    /// A second loop of another kind, or none.
+    /// A second loop of another kind, in 2 of 3 looks, or none.
     pub secondary: Option<Loop>,
 }
 
