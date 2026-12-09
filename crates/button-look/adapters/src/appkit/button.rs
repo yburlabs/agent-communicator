@@ -45,6 +45,7 @@ use super::render::{
     stop_loops,
 };
 use super::style::{SYMBOL_POINT_SIZE, burst_shape};
+use super::trace;
 
 /// The glass alpha at rest: the screen behind shows through.
 const REST_ALPHA: f64 = 0.6;
@@ -79,6 +80,8 @@ struct Ivars {
     press: Cell<Option<Press>>,
     /// Overrides the system Reduce Motion setting, for tests.
     reduce_motion: Cell<Option<bool>>,
+    /// Writes every hover, click and look to stderr too.
+    trace: Cell<bool>,
     /// A solid circle in place of the glass, for snapshots only.
     fill: OnceCell<Retained<NSBox>>,
 }
@@ -193,6 +196,7 @@ impl ButtonView {
             hovered: Cell::new(false),
             press: Cell::new(None),
             reduce_motion: Cell::new(None),
+            trace: Cell::new(false),
             fill: OnceCell::new(),
         });
         let bounds = NSRect::new(NSPoint::ZERO, NSSize::new(PANEL_SIDE, PANEL_SIDE));
@@ -305,6 +309,9 @@ impl ButtonView {
         if ivars.hovered.replace(hovered) == hovered {
             return;
         }
+        let serial = ivars.look.get().serial;
+        let state = if hovered { "hover in" } else { "hover out" };
+        trace::detail(&format!("{state}, serial {serial}"), ivars.trace.get());
         let reduce = self.reduce_motion();
         let fade = if reduce {
             REDUCED_FADE_SECONDS
@@ -421,6 +428,12 @@ impl ButtonView {
     }
 
     fn press_at(&self, mouse: NSPoint) {
+        let serial = self.ivars().look.get().serial;
+        let at = format!(
+            "mouse down at ({:.0}, {:.0}), serial {serial}",
+            mouse.x, mouse.y
+        );
+        trace::event(&at, self.ivars().trace.get());
         let window = self
             .window()
             .map_or(NSPoint::ZERO, |window| window.frame().origin);
@@ -456,9 +469,20 @@ impl ButtonView {
     fn click(&self) {
         let ivars = self.ivars();
         // With no new look, such as on a ledger error, the look stays.
+        let before = ivars.look.get().serial;
+        let trace_on = ivars.trace.get();
         let Some(look) = ivars.source.borrow_mut().next_look() else {
+            trace::event(
+                &format!("click, no new look: serial {before} stays"),
+                trace_on,
+            );
             return;
         };
+        let symbol = look.glyph.symbol;
+        trace::event(
+            &format!("click, serial {before} -> {} ({symbol})", look.serial),
+            trace_on,
+        );
         let hovered = ivars.hovered.get();
         let reduce = self.reduce_motion();
         if hovered {
@@ -670,6 +694,16 @@ impl FloatingButton {
     #[must_use]
     pub fn frame(&self) -> NSRect {
         self.panel.frame()
+    }
+
+    /// Writes every hover, click and look to stderr too, if `trace`.
+    pub fn set_trace(&self, trace: bool) {
+        self.view.ivars().trace.set(trace);
+        let look = self.look();
+        trace::detail(
+            &format!("launch, serial {} ({})", look.serial, look.glyph.symbol),
+            trace,
+        );
     }
 
     /// Overrides the system Reduce Motion setting; `None` follows the system.

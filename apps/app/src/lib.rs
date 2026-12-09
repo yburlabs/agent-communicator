@@ -29,13 +29,18 @@ pub fn run() -> ExitCode {
 ///
 /// - No arguments: show the floating button, with a new look from `ledger`
 ///   at launch and on each click, until the user quits.
+/// - `--trace`: the same, and print each hover, click and look serial to
+///   stderr.
 /// - `--snapshot <dir>`: draw the rest, hover and after-click states.
 /// - `--snapshot <dir> --serials A..B`: draw the rest and hover states of
 ///   serials A up to B, without B. The ledger key is used, but the ledger
 ///   does not move.
 pub fn run_with(args: &[String], ledger: Result<FileLedger, LedgerError>) -> ExitCode {
     let result = match args {
-        [] => appkit::run(Box::new(LedgerLooks::new(ledger))).map(|()| Vec::new()),
+        [] => appkit::run(Box::new(LedgerLooks::new(ledger)), false).map(|()| Vec::new()),
+        [flag] if flag == "--trace" => {
+            appkit::run(Box::new(LedgerLooks::new(ledger)), true).map(|()| Vec::new())
+        }
         [flag, dir] if flag == "--snapshot" => appkit::snapshot(
             Box::new(PreviewLooks::new(ledger.ok().as_ref(), 0)),
             Path::new(dir),
@@ -47,7 +52,9 @@ pub fn run_with(args: &[String], ledger: Result<FileLedger, LedgerError>) -> Exi
                 appkit::snapshot_looks(&previews, Path::new(dir))
             })
         }
-        _ => Err("usage: agent-communicator [--snapshot <dir> [--serials A..B]]".to_owned()),
+        _ => Err(
+            "usage: agent-communicator [--trace | --snapshot <dir> [--serials A..B]]".to_owned(),
+        ),
     };
     report(result)
 }

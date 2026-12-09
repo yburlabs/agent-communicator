@@ -10,6 +10,7 @@ mod menu;
 mod render;
 mod snapshot;
 mod style;
+mod trace;
 
 pub use button::FloatingButton;
 use button_look_contract::ButtonLook;
@@ -37,18 +38,19 @@ pub fn main_thread() -> Result<MainThreadMarker, String> {
 }
 
 /// Shows the floating button and runs the macOS event loop until the user
-/// quits.
+/// quits. With `trace`, every hover, click and look also goes to stderr.
 ///
 /// # Errors
 ///
 /// Gives an error if it is not on the main thread.
-pub fn run(source: Box<dyn LookSource>) -> Result<(), String> {
+pub fn run(source: Box<dyn LookSource>, trace: bool) -> Result<(), String> {
     let mtm = main_thread()?;
     let app = NSApplication::sharedApplication(mtm);
     // A regular app has a Dock icon, and computer use can see it.
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     app.setMainMenu(Some(&menu::main_menu(mtm)));
     let button = FloatingButton::new(mtm, source);
+    button.set_trace(trace);
     button.show();
     app.run();
     Ok(())

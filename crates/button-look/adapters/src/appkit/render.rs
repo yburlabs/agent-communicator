@@ -8,6 +8,7 @@
 
 use core::f64::consts::{PI, TAU};
 
+use block2::RcBlock;
 use button_look::hue_drift_frames;
 use button_look_contract::{Aura, Color, Loop, LoopKind, Shadow, Spring, Srgb, SymbolEffect};
 use objc2::msg_send;
@@ -19,9 +20,9 @@ use objc2_core_graphics::{CGColor, CGMutablePath, CGPath};
 use objc2_foundation::{NSArray, NSNumber, NSString, NSValue, ns_string};
 use objc2_quartz_core::{
     CAAnimation, CAAnimationGroup, CABasicAnimation, CAGradientLayer, CAKeyframeAnimation, CALayer,
-    CAMediaTiming, CAMediaTimingFunction, CAShapeLayer, CASpringAnimation, CATransform3D,
-    CATransition, NSValueCATransform3DAdditions, kCAMediaTimingFunctionEaseInEaseOut,
-    kCAMediaTimingFunctionEaseOut, kCATransitionFade,
+    CAMediaTiming, CAMediaTimingFunction, CAShapeLayer, CASpringAnimation, CATransaction,
+    CATransform3D, CATransition, NSValueCATransform3DAdditions,
+    kCAMediaTimingFunctionEaseInEaseOut, kCAMediaTimingFunctionEaseOut, kCATransitionFade,
 };
 use objc2_symbols::{
     NSSymbolBounceEffect, NSSymbolBreatheEffect, NSSymbolEffect, NSSymbolEffectOptions,
@@ -478,33 +479,47 @@ fn particle(
 }
 
 /// Fires a particle burst from `center` in the colors of `stops`. The
-/// particles end transparent, so nothing runs after the burst.
+/// particles are made for this burst only, and leave the layer tree when
+/// their animation ends, so nothing stays in memory after the burst.
 pub(crate) fn burst(container: &CALayer, center: CGPoint, shape: Burst, stops: &[Color; 3]) {
-    // SAFETY: no sublayers is a valid value; it removes the last burst.
+    // SAFETY: no sublayers is a valid value; it removes a burst that still runs.
     unsafe { container.setSublayers(None) };
     let count = shape.particles.clamp(1, 60);
     let seconds = shape.seconds.clamp(0.2, 1.0);
-    for index in 0..count {
-        let angle = TAU * f64::from(index) / f64::from(count) + PI / f64::from(count);
-        // Mix the reach and size, so the burst looks loose, not like a ring.
-        let reach = shape.reach * if index % 2 == 0 { 1.0 } else { 0.68 };
-        let side: CGFloat = if index % 3 == 0 { 5.0 } else { 3.5 };
-        let end = CGPoint::new(
-            reach.mul_add(angle.cos(), center.x),
-            reach.mul_add(angle.sin(), center.y),
-        );
-        let color = stops
-            .get(usize::try_from(index % 3).unwrap_or_default())
-            .map_or(
-                Srgb {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                },
-                |stop| stop.srgb,
+    let particles: Vec<Retained<CALayer>> = (0..count)
+        .map(|index| {
+            let angle = TAU * f64::from(index) / f64::from(count) + PI / f64::from(count);
+            // Mix the reach and size, so the burst looks loose, not like a ring.
+            let reach = shape.reach * if index % 2 == 0 { 1.0 } else { 0.68 };
+            let side: CGFloat = if index % 3 == 0 { 5.0 } else { 3.5 };
+            let end = CGPoint::new(
+                reach.mul_add(angle.cos(), center.x),
+                reach.mul_add(angle.sin(), center.y),
             );
-        container.addSublayer(&particle(center, end, side, color, seconds));
+            let color = stops
+                .get(usize::try_from(index % 3).unwrap_or_default())
+                .map_or(
+                    Srgb {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                    },
+                    |stop| stop.srgb,
+                );
+            particle(center, end, side, color, seconds)
+        })
+        .collect();
+    CATransaction::begin();
+    // Remove only this burst's particles: a newer burst may run by then.
+    let done = particles.clone();
+    let release = RcBlock::new(move || done.iter().for_each(|dot| dot.removeFromSuperlayer()));
+    // SAFETY: the block owns what it uses, and Core Animation calls it once on
+    // the main thread when this transaction's animations end.
+    unsafe { CATransaction::setCompletionBlock(Some(&release)) };
+    for dot in &particles {
+        container.addSublayer(dot);
     }
+    CATransaction::commit();
 }
 
 /// Gives how many particles the last burst made.
