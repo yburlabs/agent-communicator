@@ -1,0 +1,52 @@
+//! The macOS shell of the button: a floating Liquid Glass panel that draws
+//! one [`ButtonLook`] at a time, built with `AppKit` and Core Animation.
+//!
+//! [`run`] starts the app and its event loop. [`snapshot()`] draws the
+//! button states to PNG files with no screen.
+
+mod button;
+mod geometry;
+mod menu;
+mod render;
+mod snapshot;
+mod style;
+
+pub use button::FloatingButton;
+use button_look_contract::ButtonLook;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+pub use snapshot::snapshot;
+
+/// Gives looks one at a time: the first look, then one for each click.
+pub trait LookSource: core::fmt::Debug {
+    /// Gives the next look.
+    fn next_look(&mut self) -> ButtonLook;
+}
+
+/// Gives the main-thread marker that every `AppKit` call needs.
+///
+/// # Errors
+///
+/// Gives an error if it is not on the main thread, because `AppKit` runs
+/// only there.
+pub fn main_thread() -> Result<MainThreadMarker, String> {
+    MainThreadMarker::new().ok_or_else(|| "AppKit runs only on the main thread".to_owned())
+}
+
+/// Shows the floating button and runs the macOS event loop until the user
+/// quits.
+///
+/// # Errors
+///
+/// Gives an error if it is not on the main thread.
+pub fn run(source: Box<dyn LookSource>) -> Result<(), String> {
+    let mtm = main_thread()?;
+    let app = NSApplication::sharedApplication(mtm);
+    // A regular app has a Dock icon, and computer use can see it.
+    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    app.setMainMenu(Some(&menu::main_menu(mtm)));
+    let button = FloatingButton::new(mtm, source);
+    button.show();
+    app.run();
+    Ok(())
+}

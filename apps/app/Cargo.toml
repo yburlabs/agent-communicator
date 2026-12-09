@@ -18,66 +18,9 @@ harness = false
 name = "it"
 path = "tests/it/main.rs"
 
-# Only the features in use, so the build compiles no unused bindings.
 [dependencies]
-objc2 = "0.6.5"
-objc2-app-kit = {
-  version = "0.3.2",
-  default-features = false,
-  features = [
-    "NSAnimation",
-    "NSAnimationContext",
-    "NSApplication",
-    "NSBitmapImageRep",
-    "NSBox",
-    "NSColor",
-    "NSControl",
-    "NSEvent",
-    "NSFontDescriptor",
-    "NSGlassEffectView",
-    "NSGraphics",
-    "NSImage",
-    "NSImageRep",
-    "NSImageView",
-    "NSLayoutConstraint",
-    "NSMenu",
-    "NSMenuItem",
-    "NSPanel",
-    "NSResponder",
-    "NSRunningApplication",
-    "NSScreen",
-    "NSTrackingArea",
-    "NSView",
-    "NSWindow",
-    "objc2-core-foundation",
-    "objc2-quartz-core",
-    "std",
-  ]
-}
-objc2-foundation = {
-  version = "0.3.2",
-  default-features = false,
-  features = [
-    "NSGeometry",
-    "NSObject",
-    "NSString",
-    "NSValue",
-    "std",
-  ]
-}
-objc2-quartz-core = {
-  version = "0.3.2",
-  default-features = false,
-  features = [
-    "CAAnimation",
-    "CALayer",
-    "CAMediaTiming",
-    "CATransform3D",
-    "objc2-core-foundation",
-    "std",
-  ]
-}
-objc2-symbols = { version = "0.3.2", default-features = false, features = ["NSSymbolEffect", "std"] }
+button-look-adapters = { path = "../../crates/button-look/adapters" }
+button-look-contract = { path = "../../crates/button-look/contract" }
 
 [dev-dependencies]
 libtest-mimic = "0.8.2"

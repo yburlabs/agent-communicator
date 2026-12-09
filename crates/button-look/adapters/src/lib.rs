@@ -2,3 +2,5 @@
 //!
 //! This crate implements the traits of `button-look` with real files,
 //! network, time and the environment.
+
+pub mod appkit;

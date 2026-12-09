@@ -1,0 +1,754 @@
+//! The floating Liquid Glass button: a small panel that floats above all
+//! windows on every Space and draws one `ButtonLook`.
+//!
+//! At rest the glass is clear and half transparent, with the rest stops as
+//! a faint tint. On hover it turns regular, fades to the opaque hover
+//! stops, scales with a spring, plays the symbol effect once and runs the
+//! loops. A click fires a particle burst and shows the
+//! next look. Reduce Motion leaves only 0.2 s crossfades. A drag moves the panel. A right-click opens a menu.
+#![expect(
+    unsafe_code,
+    reason = "an NSView subclass, its menu and its init have no safe binding"
+)]
+
+use core::cell::{Cell, OnceCell, RefCell};
+
+use button_look_contract::{ButtonLook, SymbolRendering, SymbolScale, SymbolWeight};
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{
+    NSAnimatablePropertyContainer, NSAnimationContext, NSBackingStoreType, NSBitmapImageFileType,
+    NSBox, NSBoxType, NSColor, NSEvent, NSFloatingWindowLevel, NSFontWeight, NSFontWeightBlack,
+    NSFontWeightBold, NSFontWeightHeavy, NSFontWeightLight, NSFontWeightMedium,
+    NSFontWeightRegular, NSFontWeightSemibold, NSFontWeightThin, NSFontWeightUltraLight,
+    NSGlassEffectView, NSGlassEffectViewStyle, NSImage, NSImageSymbolConfiguration,
+    NSImageSymbolScale, NSImageView, NSPanel, NSResponder, NSScreen, NSTitlePosition,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSWorkspace,
+};
+use objc2_core_foundation::CGPoint;
+use objc2_foundation::{
+    NSArray, NSDictionary, NSNumber, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+};
+use objc2_quartz_core::{CAGradientLayer, CALayer, CAShapeLayer, CATransform3D};
+
+use super::LookSource;
+use super::geometry::{
+    GLASS_INSET, GLASS_SIDE, PANEL_SIDE, dragged_origin, is_drag, resting_origin,
+};
+use super::menu::context_menu;
+use super::render::{
+    Burst, LoopTargets, animation_keys, aura_layer, burst, burst_size, end_symbol_effects,
+    fade_opacity, gradient_layer, jump_to, ns_color, paint_aura, paint_gradient,
+    play_symbol_effect, replace_symbol, scale_about_center, shown_transform, spring_to, start_loop,
+    stop_loops,
+};
+use super::style::{SYMBOL_POINT_SIZE, burst_shape};
+
+/// The glass alpha at rest: the screen behind shows through.
+const REST_ALPHA: f64 = 0.6;
+/// The fade time of the tint and the gradient, in seconds.
+const FADE_SECONDS: f64 = 0.25;
+/// The crossfade time when Reduce Motion is on, in seconds.
+const REDUCED_FADE_SECONDS: f64 = 0.2;
+
+/// The state of one press of the mouse button.
+#[derive(Clone, Copy, Debug)]
+struct Press {
+    mouse: NSPoint,
+    window: NSPoint,
+    dragged: bool,
+}
+
+/// The views, layers and state that the button view owns.
+#[derive(Debug)]
+struct Ivars {
+    glass: Retained<NSGlassEffectView>,
+    content: Retained<NSView>,
+    symbol: Retained<NSImageView>,
+    gradient: Retained<CAGradientLayer>,
+    aura: Retained<CAShapeLayer>,
+    particles: Retained<CALayer>,
+    look: Cell<ButtonLook>,
+    source: RefCell<Box<dyn LookSource>>,
+    hovered: Cell<bool>,
+    press: Cell<Option<Press>>,
+    /// Overrides the system Reduce Motion setting, for tests.
+    reduce_motion: Cell<Option<bool>>,
+    /// A solid circle in place of the glass, for snapshots only.
+    fill: OnceCell<Retained<NSBox>>,
+}
+
+define_class!(
+    // SAFETY: NSView has no subclassing rules that this class breaks.
+    #[unsafe(super(NSView, NSResponder, objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ACFloatingButtonView"]
+    #[ivars = Ivars]
+    #[derive(Debug)]
+    struct ButtonView;
+
+    // SAFETY: the selectors and their argument types match NSView and NSResponder.
+    impl ButtonView {
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> Option<&NSView> {
+            let origin = self.frame().origin;
+            self.is_on_glass(NSPoint::new(point.x - origin.x, point.y - origin.y)).then_some(&**self)
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &NSEvent) {
+            self.set_hovered(true);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            self.set_hovered(false);
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, _event: &NSEvent) {
+            self.press_at(NSEvent::mouseLocation());
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, _event: &NSEvent) {
+            self.drag_to(NSEvent::mouseLocation());
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, _event: &NSEvent) {
+            self.release();
+        }
+    }
+
+    // SAFETY: NSObjectProtocol has no required methods.
+    unsafe impl NSObjectProtocol for ButtonView {}
+);
+
+/// Builds the glass circle with its content view: gradient, aura and symbol.
+fn build_glass(
+    mtm: MainThreadMarker,
+) -> (
+    Retained<NSGlassEffectView>,
+    Retained<NSView>,
+    Retained<NSImageView>,
+) {
+    let size = NSSize::new(GLASS_SIDE, GLASS_SIDE);
+    let glass_frame = NSRect::new(NSPoint::new(GLASS_INSET, GLASS_INSET), size);
+    let glass = NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(mtm), glass_frame);
+    glass.setCornerRadius(GLASS_SIDE / 2.0);
+    glass.setWantsLayer(true);
+    let content = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, size));
+    content.setWantsLayer(true);
+    let symbol =
+        NSImageView::initWithFrame(NSImageView::alloc(mtm), NSRect::new(NSPoint::ZERO, size));
+    symbol.setWantsLayer(true);
+    content.addSubview(&symbol);
+    glass.setContentView(Some(&content));
+    (glass, content, symbol)
+}
+
+impl ButtonView {
+    fn new(mtm: MainThreadMarker, mut source: Box<dyn LookSource>) -> Retained<Self> {
+        let (glass, content, symbol) = build_glass(mtm);
+        let size = NSSize::new(GLASS_SIDE, GLASS_SIDE);
+        let look = source.next_look();
+        let this = Self::alloc(mtm).set_ivars(Ivars {
+            glass,
+            content,
+            symbol,
+            gradient: gradient_layer(size),
+            aura: aura_layer(size),
+            particles: CALayer::new(),
+            look: Cell::new(look),
+            source: RefCell::new(source),
+            hovered: Cell::new(false),
+            press: Cell::new(None),
+            reduce_motion: Cell::new(None),
+            fill: OnceCell::new(),
+        });
+        let bounds = NSRect::new(NSPoint::ZERO, NSSize::new(PANEL_SIDE, PANEL_SIDE));
+        // SAFETY: initWithFrame: is the designated initializer of NSView.
+        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: bounds] };
+        this.setWantsLayer(true);
+        this.addSubview(&this.ivars().glass);
+        this.add_layers(bounds);
+        this.add_tracking_area();
+        // SAFETY: the menu lives as long as the view that holds it.
+        unsafe { this.setMenu(Some(&context_menu(mtm))) };
+        this.apply_look(&look, false);
+        this
+    }
+
+    /// Puts the gradient and aura under the symbol, and the particles on top.
+    fn add_layers(&self, bounds: NSRect) {
+        let ivars = self.ivars();
+        if let Some(content) = ivars.content.layer() {
+            content.insertSublayer_atIndex(&ivars.gradient, 0);
+            content.insertSublayer_atIndex(&ivars.aura, 1);
+        }
+        ivars.particles.setFrame(bounds);
+        if let Some(layer) = self.layer() {
+            layer.addSublayer(&ivars.particles);
+        }
+    }
+
+    /// Tracks the mouse over the glass circle, also when the app is not active.
+    fn add_tracking_area(&self) {
+        let options =
+            NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveAlways;
+        let owner: &AnyObject = self;
+        // SAFETY: the owner is this view, which outlives its own tracking area.
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                self.ivars().glass.frame(),
+                options,
+                Some(owner),
+                None,
+            )
+        };
+        self.addTrackingArea(&area);
+    }
+
+    /// Tells if `point`, in view points, is on the glass circle.
+    fn is_on_glass(&self, point: NSPoint) -> bool {
+        let center = PANEL_SIDE / 2.0;
+        let reach = GLASS_SIDE / 2.0 * self.ivars().look.get().material.hover_scale.max(1.0);
+        (point.x - center).hypot(point.y - center) <= reach
+    }
+
+    fn reduce_motion(&self) -> bool {
+        self.ivars().reduce_motion.get().unwrap_or_else(|| {
+            NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+        })
+    }
+
+    /// Runs `body` with the layers that the loops move.
+    fn with_targets(&self, body: impl FnOnce(&LoopTargets<'_>)) {
+        let ivars = self.ivars();
+        let (Some(glyph), Some(glass)) = (ivars.symbol.layer(), ivars.glass.layer()) else {
+            return;
+        };
+        let look = ivars.look.get();
+        body(&LoopTargets {
+            glyph: &glyph,
+            glass: &glass,
+            gradient: &ivars.gradient,
+            stops: &look.palette.hover_stops,
+            angle: look.palette.gradient_angle_deg,
+        });
+    }
+
+    /// Starts the loops. The glyph anchor moves to its center first, so the
+    /// loops turn and scale it in place.
+    fn start_loops(&self) {
+        let look = self.ivars().look.get();
+        self.with_targets(|targets| {
+            targets.glyph.setAnchorPoint(CGPoint::new(0.5, 0.5));
+            targets
+                .glyph
+                .setPosition(CGPoint::new(GLASS_SIDE / 2.0, GLASS_SIDE / 2.0));
+            start_loop(targets, 0, look.animation.primary);
+            if let Some(secondary) = look.animation.secondary {
+                start_loop(targets, 1, secondary);
+            }
+        });
+    }
+
+    /// Stops the loops and springs the glyph back from where it is on
+    /// screen, so nothing snaps.
+    fn stop_loops_smoothly(&self) {
+        let spring = self.ivars().look.get().animation.hover_out;
+        self.with_targets(|targets| {
+            let shown = shown_transform(targets.glyph);
+            stop_loops(targets);
+            targets.glyph.setTransform(shown);
+            spring_to(
+                targets.glyph,
+                CATransform3D::new_scale(1.0, 1.0, 1.0),
+                spring,
+            );
+        });
+    }
+
+    fn set_hovered(&self, hovered: bool) {
+        let ivars = self.ivars();
+        if ivars.hovered.replace(hovered) == hovered {
+            return;
+        }
+        let reduce = self.reduce_motion();
+        let fade = if reduce {
+            REDUCED_FADE_SECONDS
+        } else {
+            FADE_SECONDS
+        };
+        let look = ivars.look.get();
+        self.paint_state(fade);
+        if hovered {
+            ivars.glass.setStyle(NSGlassEffectViewStyle::Regular);
+            fade_alpha(&ivars.glass, 1.0, fade);
+            if !reduce {
+                self.scale_glass(look.material.hover_scale, look.animation.hover_in);
+                play_symbol_effect(&ivars.symbol, look.animation.symbol_effect);
+                self.start_loops();
+            }
+        } else {
+            ivars.glass.setStyle(NSGlassEffectViewStyle::Clear);
+            fade_alpha(&ivars.glass, REST_ALPHA, fade);
+            end_symbol_effects(&ivars.symbol);
+            self.stop_loops_smoothly();
+            if reduce {
+                self.jump_glass(1.0);
+            } else {
+                self.scale_glass(1.0, look.animation.hover_out);
+            }
+        }
+    }
+
+    fn scale_glass(&self, scale: f64, spring: button_look_contract::Spring) {
+        if let Some(layer) = self.ivars().glass.layer() {
+            spring_to(
+                &layer,
+                scale_about_center(self.ivars().glass.bounds().size, scale),
+                spring,
+            );
+        }
+    }
+
+    fn jump_glass(&self, scale: f64) {
+        if let Some(layer) = self.ivars().glass.layer() {
+            jump_to(
+                &layer,
+                scale_about_center(self.ivars().glass.bounds().size, scale),
+            );
+        }
+    }
+
+    /// Paints the colors of the current state: the gradient stops and
+    /// opacity, the glyph color and the symbol colors. It fades in
+    /// `seconds`, or changes at once with 0.
+    fn paint_state(&self, seconds: f64) {
+        let ivars = self.ivars();
+        let look = ivars.look.get();
+        let palette = look.palette;
+        let hovered = ivars.hovered.get();
+        let (stops, opacity_value, glyph) = if hovered {
+            (
+                palette.hover_stops,
+                look.material.hover_opacity,
+                palette.glyph_hover,
+            )
+        } else {
+            (
+                palette.rest_stops,
+                look.material.rest_tint_alpha,
+                palette.glyph_rest,
+            )
+        };
+        paint_gradient(&ivars.gradient, &stops, palette.gradient_angle_deg, seconds);
+        if seconds > 0.0 {
+            fade_opacity(&ivars.gradient, opacity(opacity_value), seconds);
+        } else {
+            ivars.gradient.setOpacity(opacity(opacity_value));
+        }
+        ivars
+            .symbol
+            .setSymbolConfiguration(Some(&symbol_configuration(&look, hovered)));
+        ivars
+            .symbol
+            .setContentTintColor(Some(&ns_color(glyph.srgb, 1.0)));
+        self.paint_fill();
+    }
+
+    /// Draws `look`. With `animated`, the symbol changes with the replace
+    /// transition, or a crossfade under Reduce Motion.
+    fn apply_look(&self, look: &ButtonLook, animated: bool) {
+        let ivars = self.ivars();
+        ivars.look.set(*look);
+        self.paint_state(if animated { FADE_SECONDS } else { 0.0 });
+        let image = symbol_image(look.glyph.symbol);
+        if let Some(image) = image {
+            if animated {
+                replace_symbol(&ivars.symbol, &image, self.reduce_motion());
+            } else {
+                ivars.symbol.setImage(Some(&image));
+            }
+        }
+        let size = ivars.glass.bounds().size;
+        paint_aura(
+            &ivars.aura,
+            look.glyph.aura,
+            look.palette.glyph_rest.srgb,
+            size,
+        );
+        if !ivars.hovered.get() {
+            ivars.glass.setStyle(NSGlassEffectViewStyle::Clear);
+            ivars.glass.setTintColor(None);
+            ivars.glass.setAlphaValue(REST_ALPHA);
+        }
+    }
+
+    fn press_at(&self, mouse: NSPoint) {
+        let window = self
+            .window()
+            .map_or(NSPoint::ZERO, |window| window.frame().origin);
+        self.ivars().press.set(Some(Press {
+            mouse,
+            window,
+            dragged: false,
+        }));
+    }
+
+    fn drag_to(&self, mouse: NSPoint) {
+        let Some(mut press) = self.ivars().press.get() else {
+            return;
+        };
+        press.dragged |= is_drag(press.mouse, mouse);
+        if press.dragged
+            && let Some(window) = self.window()
+        {
+            window.setFrameOrigin(dragged_origin(press.window, press.mouse, mouse));
+        }
+        self.ivars().press.set(Some(press));
+    }
+
+    fn release(&self) {
+        if let Some(press) = self.ivars().press.take()
+            && !press.dragged
+        {
+            self.click();
+        }
+    }
+
+    /// Fires the burst and shows the next look.
+    fn click(&self) {
+        let ivars = self.ivars();
+        let look = ivars.source.borrow_mut().next_look();
+        let hovered = ivars.hovered.get();
+        let reduce = self.reduce_motion();
+        if hovered {
+            self.stop_loops_smoothly();
+        }
+        self.apply_look(&look, true);
+        if reduce {
+            return;
+        }
+        let (particles, seconds, reach) = burst_shape(look.serial);
+        let center = CGPoint::new(PANEL_SIDE / 2.0, PANEL_SIDE / 2.0);
+        burst(
+            &ivars.particles,
+            center,
+            Burst {
+                particles,
+                seconds,
+                reach,
+            },
+            &look.palette.hover_stops,
+        );
+        if hovered {
+            play_symbol_effect(&ivars.symbol, look.animation.symbol_effect);
+            self.start_loops();
+        }
+    }
+
+    /// Hides the glass and draws a solid circle under the content. Liquid
+    /// Glass does not draw offscreen, so only snapshots need this.
+    fn use_solid_fill(&self, mtm: MainThreadMarker) {
+        let ivars = self.ivars();
+        let frame = ivars.glass.frame();
+        let fill = NSBox::initWithFrame(NSBox::alloc(mtm), frame);
+        fill.setBoxType(NSBoxType::Custom);
+        fill.setTitlePosition(NSTitlePosition::NoTitle);
+        fill.setBorderWidth(0.0);
+        fill.setCornerRadius(GLASS_SIDE / 2.0);
+        // The glass lays out its content view with constraints; a frame
+        // needs them off.
+        ivars.content.removeFromSuperview();
+        ivars
+            .content
+            .setTranslatesAutoresizingMaskIntoConstraints(true);
+        ivars.content.setFrame(frame);
+        ivars.glass.removeFromSuperview();
+        self.addSubview(&fill);
+        self.addSubview(&ivars.content);
+        if ivars.fill.set(fill).is_ok() {
+            self.paint_fill();
+        }
+    }
+
+    /// Paints the solid circle, if any, as a stand-in for the clear glass.
+    /// The alpha goes in the color: offscreen drawing skips a view whose
+    /// alpha is below 1.
+    fn paint_fill(&self) {
+        if let Some(fill) = self.ivars().fill.get() {
+            fill.setFillColor(&NSColor::systemGrayColor().colorWithAlphaComponent(0.35));
+        }
+    }
+}
+
+/// Converts a 0..=1 opacity to the `f32` that a layer takes. Foundation
+/// does the narrowing, so no lossy cast is needed.
+fn opacity(value: f64) -> f32 {
+    NSNumber::new_f64(value.clamp(0.0, 1.0)).as_f32()
+}
+
+/// Gives the image of the SF Symbol `name`, or of `sparkles` if the system
+/// has no symbol with that name.
+fn symbol_image(name: &str) -> Option<Retained<NSImage>> {
+    let image = |symbol: &str| {
+        NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str(symbol),
+            None,
+        )
+    };
+    image(name).or_else(|| image("sparkles"))
+}
+
+/// Gives the `NSFontWeight` value of `weight`.
+fn font_weight(weight: SymbolWeight) -> NSFontWeight {
+    // SAFETY: the NSFontWeight values are constants that AppKit sets at load time.
+    unsafe {
+        match weight {
+            SymbolWeight::UltraLight => NSFontWeightUltraLight,
+            SymbolWeight::Thin => NSFontWeightThin,
+            SymbolWeight::Light => NSFontWeightLight,
+            SymbolWeight::Regular => NSFontWeightRegular,
+            SymbolWeight::Medium => NSFontWeightMedium,
+            SymbolWeight::Semibold => NSFontWeightSemibold,
+            SymbolWeight::Bold => NSFontWeightBold,
+            SymbolWeight::Heavy => NSFontWeightHeavy,
+            SymbolWeight::Black => NSFontWeightBlack,
+        }
+    }
+}
+
+/// Builds the symbol weight, scale and colors of `look` for the rest or
+/// hover state.
+fn symbol_configuration(look: &ButtonLook, hovered: bool) -> Retained<NSImageSymbolConfiguration> {
+    let scale = match look.glyph.scale {
+        SymbolScale::Small => NSImageSymbolScale::Small,
+        SymbolScale::Medium => NSImageSymbolScale::Medium,
+        SymbolScale::Large => NSImageSymbolScale::Large,
+    };
+    let base = NSImageSymbolConfiguration::configurationWithPointSize_weight_scale(
+        SYMBOL_POINT_SIZE,
+        font_weight(look.glyph.weight),
+        scale,
+    );
+    let palette = look.palette;
+    let (glyph, stops) = if hovered {
+        (palette.glyph_hover, palette.hover_stops)
+    } else {
+        (palette.glyph_rest, palette.rest_stops)
+    };
+    let colors = match look.glyph.rendering {
+        SymbolRendering::Monochrome => return base,
+        SymbolRendering::Hierarchical => {
+            NSImageSymbolConfiguration::configurationWithHierarchicalColor(&ns_color(
+                glyph.srgb, 1.0,
+            ))
+        }
+        SymbolRendering::Palette => {
+            let mut layers = vec![ns_color(glyph.srgb, 1.0)];
+            layers.extend(stops.iter().map(|stop| ns_color(stop.srgb, 1.0)));
+            NSImageSymbolConfiguration::configurationWithPaletteColors(
+                &NSArray::from_retained_slice(&layers),
+            )
+        }
+        SymbolRendering::Multicolor => {
+            NSImageSymbolConfiguration::configurationPreferringMulticolor()
+        }
+    };
+    base.configurationByApplyingConfiguration(&colors)
+}
+
+/// Fades the alpha of `view` to `alpha` in `seconds`.
+fn fade_alpha(view: &NSView, alpha: f64, seconds: f64) {
+    NSAnimationContext::beginGrouping();
+    NSAnimationContext::currentContext().setDuration(seconds);
+    view.animator().setAlphaValue(alpha);
+    NSAnimationContext::endGrouping();
+}
+
+/// The floating button: a borderless panel that holds one glass circle.
+#[derive(Debug)]
+pub struct FloatingButton {
+    panel: Retained<NSPanel>,
+    view: Retained<ButtonView>,
+}
+
+impl FloatingButton {
+    /// Builds the panel near the bottom-right corner of the main screen,
+    /// with the first look from `source`. It stays hidden until
+    /// [`Self::show`].
+    #[must_use]
+    pub fn new(mtm: MainThreadMarker, source: Box<dyn LookSource>) -> Self {
+        let visible =
+            NSScreen::mainScreen(mtm).map_or(NSRect::ZERO, |screen| screen.visibleFrame());
+        let frame = NSRect::new(resting_origin(visible), NSSize::new(PANEL_SIDE, PANEL_SIDE));
+        let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
+        let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+            NSPanel::alloc(mtm),
+            frame,
+            style,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        // SAFETY: this struct owns the panel, so AppKit must not free it on close.
+        unsafe { panel.setReleasedWhenClosed(false) };
+        panel.setOpaque(false);
+        panel.setBackgroundColor(Some(&NSColor::clearColor()));
+        panel.setHasShadow(false);
+        panel.setLevel(NSFloatingWindowLevel);
+        panel.setFloatingPanel(true);
+        panel.setBecomesKeyOnlyIfNeeded(true);
+        panel.setHidesOnDeactivate(false);
+        panel.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        let view = ButtonView::new(mtm, source);
+        panel.setContentView(Some(&view));
+        Self { panel, view }
+    }
+
+    /// Shows the panel above other windows, without activating the app.
+    pub fn show(&self) {
+        self.panel.orderFrontRegardless();
+    }
+
+    /// Tells if the panel is on screen.
+    #[must_use]
+    pub fn is_visible(&self) -> bool {
+        self.panel.isVisible()
+    }
+
+    /// Gives the panel frame in screen points.
+    #[must_use]
+    pub fn frame(&self) -> NSRect {
+        self.panel.frame()
+    }
+
+    /// Overrides the system Reduce Motion setting; `None` follows the system.
+    pub fn set_reduce_motion(&self, reduce: Option<bool>) {
+        self.view.ivars().reduce_motion.set(reduce);
+    }
+
+    /// Sets the hover look, as when the mouse enters or leaves the button.
+    pub fn set_hovered(&self, hovered: bool) {
+        self.view.set_hovered(hovered);
+    }
+
+    /// Tells if the button shows its hover look.
+    #[must_use]
+    pub fn is_hovered(&self) -> bool {
+        self.view.ivars().hovered.get()
+    }
+
+    /// Tells if the glass uses the regular, opaque style.
+    #[must_use]
+    pub fn is_glass_regular(&self) -> bool {
+        self.view.ivars().glass.style() == NSGlassEffectViewStyle::Regular
+    }
+
+    /// Gives the alpha that the glass fades to.
+    #[must_use]
+    pub fn glass_alpha(&self) -> f64 {
+        self.view.ivars().glass.alphaValue()
+    }
+
+    /// Gives the look on the button.
+    #[must_use]
+    pub fn look(&self) -> ButtonLook {
+        self.view.ivars().look.get()
+    }
+
+    /// Tells if the button shows an image for its symbol.
+    #[must_use]
+    pub fn has_symbol_image(&self) -> bool {
+        self.view.ivars().symbol.image().is_some()
+    }
+
+    /// Gives the number of loops that run now.
+    #[must_use]
+    pub fn running_loops(&self) -> usize {
+        let ivars = self.view.ivars();
+        let mut keys = animation_keys(&ivars.gradient);
+        for layer in [ivars.symbol.layer(), ivars.glass.layer()]
+            .into_iter()
+            .flatten()
+        {
+            keys.extend(animation_keys(&layer));
+        }
+        // A gradient sway has a second key for its end point.
+        keys.iter()
+            .filter(|key| key.starts_with("loop") && !key.ends_with("-end"))
+            .count()
+    }
+
+    /// Gives the number of particles of the last burst.
+    #[must_use]
+    pub fn burst_particles(&self) -> usize {
+        burst_size(&self.view.ivars().particles)
+    }
+
+    /// Tells if a right-click opens a menu.
+    #[must_use]
+    pub fn has_context_menu(&self) -> bool {
+        self.view
+            .menu()
+            .is_some_and(|menu| menu.numberOfItems() > 0)
+    }
+
+    /// Tells if `point`, in panel points, is on the glass circle.
+    #[must_use]
+    pub fn is_on_glass(&self, point: NSPoint) -> bool {
+        self.view.is_on_glass(point)
+    }
+
+    /// Presses the mouse button at `mouse`, in screen points.
+    pub fn press_at(&self, mouse: NSPoint) {
+        self.view.press_at(mouse);
+    }
+
+    /// Moves the pressed mouse to `mouse`, in screen points.
+    pub fn drag_to(&self, mouse: NSPoint) {
+        self.view.drag_to(mouse);
+    }
+
+    /// Releases the mouse button. A press with no drag is a click.
+    pub fn release(&self) {
+        self.view.release();
+    }
+
+    /// Draws a solid circle in place of the glass, for snapshots only:
+    /// Liquid Glass does not draw offscreen.
+    pub fn use_solid_fill(&self, mtm: MainThreadMarker) {
+        self.view.use_solid_fill(mtm);
+    }
+
+    /// Draws the panel content offscreen and encodes it as a PNG.
+    #[must_use]
+    pub fn render_png(&self) -> Option<Vec<u8>> {
+        let bounds = self.view.bounds();
+        let bitmap = self.view.bitmapImageRepForCachingDisplayInRect(bounds)?;
+        self.view
+            .cacheDisplayInRect_toBitmapImageRep(bounds, &bitmap);
+        let properties = NSDictionary::new();
+        // SAFETY: an empty property dictionary is valid for every file type.
+        let data = unsafe {
+            bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &properties)
+        }?;
+        Some(data.to_vec())
+    }
+}
