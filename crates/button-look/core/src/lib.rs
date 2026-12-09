@@ -5,8 +5,9 @@
 //!
 //! The look of a click comes only from the installation key and the click
 //! serial. No clock and no random source take part, so the same key and
-//! serial always give the same look. No 2 serials give the same look, and
-//! 2 neighbours always differ in hue, symbol and loop kind.
+//! serial always give the same look. No 2 serials below `LOOK_COUNT` give
+//! the same look, and 2 neighbours always differ in hue, symbol and loop
+//! kind.
 
 #![forbid(unsafe_code)]
 
