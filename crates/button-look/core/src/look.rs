@@ -402,7 +402,7 @@ fn white_ceiling(hues: [f64; 3], step: f64, cap: f64) -> f64 {
 const GRADIENT_SAMPLES: usize = 7;
 
 /// One digit of lightness or chroma share, and its range. Warm hues (about
-/// 55 to 135 degrees: amber, yellow, yellow-green) turn olive or brown
+/// 52 to 148 degrees: amber, yellow, yellow-green) turn olive or brown
 /// when dark or dull, so they get the `warm` range.
 struct Band {
     digit: u64,
@@ -422,16 +422,16 @@ impl Band {
     }
 }
 
-/// 1 at hue 95 (yellow), falling smoothly to 0 at 40 degrees away: from
+/// 1 at hue 100 (yellow), falling smoothly to 0 at 48 degrees away: from
 /// amber to yellow-green, the hues that turn olive when dark. Only these
 /// keep a light fill and a dark glyph.
 fn warmth(h: f64) -> f64 {
-    let d = (h - 95.0).rem_euclid(360.0);
+    let d = (h - 100.0).rem_euclid(360.0);
     let d = d.min(360.0 - d);
-    if d >= 40.0 {
+    if d >= 48.0 {
         0.0
     } else {
-        f64::midpoint(1.0, (core::f64::consts::PI * d / 40.0).cos())
+        f64::midpoint(1.0, (core::f64::consts::PI * d / 48.0).cos())
     }
 }
 
