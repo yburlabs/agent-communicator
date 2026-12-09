@@ -68,6 +68,7 @@ fn hash_with(salt: u8, look: &ButtonLook) -> u64 {
         color(&mut state, stop);
     }
     color(&mut state, palette.glyph_rest);
+    color(&mut state, palette.glyph_shadow.color);
     color(&mut state, palette.glyph_hover);
     let material = look.material;
     [
