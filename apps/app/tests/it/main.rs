@@ -23,6 +23,7 @@ fn main() -> ExitCode {
             snapshot_writes_each_serial,
         ),
         Trial::test("run::wrong_arguments_fail", wrong_arguments_fail),
+        Trial::test("run::self_test_passes", self_test_passes),
     ];
     libtest_mimic::run(&args, trials).exit_code()
 }
@@ -92,5 +93,13 @@ fn wrong_arguments_fail() -> Result<(), Failed> {
         Ok(())
     } else {
         Err("wrong arguments must fail".into())
+    }
+}
+
+fn self_test_passes() -> Result<(), Failed> {
+    if run(&["--self-test"], Err(LedgerError::new("unused"))) == ExitCode::SUCCESS {
+        Ok(())
+    } else {
+        Err("the self-test failed".into())
     }
 }

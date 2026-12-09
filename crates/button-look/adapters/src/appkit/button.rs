@@ -119,13 +119,13 @@ define_class!(
         }
 
         #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, _event: &NSEvent) {
-            self.press_at(NSEvent::mouseLocation());
+        fn mouse_down(&self, event: &NSEvent) {
+            self.press_at(screen_location(event));
         }
 
         #[unsafe(method(mouseDragged:))]
-        fn mouse_dragged(&self, _event: &NSEvent) {
-            self.drag_to(NSEvent::mouseLocation());
+        fn mouse_dragged(&self, event: &NSEvent) {
+            self.drag_to(screen_location(event));
         }
 
         #[unsafe(method(mouseUp:))]
@@ -137,6 +137,38 @@ define_class!(
     // SAFETY: NSObjectProtocol has no required methods.
     unsafe impl NSObjectProtocol for ButtonView {}
 );
+
+/// Gives where `event` happened, in screen points. A real event uses the
+/// mouse location; an event with no window, as from the self-test, has its
+/// location in screen points already.
+fn screen_location(event: &NSEvent) -> NSPoint {
+    if event.windowNumber() == 0 {
+        event.locationInWindow()
+    } else {
+        NSEvent::mouseLocation()
+    }
+}
+
+/// What the self-test checks after each step.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ButtonState {
+    pub(crate) glass_regular: bool,
+    pub(crate) glass_alpha: f64,
+    /// The opacity of the tint gradient.
+    pub(crate) tint_alpha: f64,
+    pub(crate) glyph_alpha: f64,
+    /// The scale of the glass and symbol on screen now.
+    pub(crate) shown_scale: f64,
+    /// The scale that the hover spring goes to.
+    pub(crate) model_scale: f64,
+    /// Tells if the hover spring still runs.
+    pub(crate) springing: bool,
+    pub(crate) serial: u64,
+    pub(crate) symbol: &'static str,
+    pub(crate) has_image: bool,
+    pub(crate) particles: usize,
+    pub(crate) loops: usize,
+}
 
 /// Builds the glass circle: a stage with the glass, its tint and the symbol.
 fn build_glass(mtm: MainThreadMarker) -> Parts {
@@ -761,6 +793,40 @@ impl FloatingButton {
         keys.iter()
             .filter(|key| key.starts_with("loop") && !key.ends_with("-end"))
             .count()
+    }
+
+    /// Gives the state that the self-test checks.
+    pub(crate) fn state(&self) -> ButtonState {
+        let ivars = self.view.ivars();
+        let look = self.look();
+        ButtonState {
+            glass_regular: self.is_glass_regular(),
+            glass_alpha: self.glass_alpha(),
+            tint_alpha: f64::from(ivars.gradient.opacity()),
+            glyph_alpha: ivars.symbol.alphaValue(),
+            shown_scale: ivars
+                .stage
+                .layer()
+                .map_or(1.0, |layer| shown_transform(&layer).m11),
+            model_scale: ivars
+                .stage
+                .layer()
+                .map_or(1.0, |layer| layer.transform().m11),
+            springing: ivars
+                .stage
+                .layer()
+                .is_some_and(|layer| animation_keys(&layer).iter().any(|key| key == "hover")),
+            serial: look.serial,
+            symbol: look.glyph.symbol,
+            has_image: self.has_symbol_image(),
+            particles: self.burst_particles(),
+            loops: self.running_loops(),
+        }
+    }
+
+    /// Gives the view that takes the mouse events.
+    pub(crate) fn responder(&self) -> &NSView {
+        &self.view
     }
 
     /// Gives the number of particles of the last burst.

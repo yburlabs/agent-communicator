@@ -8,6 +8,7 @@ mod button;
 mod geometry;
 mod menu;
 mod render;
+mod self_test;
 mod snapshot;
 mod style;
 mod trace;
@@ -16,6 +17,7 @@ pub use button::FloatingButton;
 use button_look_contract::ButtonLook;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+pub use self_test::{Report, self_test};
 pub use snapshot::{snapshot, snapshot_looks};
 
 /// Gives looks one at a time: the first look, then one for each click.

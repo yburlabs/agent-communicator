@@ -198,6 +198,12 @@ codesign --force --sign - "$bundle"
 open "$bundle"
 '''
 
+[tasks."app:self-test"]
+description = "Drive the real panel with synthetic mouse events and check each state"
+# Not part of check: it needs a logged-in screen. The it tests run the same
+# panel code in CI.
+run = "cargo run --release --locked -p app --bin agent-communicator -- --self-test"
+
 # ---------------------------------------------------------------- new
 
 [tasks."new:module"]

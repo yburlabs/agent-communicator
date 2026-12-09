@@ -31,6 +31,9 @@ pub fn run() -> ExitCode {
 ///   at launch and on each click, until the user quits.
 /// - `--trace`: the same, and print each hover, click and look serial to
 ///   stderr.
+/// - `--self-test`: drive the real panel with synthetic mouse events and
+///   check each state, with a ledger in a new temporary folder. It fails if
+///   a check fails.
 /// - `--snapshot <dir>`: draw the rest, hover and after-click states.
 /// - `--snapshot <dir> --serials A..B`: draw the rest and hover states of
 ///   serials A up to B, without B. The ledger key is used, but the ledger
@@ -41,22 +44,59 @@ pub fn run_with(args: &[String], ledger: Result<FileLedger, LedgerError>) -> Exi
         [flag] if flag == "--trace" => {
             appkit::run(Box::new(LedgerLooks::new(ledger)), true).map(|()| Vec::new())
         }
+        [flag] if flag == "--self-test" => self_test(),
         [flag, dir] if flag == "--snapshot" => appkit::snapshot(
             Box::new(PreviewLooks::new(ledger.ok().as_ref(), 0)),
             Path::new(dir),
-        ),
+        )
+        .map(lines),
         [flag, dir, serials_flag, range] if flag == "--snapshot" && serials_flag == "--serials" => {
             parse_range(range).and_then(|(start, end)| {
                 let key = looks::preview_key(ledger.ok().as_ref());
                 let previews: Vec<_> = (start..end).map(|serial| look_for(key, serial)).collect();
-                appkit::snapshot_looks(&previews, Path::new(dir))
+                appkit::snapshot_looks(&previews, Path::new(dir)).map(lines)
             })
         }
         _ => Err(
-            "usage: agent-communicator [--trace | --snapshot <dir> [--serials A..B]]".to_owned(),
+            "usage: agent-communicator [--trace | --self-test | --snapshot <dir> [--serials A..B]]"
+                .to_owned(),
         ),
     };
     report(result)
+}
+
+/// Gives one line for each written path.
+fn lines(paths: Vec<PathBuf>) -> Vec<String> {
+    paths
+        .into_iter()
+        .map(|path| path.display().to_string())
+        .collect()
+}
+
+/// Runs the self-test with a ledger in a new temporary folder, so the real
+/// ledger does not move. Gives the report lines, or all of them on a failure.
+fn self_test() -> Result<Vec<String>, String> {
+    let folder = std::env::temp_dir().join(format!(
+        "agent-communicator-self-test-{}",
+        std::process::id()
+    ));
+    let ledger = FileLedger::open(&folder).map_err(|error| error.to_string())?;
+    let outcome = appkit::self_test(Box::new(LedgerLooks::new(Ok(ledger))));
+    // A leftover temporary folder is harmless, so a failed removal is no error.
+    let _ignored: std::io::Result<()> = std::fs::remove_dir_all(&folder);
+    let report = outcome?;
+    let verdict = if report.passed {
+        "self-test passed"
+    } else {
+        "self-test FAILED"
+    };
+    let mut lines = report.lines;
+    lines.push(verdict.to_owned());
+    if report.passed {
+        Ok(lines)
+    } else {
+        Err(lines.join("\n"))
+    }
 }
 
 /// Parses `A..B` into its bounds. B must be above A, by no more than
@@ -78,13 +118,11 @@ fn parse_range(range: &str) -> Result<(u64, u64), String> {
 }
 
 /// Prints the written paths, or the error, and gives the exit code.
-fn report(result: Result<Vec<PathBuf>, String>) -> ExitCode {
+fn report(result: Result<Vec<String>, String>) -> ExitCode {
     match result {
-        Ok(paths) => {
+        Ok(lines) => {
             let mut out = std::io::stdout().lock();
-            let written = paths
-                .iter()
-                .all(|path| writeln!(out, "{}", path.display()).is_ok());
+            let written = lines.iter().all(|line| writeln!(out, "{line}").is_ok());
             if written {
                 ExitCode::SUCCESS
             } else {

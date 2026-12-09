@@ -1,0 +1,283 @@
+//! A self-test that drives the real panel with synthetic mouse events and
+//! checks the state after each step.
+#![expect(
+    unsafe_code,
+    reason = "NSEvent builds enter and exit events only through an unsafe call"
+)]
+
+use std::time::{Duration, Instant};
+
+use button_look_contract::LoopKind;
+use objc2::rc::Retained;
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
+};
+use objc2_foundation::{NSDate, NSPoint, NSRunLoop};
+use objc2_quartz_core::CATransaction;
+
+use super::button::FloatingButton;
+use super::geometry::PANEL_SIDE;
+use super::{LookSource, main_thread};
+
+/// How close two alphas or scales must be to count as equal.
+const TOLERANCE: f64 = 0.01;
+/// How long a value must stay at its target to count as settled.
+const SETTLED: Duration = Duration::from_millis(250);
+/// The longest wait for a spring to settle.
+const PATIENCE: Duration = Duration::from_secs(3);
+
+/// The outcome of [`self_test`]: one line for each check.
+#[derive(Debug, Default)]
+pub struct Report {
+    /// Tells if every check passed.
+    pub passed: bool,
+    /// One line for each check, which starts with PASS or FAIL.
+    pub lines: Vec<String>,
+}
+
+impl Report {
+    fn check(&mut self, passed: bool, what: &str) {
+        self.passed &= passed;
+        let mark = if passed { "PASS" } else { "FAIL" };
+        self.lines.push(format!("{mark} {what}"));
+    }
+}
+
+/// Shows the real panel with looks from `source`, feeds it synthetic mouse
+/// events and checks the state after each step: rest, hover, click, drag
+/// and rest again.
+///
+/// # Errors
+///
+/// Gives an error if it is not on the main thread or `AppKit` refuses to
+/// make an event.
+pub fn self_test(source: Box<dyn LookSource>) -> Result<Report, String> {
+    let mtm = main_thread()?;
+    NSApplication::sharedApplication(mtm)
+        .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    let button = FloatingButton::new(mtm, source);
+    // Test the full motion, whatever the system setting.
+    button.set_reduce_motion(Some(false));
+    button.show();
+    let mut report = Report {
+        passed: true,
+        lines: Vec::new(),
+    };
+    report.check(button.is_visible(), "the panel is on screen");
+    pump(Duration::from_millis(300));
+    check_rest(&button, &mut report, "launch");
+
+    let view = button.responder();
+    view.mouseEntered(&*enter_exit(NSEventType::MouseEntered)?);
+    check_hover(&button, &mut report);
+
+    let center = center_of(&button);
+    let before = button.state();
+    view.mouseDown(&*mouse(NSEventType::LeftMouseDown, center)?);
+    view.mouseUp(&*mouse(NSEventType::LeftMouseUp, center)?);
+    pump(Duration::from_millis(100));
+    let after = button.state();
+    report.check(
+        after.serial != before.serial,
+        &format!("click: serial {} -> {}", before.serial, after.serial),
+    );
+    report.check(
+        after.symbol != before.symbol && after.has_image,
+        &format!("click: symbol {} -> {}", before.symbol, after.symbol),
+    );
+    report.check(
+        (20..=40).contains(&after.particles),
+        &format!("click: a burst of {} particles", after.particles),
+    );
+
+    let start = button.frame().origin;
+    let moved = NSPoint::new(center.x + 40.0, center.y + 30.0);
+    view.mouseDown(&*mouse(NSEventType::LeftMouseDown, center)?);
+    view.mouseDragged(&*mouse(NSEventType::LeftMouseDragged, moved)?);
+    view.mouseUp(&*mouse(NSEventType::LeftMouseUp, moved)?);
+    pump(Duration::from_millis(100));
+    let end = button.frame().origin;
+    report.check(
+        button.state().serial == after.serial,
+        &format!("drag: serial {} stays", after.serial),
+    );
+    report.check(
+        close(end.x - start.x, 40.0) && close(end.y - start.y, 30.0),
+        &format!(
+            "drag: the panel moves by ({:.0}, {:.0})",
+            end.x - start.x,
+            end.y - start.y
+        ),
+    );
+
+    view.mouseExited(&*enter_exit(NSEventType::MouseExited)?);
+    let settled = settle(|| button.state().shown_scale, 1.0);
+    report.check(
+        settled.is_some(),
+        &format!("hover out: the scale settles to 1 {}", took(settled)),
+    );
+    check_rest(&button, &mut report, "hover out");
+    Ok(report)
+}
+
+fn check_rest(button: &FloatingButton, report: &mut Report, step: &str) {
+    let state = button.state();
+    let look = button.look();
+    report.check(!state.glass_regular, &format!("{step}: the glass is clear"));
+    report.check(
+        close(state.glass_alpha, 0.6),
+        &format!("{step}: glass alpha {:.2} is 0.60", state.glass_alpha),
+    );
+    report.check(
+        close(state.tint_alpha, look.material.rest_tint_alpha),
+        &format!(
+            "{step}: tint alpha {:.2} is {:.2}",
+            state.tint_alpha, look.material.rest_tint_alpha
+        ),
+    );
+    report.check(
+        close(state.glyph_alpha, 1.0),
+        &format!("{step}: glyph alpha {:.2} is 1", state.glyph_alpha),
+    );
+}
+
+fn check_hover(button: &FloatingButton, report: &mut Report) {
+    let look = button.look();
+    let target = look.material.hover_scale;
+    // A pulse loop adds to the same scale, so the scale on screen moves by
+    // up to its amplitude while the pointer stays.
+    let pulse: f64 = [Some(look.animation.primary), look.animation.secondary]
+        .into_iter()
+        .flatten()
+        .filter(|motion| motion.kind == LoopKind::Pulse)
+        .map(|motion| motion.amplitude.abs())
+        .fold(0.0, |total, amplitude| total + amplitude);
+    let ended = wait_until(|| !button.state().springing);
+    let state = button.state();
+    report.check(
+        ended.is_some() && close(state.model_scale, target),
+        &format!(
+            "hover in: the spring ends at scale {target:.3} {}",
+            took(ended)
+        ),
+    );
+    report.check(
+        (state.shown_scale - target).abs() <= pulse + TOLERANCE,
+        &format!(
+            "hover in: the scale on screen {:.3} is {target:.3} ± {pulse:.3} of pulse",
+            state.shown_scale
+        ),
+    );
+    report.check(state.glass_regular, "hover in: the glass is regular");
+    report.check(
+        close(state.glass_alpha, 1.0),
+        &format!("hover in: glass alpha {:.2} is 1", state.glass_alpha),
+    );
+    report.check(
+        close(state.tint_alpha, look.material.hover_opacity),
+        &format!(
+            "hover in: tint alpha {:.2} is {:.2}",
+            state.tint_alpha, look.material.hover_opacity
+        ),
+    );
+    report.check(
+        close(state.glyph_alpha, 1.0),
+        &format!("hover in: glyph alpha {:.2} is 1", state.glyph_alpha),
+    );
+    report.check(
+        state.loops > 0,
+        &format!("hover in: {} loops run", state.loops),
+    );
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < TOLERANCE
+}
+
+fn took(settled: Option<Duration>) -> String {
+    settled.map_or_else(
+        || format!("(not within {} s)", PATIENCE.as_secs()),
+        |time| format!("in {} ms", time.as_millis()),
+    )
+}
+
+/// The center of the glass in screen points.
+fn center_of(button: &FloatingButton) -> NSPoint {
+    let origin = button.frame().origin;
+    NSPoint::new(origin.x + PANEL_SIDE / 2.0, origin.y + PANEL_SIDE / 2.0)
+}
+
+/// Runs the main run loop for `time`, so animations commit and advance.
+fn pump(time: Duration) {
+    CATransaction::flush();
+    let end = Instant::now() + time;
+    let run_loop = NSRunLoop::currentRunLoop();
+    while Instant::now() < end {
+        run_loop.runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.01));
+    }
+}
+
+/// Waits until `done`. Gives the time it took, or `None` after [`PATIENCE`].
+fn wait_until(done: impl Fn() -> bool) -> Option<Duration> {
+    let start = Instant::now();
+    while start.elapsed() < PATIENCE {
+        pump(Duration::from_millis(10));
+        if done() {
+            return Some(start.elapsed());
+        }
+    }
+    None
+}
+
+/// Waits until `value` stays at `target` for [`SETTLED`]. Gives the time
+/// it took, or `None` after [`PATIENCE`].
+fn settle(value: impl Fn() -> f64, target: f64) -> Option<Duration> {
+    let start = Instant::now();
+    let mut since: Option<Instant> = None;
+    while start.elapsed() < PATIENCE {
+        pump(Duration::from_millis(10));
+        if close(value(), target) {
+            let first = *since.get_or_insert_with(Instant::now);
+            if first.elapsed() >= SETTLED {
+                return Some(first - start);
+            }
+        } else {
+            since = None;
+        }
+    }
+    None
+}
+
+/// A mouse event with no window, so its location is in screen points.
+fn mouse(kind: NSEventType, at: NSPoint) -> Result<Retained<NSEvent>, String> {
+    NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind,
+        at,
+        NSEventModifierFlags::empty(),
+        0.0,
+        0,
+        None,
+        0,
+        1,
+        1.0,
+    )
+    .ok_or_else(|| format!("AppKit made no {kind:?} event"))
+}
+
+fn enter_exit(kind: NSEventType) -> Result<Retained<NSEvent>, String> {
+    // SAFETY: the user data pointer may be null, and AppKit never reads it.
+    unsafe {
+        NSEvent::enterExitEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_trackingNumber_userData(
+            kind,
+            NSPoint::ZERO,
+            NSEventModifierFlags::empty(),
+            0.0,
+            0,
+            None,
+            0,
+            0,
+            core::ptr::null_mut(),
+        )
+    }
+    .ok_or_else(|| format!("AppKit made no {kind:?} event"))
+}
