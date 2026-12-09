@@ -87,6 +87,36 @@ impl FileLedger {
         }
     }
 
+    /// Read the key of the default ledger without its lock, for previews
+    /// while the app runs. The key never changes once the file exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the home folder is unknown, or as `read_key` does.
+    pub fn read_default_key() -> Result<Option<LookKey>, LedgerError> {
+        let folder =
+            default_folder().ok_or_else(|| LedgerError::new("the home folder is unknown"))?;
+        Self::read_key(&folder)
+    }
+
+    /// Read the key of the ledger in `folder` without its lock. Gives
+    /// `None` if the folder has no ledger yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns `LedgerError::Failed` if it cannot read the file, or if the
+    /// file is damaged.
+    pub fn read_key(folder: &Path) -> Result<Option<LookKey>, LedgerError> {
+        let path = folder.join(FILE_NAME);
+        match fs::read_to_string(&path) {
+            Ok(text) => parse(&text).map(|(key, _next)| Some(key)).ok_or_else(|| {
+                LedgerError::new(format!("the ledger {} is damaged", path.display()))
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(failure("read the ledger", &path, &error)),
+        }
+    }
+
     fn store(&self, next: u64) -> Result<(), LedgerError> {
         let mut temporary = self.path.clone().into_os_string();
         temporary.push(".tmp");

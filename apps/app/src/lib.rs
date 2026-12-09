@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use button_look::look_for;
 use button_look_adapters::FileLedger;
 use button_look_adapters::appkit;
-use button_look_contract::LedgerError;
+use button_look_contract::{LedgerError, LookKey};
 pub use looks::{LedgerLooks, PreviewLooks, fallback_look};
 
 /// The bundle id in `Info.plist`.
@@ -22,17 +22,50 @@ const BUNDLE_ID: &str = "com.yburlabs.agent-communicator";
 /// The most serials that one snapshot run draws.
 const MAX_SNAPSHOT_SERIALS: u64 = 500;
 
+/// Where the product finds its look ledger.
+pub trait Ledgers {
+    /// Opens the ledger with its lock, for the live button.
+    ///
+    /// # Errors
+    ///
+    /// Gives `LedgerError::InUse` if another copy holds it, or another
+    /// error if it cannot open.
+    fn open(&self) -> Result<FileLedger, LedgerError>;
+
+    /// Reads the ledger key without the lock, for previews.
+    ///
+    /// # Errors
+    ///
+    /// Gives an error if the ledger cannot be read.
+    fn read_key(&self) -> Result<Option<LookKey>, LedgerError>;
+}
+
+/// The ledger in the user's Application Support folder.
+#[derive(Debug, Clone, Copy)]
+pub struct DefaultLedgers;
+
+impl Ledgers for DefaultLedgers {
+    fn open(&self) -> Result<FileLedger, LedgerError> {
+        FileLedger::open_default()
+    }
+
+    fn read_key(&self) -> Result<Option<LookKey>, LedgerError> {
+        FileLedger::read_default_key()
+    }
+}
+
 /// Runs the product with the command-line arguments and the default ledger.
 pub fn run() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    run_with(&args, FileLedger::open_default())
+    run_with(&args, &DefaultLedgers)
 }
 
 /// Runs the product with `args`, the arguments after the program name.
+/// Only the button modes open the ledger with its lock.
 ///
-/// - No arguments: show the floating button, with a new look from `ledger`
-///   at launch and on each click, until the user quits. If another copy
-///   holds the ledger, bring that copy forward and end at once.
+/// - No arguments: show the floating button, with a new look from the
+///   ledger at launch and on each click, until the user quits. If another
+///   copy holds the ledger, bring that copy forward and end at once.
 /// - `--trace`: the same, and print each hover, click and look serial to
 ///   stderr.
 /// - `--self-test`: drive the real panel with synthetic mouse events and
@@ -40,32 +73,20 @@ pub fn run() -> ExitCode {
 ///   a check fails.
 /// - `--snapshot <dir>`: draw the rest, hover and after-click states.
 /// - `--snapshot <dir> --serials A..B`: draw the rest and hover states of
-///   serials A up to B, without B. The ledger key is used, but the ledger
-///   does not move.
-pub fn run_with(args: &[String], ledger: Result<FileLedger, LedgerError>) -> ExitCode {
-    let shows_button = args.is_empty() || args == ["--trace"];
-    if shows_button && matches!(ledger, Err(LedgerError::InUse)) {
-        // One copy shows the button and gives the serials: hand over to it.
-        let found = appkit::bring_forward(BUNDLE_ID);
-        looks::log(&format!(
-            "another copy runs, so this one ends (found it: {found})"
-        ));
-        return ExitCode::SUCCESS;
-    }
+///   serials A up to B, without B, with the ledger key. The ledger does not
+///   move.
+pub fn run_with(args: &[String], ledgers: &dyn Ledgers) -> ExitCode {
     let result = match args {
-        [] => appkit::run(Box::new(LedgerLooks::new(ledger)), false).map(|()| Vec::new()),
-        [flag] if flag == "--trace" => {
-            appkit::run(Box::new(LedgerLooks::new(ledger)), true).map(|()| Vec::new())
-        }
+        [] => show_button(ledgers, false),
+        [flag] if flag == "--trace" => show_button(ledgers, true),
         [flag] if flag == "--self-test" => self_test(),
-        [flag, dir] if flag == "--snapshot" => appkit::snapshot(
-            Box::new(PreviewLooks::new(ledger.ok().as_ref(), 0)),
-            Path::new(dir),
-        )
-        .map(lines),
+        [flag, dir] if flag == "--snapshot" => {
+            let key = looks::preview_key(ledgers.read_key());
+            appkit::snapshot(Box::new(PreviewLooks::new(key, 0)), Path::new(dir)).map(lines)
+        }
         [flag, dir, serials_flag, range] if flag == "--snapshot" && serials_flag == "--serials" => {
             parse_range(range).and_then(|(start, end)| {
-                let key = looks::preview_key(ledger.ok().as_ref());
+                let key = looks::preview_key(ledgers.read_key());
                 let previews: Vec<_> = (start..end).map(|serial| look_for(key, serial)).collect();
                 appkit::snapshot_looks(&previews, Path::new(dir)).map(lines)
             })
@@ -76,6 +97,21 @@ pub fn run_with(args: &[String], ledger: Result<FileLedger, LedgerError>) -> Exi
         ),
     };
     report(result)
+}
+
+/// Shows the button until the user quits. If another copy holds the
+/// ledger, it brings that copy forward and ends at once, with no panel.
+fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String> {
+    let ledger = ledgers.open();
+    if matches!(ledger, Err(LedgerError::InUse)) {
+        // One copy shows the button and gives the serials: hand over to it.
+        let found = appkit::bring_forward(BUNDLE_ID);
+        looks::log(&format!(
+            "another copy runs, so this one ends (brought forward: {found})"
+        ));
+        return Ok(Vec::new());
+    }
+    appkit::run(Box::new(LedgerLooks::new(ledger)), trace).map(|()| Vec::new())
 }
 
 /// Gives one line for each written path.

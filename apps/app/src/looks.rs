@@ -6,7 +6,7 @@ use std::io::Write as _;
 use button_look::{look_for, next_look};
 use button_look_adapters::FileLedger;
 use button_look_adapters::appkit::LookSource;
-use button_look_contract::{ButtonLook, LookKey};
+use button_look_contract::{ButtonLook, LedgerError, LookKey};
 
 /// The key of a preview when the ledger cannot open.
 const PREVIEW_KEY: LookKey = LookKey([0; 4]);
@@ -21,7 +21,7 @@ pub struct LedgerLooks {
 impl LedgerLooks {
     /// Uses `ledger`, or only the fallback look if it did not open.
     #[must_use]
-    pub fn new(ledger: Result<FileLedger, button_look_contract::LedgerError>) -> Self {
+    pub fn new(ledger: Result<FileLedger, LedgerError>) -> Self {
         Self {
             ledger: ledger.map_err(|error| log(&error.to_string())).ok(),
         }
@@ -54,13 +54,10 @@ pub struct PreviewLooks {
 }
 
 impl PreviewLooks {
-    /// Starts at `start`, with the key of `ledger` if it opened.
+    /// Starts at `start` with `key`.
     #[must_use]
-    pub fn new(ledger: Option<&FileLedger>, start: u64) -> Self {
-        Self {
-            key: preview_key(ledger),
-            next: start,
-        }
+    pub const fn new(key: LookKey, start: u64) -> Self {
+        Self { key, next: start }
     }
 }
 
@@ -76,9 +73,19 @@ impl LookSource for PreviewLooks {
     }
 }
 
-/// Gives the key of `ledger`, or a fixed key if it did not open.
-pub(crate) fn preview_key(ledger: Option<&FileLedger>) -> LookKey {
-    ledger.map_or(PREVIEW_KEY, button_look_contract::LookLedger::key)
+/// Gives the ledger key that `read` found, or logs why it has none and
+/// gives a fixed key, so previews still draw.
+#[must_use]
+pub(crate) fn preview_key(read: Result<Option<LookKey>, LedgerError>) -> LookKey {
+    let why = match read {
+        Ok(Some(key)) => return key,
+        Ok(None) => "no ledger yet".to_owned(),
+        Err(error) => error.to_string(),
+    };
+    log(&format!(
+        "{why}; previews use a fixed key, not the ledger key"
+    ));
+    PREVIEW_KEY
 }
 
 /// The look to show when the ledger fails: serial 0 of the fixed key, with
@@ -123,7 +130,7 @@ mod tests {
 
     #[test]
     fn previews_count_up_from_the_start() {
-        let mut looks = PreviewLooks::new(None, 41);
+        let mut looks = PreviewLooks::new(super::PREVIEW_KEY, 41);
         assert_eq!(
             looks.first_look().serial,
             41,

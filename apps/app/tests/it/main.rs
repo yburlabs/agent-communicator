@@ -6,8 +6,9 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use app::Ledgers;
 use button_look_adapters::FileLedger;
-use button_look_contract::LedgerError;
+use button_look_contract::{LedgerError, LookKey};
 use libtest_mimic::{Arguments, Failed, Trial};
 
 fn main() -> ExitCode {
@@ -34,9 +35,35 @@ fn folder(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("agent-communicator-{name}-{}", std::process::id()))
 }
 
-fn run(args: &[&str], ledger: Result<FileLedger, LedgerError>) -> ExitCode {
+/// A ledger in a test folder.
+struct At(PathBuf);
+
+impl Ledgers for At {
+    fn open(&self) -> Result<FileLedger, LedgerError> {
+        FileLedger::open(&self.0)
+    }
+
+    fn read_key(&self) -> Result<Option<LookKey>, LedgerError> {
+        FileLedger::read_key(&self.0)
+    }
+}
+
+/// A ledger that always fails with its error.
+struct Failing(LedgerError);
+
+impl Ledgers for Failing {
+    fn open(&self) -> Result<FileLedger, LedgerError> {
+        Err(self.0.clone())
+    }
+
+    fn read_key(&self) -> Result<Option<LookKey>, LedgerError> {
+        Err(self.0.clone())
+    }
+}
+
+fn run(args: &[&str], ledgers: &dyn Ledgers) -> ExitCode {
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
-    app::run_with(&args, ledger)
+    app::run_with(&args, ledgers)
 }
 
 fn all_files(dir: &Path, names: &[&str]) -> bool {
@@ -47,7 +74,7 @@ fn snapshot_writes_the_states() -> Result<(), Failed> {
     let dir = folder("states");
     let code = run(
         &["--snapshot", &dir.display().to_string()],
-        Err(LedgerError::new("no ledger")),
+        &Failing(LedgerError::new("no ledger")),
     );
     let written = all_files(&dir, &["rest.png", "hover.png", "after-click.png"]);
     std::fs::remove_dir_all(&dir)?;
@@ -61,7 +88,8 @@ fn snapshot_writes_the_states() -> Result<(), Failed> {
 fn snapshot_writes_each_serial() -> Result<(), Failed> {
     let dir = folder("serials");
     let ledger_dir = folder("ledger");
-    let ledger = FileLedger::open(&ledger_dir);
+    // The live copy holds the lock; the snapshot still reads the key.
+    let _held = FileLedger::open(&ledger_dir)?;
     let code = run(
         &[
             "--snapshot",
@@ -69,7 +97,7 @@ fn snapshot_writes_each_serial() -> Result<(), Failed> {
             "--serials",
             "3..5",
         ],
-        ledger,
+        &At(ledger_dir.clone()),
     );
     let written = all_files(
         &dir,
@@ -85,10 +113,10 @@ fn snapshot_writes_each_serial() -> Result<(), Failed> {
 }
 
 fn wrong_arguments_fail() -> Result<(), Failed> {
-    let bad_flag = run(&["--nope"], Err(LedgerError::new("no ledger")));
+    let bad_flag = run(&["--nope"], &Failing(LedgerError::new("no ledger")));
     let bad_range = run(
         &["--snapshot", "unused", "--serials", "9..1"],
-        Err(LedgerError::new("no ledger")),
+        &Failing(LedgerError::new("no ledger")),
     );
     if bad_flag == ExitCode::FAILURE && bad_range == ExitCode::FAILURE {
         Ok(())
@@ -98,7 +126,7 @@ fn wrong_arguments_fail() -> Result<(), Failed> {
 }
 
 fn self_test_passes() -> Result<(), Failed> {
-    if run(&["--self-test"], Err(LedgerError::new("unused"))) == ExitCode::SUCCESS {
+    if run(&["--self-test"], &Failing(LedgerError::new("unused"))) == ExitCode::SUCCESS {
         Ok(())
     } else {
         Err("the self-test failed".into())
@@ -106,7 +134,7 @@ fn self_test_passes() -> Result<(), Failed> {
 }
 
 fn a_second_copy_hands_over() -> Result<(), Failed> {
-    if run(&[], Err(LedgerError::InUse)) == ExitCode::SUCCESS {
+    if run(&[], &Failing(LedgerError::InUse)) == ExitCode::SUCCESS {
         Ok(())
     } else {
         Err("a second copy did not end at once with success".into())
