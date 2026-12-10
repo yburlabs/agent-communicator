@@ -6,8 +6,7 @@ stops. The app keeps only text, never audio.
 ## Channels
 
 - A channel is an input device (`input:<device uid>`) or an app that plays
-  sound now (`output:<bundle id>`, such as `output:com.google.Chrome`). Old
-  rows can have `output:system`.
+  sound now (`output:<bundle id>`, such as `output:com.google.Chrome`).
 - An app channel is a Core Audio process tap on the processes of the app.
   The helper processes of a browser share its channel. The tap has no input
   device, so it never opens a microphone. The sound still plays. The app
@@ -20,9 +19,9 @@ stops. The app keeps only text, never audio.
 - Each channel has its own audio source and `asr-worker` process. A turn ends
   at the end-of-turn event, at a commit once its words span 25 s or 120
   words, and after 2.5 s of audio with no event (`TurnAssembler::tick`).
-- Core Audio tells at once when a device comes or goes, or an app starts or
-  stops its output (`AudioChanges`). Then, and every 10 s as a fallback, the
-  app reads the list: a new device or app opens its channel, a gone one closes.
+- Core Audio tells when a device comes or goes, or an app starts or stops
+  its output (`AudioChanges`). Then, and every 10 s, the app reads the list:
+  a new device or app opens its channel, a gone one closes.
 - The scan skips the aggregate of our own tap (uid prefix
   `com.yburlabs.agent-communicator.tap`) and hidden devices: they hear nothing.
 - Only a microphone closes for silence: a paused video is no failure.
