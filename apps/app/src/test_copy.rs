@@ -9,6 +9,8 @@
 //!   alpha 0, so the user never sees a second button.
 //! - `AGENT_COMMUNICATOR_DEV_AUDIO=<dir>`: the fake microphone plays the
 //!   files of `<dir>` as the only channel. It needs the data folder too.
+//! - `AGENT_COMMUNICATOR_REMOTE=<dir>`: the copy runs the commands that
+//!   `live-audio` writes to `<dir>` (see `remote`). It needs the data folder too.
 //!
 //! The release app ignores both.
 
@@ -18,6 +20,8 @@ use std::path::{Path, PathBuf};
 pub(crate) const DATA_DIR_VAR: &str = "AGENT_COMMUNICATOR_DATA_DIR";
 /// The variable that names the folder of the fake microphone.
 pub(crate) const DEV_AUDIO_VAR: &str = "AGENT_COMMUNICATOR_DEV_AUDIO";
+/// The variable that names the folder of the remote control (`remote`).
+pub(crate) const REMOTE_VAR: &str = "AGENT_COMMUNICATOR_REMOTE";
 
 /// Tells if `app_id` is the dev app, the only one that can be a test copy.
 fn is_dev_app(app_id: &str) -> bool {
@@ -50,6 +54,12 @@ pub(crate) fn is_test_data(data_dir: &Path) -> bool {
 /// was asked for.
 pub(crate) fn dev_audio() -> Option<PathBuf> {
     is_test_copy().then(|| folder(DEV_AUDIO_VAR)).flatten()
+}
+
+/// The folder of the remote control: only in a test copy, and only if it was
+/// asked for.
+pub(crate) fn remote() -> Option<PathBuf> {
+    is_test_copy().then(|| folder(REMOTE_VAR)).flatten()
 }
 
 #[cfg(test)]

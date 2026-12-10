@@ -46,9 +46,15 @@ pub(crate) struct PlayingApp {
     pub objects: Vec<AudioObjectID>,
 }
 
+/// The name of a process with no bundle id, such as `afplay`: `pid:<pid>`.
+pub(crate) const PID_PREFIX: &str = "pid:";
+
 /// The apps that play sound now, except this app. Several processes of one
-/// app, such as the helpers of a browser, make one entry.
-pub(crate) fn playing_apps() -> Vec<PlayingApp> {
+/// app, such as the helpers of a browser, make one entry. A process with no
+/// bundle id, such as a command-line tool, is left out unless `unbundled`:
+/// then it is an entry of its own, named `pid:<pid>`. Only the live test
+/// asks for those: a user's copy never hears what a test plays with `afplay`.
+pub(crate) fn playing_apps(unbundled: bool) -> Vec<PlayingApp> {
     let own = i32::try_from(std::process::id()).ok();
     let mut apps: BTreeMap<String, Vec<AudioObjectID>> = BTreeMap::new();
     for object in object_list(kAudioHardwarePropertyProcessObjectList) {
@@ -59,12 +65,13 @@ pub(crate) fn playing_apps() -> Vec<PlayingApp> {
         if running != Some(1) || pid == own {
             continue;
         }
-        if let Some(bundle) = text(object, kAudioProcessPropertyBundleID).filter(|b| !b.is_empty())
-        {
-            apps.entry(dictation::app_of(&bundle).to_owned())
-                .or_default()
-                .push(object);
-        }
+        let bundle = text(object, kAudioProcessPropertyBundleID).filter(|b| !b.is_empty());
+        let name = match (bundle, pid) {
+            (Some(bundle), _) => dictation::app_of(&bundle).to_owned(),
+            (None, Some(pid)) if unbundled => format!("{PID_PREFIX}{pid}"),
+            (None, _) => continue,
+        };
+        apps.entry(name).or_default().push(object);
     }
     apps.into_iter()
         .map(|(bundle, objects)| PlayingApp { bundle, objects })
@@ -73,7 +80,7 @@ pub(crate) fn playing_apps() -> Vec<PlayingApp> {
 
 /// The objects of the processes that play sound now for `bundle`.
 pub(crate) fn objects_of(bundle: &str) -> Vec<AudioObjectID> {
-    playing_apps()
+    playing_apps(bundle.starts_with(PID_PREFIX))
         .into_iter()
         .find(|app| app.bundle == bundle)
         .map_or_default(|app| app.objects)
@@ -299,7 +306,7 @@ mod tests {
     fn the_list_of_playing_apps_does_not_fail() {
         // CI plays nothing. The call must not crash, and a bundle is never empty.
         assert!(
-            playing_apps()
+            playing_apps(true)
                 .iter()
                 .all(|a| !a.bundle.is_empty() && !a.objects.is_empty()),
             "apps"

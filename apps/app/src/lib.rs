@@ -10,9 +10,11 @@ mod connect;
 mod dev_mic;
 mod echo;
 mod feed;
+mod live_audio;
 mod looks;
 mod mcp;
 mod notes_agent;
+mod remote;
 mod speech;
 mod test_copy;
 mod voice;
@@ -105,6 +107,8 @@ pub fn run() -> ExitCode {
 ///   a check fails.
 /// - `--self-test --invisible`: the same, with the panel invisible to the
 ///   user, for tests.
+/// - `live-audio`: run invisible test copies of the dev bundle that holds this
+///   binary, and check the real capture path and the echo guard (`live_audio`).
 /// - `--snapshot <dir>`: draw the rest, hover and after-click states.
 /// - `--snapshot <dir> --serials A..B`: draw the rest, hover and listening states of
 ///   serials A up to B, without B, with the ledger key. The ledger does not
@@ -119,6 +123,7 @@ pub fn run_with(args: &[String], ledgers: &dyn Ledgers) -> ExitCode {
         [command, mode] if command == "mcp" && mode == "--note-taker" => {
             mcp::serve(&ledgers.app_id(), Mode::NoteTaker).map(|()| Vec::new())
         }
+        [command] if command == "live-audio" => live_audio::run(),
         [flag] if flag == "--self-test" => self_test(true),
         [flag, mode] if flag == "--self-test" && mode == "--invisible" => self_test(false),
         [flag, dir] if flag == "--snapshot" => {
@@ -143,7 +148,7 @@ pub fn run_with(args: &[String], ledgers: &dyn Ledgers) -> ExitCode {
             })
         }
         _ => Err(
-            "usage: agent-communicator [mcp [--note-taker] | --trace | --self-test [--invisible] | --snapshot <dir> [--serials A..B]]"
+            "usage: agent-communicator [mcp [--note-taker] | --trace | live-audio | --self-test [--invisible] | --snapshot <dir> [--serials A..B]]"
                 .to_owned(),
         ),
     };
@@ -212,6 +217,16 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
             button.add_choice_menu(choice);
         }
         if let Some(voice) = voice {
+            // `live-audio` drives a test copy with no click.
+            if let Some(dir) = test_copy::remote() {
+                remote::serve(
+                    dir,
+                    remote::Parts {
+                        voice: Arc::clone(&voice.voice),
+                        speaker: speaker.clone(),
+                    },
+                );
+            }
             wire_voice(button, voice);
         }
         if let Some(notes) = &notes {
@@ -227,7 +242,7 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
 
 /// Connects the button to voice input: the click, the level and the Bluetooth item.
 fn wire_voice(button: &appkit::FloatingButton, voice: VoiceParts) {
-    let starter = Rc::clone(&voice.voice);
+    let starter = Arc::clone(&voice.voice);
     button.set_on_listening(Box::new(move |listening| {
         if listening {
             starter.start();
@@ -235,7 +250,7 @@ fn wire_voice(button: &appkit::FloatingButton, voice: VoiceParts) {
             starter.stop();
         }
     }));
-    let level = Rc::clone(&voice.voice);
+    let level = Arc::clone(&voice.voice);
     button.set_level_source(Box::new(move || level.take_level()));
     let flag = Arc::clone(&voice.bluetooth);
     let file = voice.bluetooth_file;
@@ -261,7 +276,7 @@ const BLUETOOTH_TOOLTIP: &str =
 
 /// What the button needs from voice input.
 struct VoiceParts {
-    voice: Rc<Voice>,
+    voice: Arc<Voice>,
     bluetooth: Arc<AtomicBool>,
     bluetooth_file: PathBuf,
 }
@@ -333,7 +348,7 @@ fn open_voice(
                 voice.start();
             }
             Some(VoiceParts {
-                voice: Rc::new(voice),
+                voice: Arc::new(voice),
                 bluetooth,
                 bluetooth_file,
             })

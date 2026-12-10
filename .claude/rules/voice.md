@@ -189,12 +189,12 @@ login of the user and never handles a login or a token.
   partials, so «стоп» works. A headset gets the same guard.
 - The dev app writes `voice.log` (rotates at 128 KiB). Times are milliseconds
   since the epoch: `date -r <seconds>`.
-- Never test in the user's dev app or its data folder. Run a test copy:
-  `AGENT_COMMUNICATOR_DATA_DIR=<dir> AGENT_COMMUNICATOR_DEV_AUDIO=<wavs>` and
-  the dev binary (`test_copy.rs`). It is invisible, and plays each 16 kHz mono
-  `.wav` in `<wavs>` as `input:dev-mic`. Move each file in with `mv`.
+- Never test in the user's dev app or its data folder. Run a test copy
+  (`test_copy.rs`, `live-audio.md`): it plays each 16 kHz mono `.wav` moved
+  into `AGENT_COMMUNICATOR_DEV_AUDIO` as `input:dev-mic`.
 
 ## Tests
 
 - `mise run check:test` uses fake audio and a fake engine.
 - `mise run check:asr` runs the real model on speech from `say`.
+- `mise run live:audio` tests the real capture path (`live-audio.md`).

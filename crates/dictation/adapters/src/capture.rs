@@ -27,10 +27,14 @@ fn log(message: &str) {
     let _ignored: std::io::Result<()> = writeln!(std::io::stderr(), "capture: {message}");
 }
 
-/// The channels that exist now: every input device, and the system output.
-/// Each input says if it connects over Bluetooth.
+/// The channels that exist now: every input device, and each app that plays
+/// sound.
+///
+/// Each input says if it connects over Bluetooth. With `unbundled`,
+/// a process with no bundle id is an app too, named `pid:<pid>`: only the
+/// live test asks for it.
 #[must_use]
-pub fn available_channels() -> Vec<ChannelInfo> {
+pub fn available_channels(unbundled: bool) -> Vec<ChannelInfo> {
     let host = cpal::default_host();
     let bluetooth = transport::bluetooth_uids();
     let hidden = transport::hidden_uids();
@@ -50,7 +54,7 @@ pub fn available_channels() -> Vec<ChannelInfo> {
         })
         .collect();
     channels.extend(
-        process_tap::playing_apps()
+        process_tap::playing_apps(unbundled)
             .into_iter()
             .map(|app| ChannelInfo {
                 channel: Channel::App { bundle: app.bundle },
@@ -344,7 +348,7 @@ mod tests {
     #[test]
     fn the_list_of_channels_does_not_fail_without_devices() {
         // CI has no sound card, so the list may be empty. It must not panic.
-        let channels = available_channels();
+        let channels = available_channels(true);
         assert!(
             channels
                 .iter()
