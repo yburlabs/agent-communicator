@@ -179,6 +179,8 @@ pub struct NewNote {
     pub links: Vec<Link>,
     /// Who writes it.
     pub author: Author,
+    /// Where it comes from. Leave it `None`: the core of this module fills it from the journal.
+    pub source: Option<Source>,
 }
 
 /// A change to a note. A field that is `None` stays as it is. Links and entities
@@ -215,6 +217,62 @@ pub struct Patch {
     pub to_seq: Option<i64>,
     /// The new links.
     pub links: Option<Vec<Link>>,
+    /// The new source. Leave it `None`: the core of this module fills it when the range changes.
+    pub source: Option<Source>,
+}
+
+impl Patch {
+    /// Whether the patch changes the words, the range or the entities of a note.
+    /// Tags, links, state and the pin are not words.
+    #[must_use]
+    pub const fn touches_words(&self) -> bool {
+        self.kind.is_some()
+            || self.title.is_some()
+            || self.summary.is_some()
+            || self.body.is_some()
+            || self.language.is_some()
+            || self.entities.is_some()
+            || self.when.is_some()
+            || self.importance.is_some()
+            || self.confidence.is_some()
+            || self.from_seq.is_some()
+            || self.to_seq.is_some()
+    }
+
+    /// Apply the words of the patch to `content`.
+    pub fn apply_to(&self, content: &mut Content) {
+        let p = self.clone();
+        if let Some(v) = p.kind {
+            content.kind = v;
+        }
+        if let Some(v) = p.title {
+            content.title = v;
+        }
+        if let Some(v) = p.summary {
+            content.summary = v;
+        }
+        if let Some(v) = p.body {
+            content.body = v;
+        }
+        if let Some(v) = p.language {
+            content.language = v;
+        }
+        if let Some(v) = p.entities {
+            content.entities = v;
+        }
+        if let Some(v) = p.tags {
+            content.tags = v;
+        }
+        if let Some(v) = p.when {
+            content.when = v;
+        }
+        if let Some(v) = p.importance {
+            content.importance = v;
+        }
+        if let Some(v) = p.confidence {
+            content.confidence = v;
+        }
+    }
 }
 
 /// A stored note.
@@ -272,7 +330,7 @@ pub struct Filter {
     pub since_ms: Option<i64>,
     /// Only notes created before this time, in ms.
     pub until_ms: Option<i64>,
-    /// Only this state.
+    /// Only this state. `None` skips archived notes: ask for `Archived` to see them.
     pub status: Option<Status>,
     /// Only pinned (`true`) or unpinned (`false`) notes.
     pub pinned: Option<bool>,
@@ -288,7 +346,7 @@ pub struct Page {
 }
 
 /// Why a notes call failed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum NotesError {
     /// The note does not follow the template. The text tells the agent what to fix.
     Invalid(String),
@@ -368,6 +426,14 @@ pub trait Notes: Send + Sync {
         relation: Relation,
         now_ms: i64,
     ) -> Result<Note, NotesError>;
+
+    /// A number that changes after every write, update or link, even from another
+    /// process. A panel polls it to know when to read again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the store fails.
+    fn revision(&self) -> Result<i64, NotesError>;
 
     /// One note with the links that point to it, or `None`.
     ///

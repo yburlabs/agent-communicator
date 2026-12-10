@@ -8,20 +8,27 @@
 
 use std::sync::Arc;
 
-use transcript_journal_contract::Journal;
-use voice_notes_contract::{CategoryCount, Link, NewLink, NewNote, Note, Notes, NotesError};
+use transcript_journal_contract::{Cursor, Journal};
+use voice_notes_contract::{
+    App, Author, Content, Count, Entity, EntityType, Filter, Kind, Link, NewNote, Note, NoteId,
+    NoteView, Notes, NotesError, Page, Patch, Relation, Source, SourceType, Status,
+};
 
 /// The most tags on one note.
 pub const MAX_TAGS: usize = 5;
-/// The most characters in a title.
+/// The most entities on one note.
+pub const MAX_ENTITIES: usize = 10;
+/// The most characters in a title or an entity name.
 pub const MAX_TITLE: usize = 80;
+/// The most characters in a summary.
+pub const MAX_SUMMARY: usize = 200;
 /// The most sentences in a body.
 pub const MAX_SENTENCES: usize = 5;
 /// The most characters in a body.
 pub const MAX_BODY: usize = 800;
-/// The most characters in the relation of a link.
-pub const MAX_RELATION: usize = 40;
-/// The most characters in a category or a tag.
+/// The most turns that one note can cite.
+pub const MAX_RANGE: i64 = 500;
+/// The most characters in a tag.
 const MAX_LABEL: usize = 40;
 
 fn invalid(reason: impl Into<String>) -> NotesError {
@@ -30,18 +37,15 @@ fn invalid(reason: impl Into<String>) -> NotesError {
 
 /// A label is lowercase letters and digits in words that hyphens join, such as `buy-milk`.
 fn check_label(what: &str, label: &str) -> Result<(), NotesError> {
-    let words_ok = !label.is_empty()
+    let ok = !label.is_empty()
         && label.chars().count() <= MAX_LABEL
         && label.split('-').all(|word| {
             !word.is_empty()
                 && word
                     .chars()
-                    .all(|c| c.is_lowercase() || c.is_ascii_digit() || c.is_alphabetic())
-        })
-        && label
-            .chars()
-            .all(|c| c == '-' || c.is_ascii_digit() || (c.is_alphabetic() && !c.is_uppercase()));
-    if words_ok {
+                    .all(|c| c.is_ascii_digit() || (c.is_alphabetic() && !c.is_uppercase()))
+        });
+    if ok {
         Ok(())
     } else {
         Err(invalid(format!(
@@ -68,80 +72,186 @@ fn sentences(text: &str) -> usize {
     count + usize::from(open)
 }
 
-/// Check a note against the template, and give it in its clean form.
+/// A BCP-47 tag in its simple form: `en`, `ru`, `pt-BR`.
+fn check_language(tag: &str) -> Result<(), NotesError> {
+    let mut parts = tag.split('-');
+    let first_ok = parts
+        .next()
+        .is_some_and(|p| (2..=3).contains(&p.len()) && p.chars().all(|c| c.is_ascii_lowercase()));
+    let rest_ok = parts.all(|p| (2..=8).contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphanumeric()));
+    if first_ok && rest_ok {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "language {tag:?} must be a BCP-47 tag such as \"en\", \"ru\" or \"pt-BR\""
+        )))
+    }
+}
+
+/// A date `YYYY-MM-DD`, or a time `YYYY-MM-DDTHH:MM`.
+fn check_when(when: &str) -> Result<(), NotesError> {
+    let bytes = when.as_bytes();
+    let digits = |from: usize, to: usize| -> Option<u32> {
+        let part = when.get(from..to)?;
+        if part.bytes().all(|b| b.is_ascii_digit()) {
+            part.parse().ok()
+        } else {
+            None
+        }
+    };
+    let date_ok = bytes.len() >= 10
+        && bytes.get(4) == Some(&b'-')
+        && bytes.get(7) == Some(&b'-')
+        && digits(0, 4).is_some()
+        && digits(5, 7).is_some_and(|m| (1..=12).contains(&m))
+        && digits(8, 10).is_some_and(|d| (1..=31).contains(&d));
+    let time_ok = bytes.len() == 10
+        || (bytes.len() == 16
+            && bytes.get(10) == Some(&b'T')
+            && bytes.get(13) == Some(&b':')
+            && digits(11, 13).is_some_and(|h| h < 24)
+            && digits(14, 16).is_some_and(|m| m < 60));
+    if date_ok && time_ok {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "when {when:?} must be a date \"YYYY-MM-DD\" or a time \"YYYY-MM-DDTHH:MM\""
+        )))
+    }
+}
+
+fn one_line(what: &str, text: &str, max: usize) -> Result<String, NotesError> {
+    let text = text.trim().to_owned();
+    if text.is_empty() || text.chars().count() > max || text.contains('\n') {
+        return Err(invalid(format!("the {what} is one line of 1 to {max} characters")));
+    }
+    Ok(text)
+}
+
+/// Check the words of a note against the template, and give them in their clean form.
 ///
 /// # Errors
 ///
 /// Returns [`NotesError::Invalid`] with what to fix.
-pub fn validate(note: &NewNote, latest_seq: i64) -> Result<NewNote, NotesError> {
-    let category = note.category.trim().to_owned();
-    check_label("category", &category)?;
-    if note.tags.len() > MAX_TAGS {
-        return Err(invalid(format!(
-            "at most {MAX_TAGS} tags, got {}",
-            note.tags.len()
-        )));
-    }
-    let tags: Vec<String> = note.tags.iter().map(|t| t.trim().to_owned()).collect();
-    for tag in &tags {
-        check_label("tag", tag)?;
-    }
-    let title = note.title.trim().to_owned();
-    if title.is_empty() || title.chars().count() > MAX_TITLE || title.contains('\n') {
-        return Err(invalid(format!(
-            "the title is one line of 1 to {MAX_TITLE} characters"
-        )));
-    }
-    let body = note.body.trim().to_owned();
+pub fn validate_content(content: &Content) -> Result<Content, NotesError> {
+    let title = one_line("title", &content.title, MAX_TITLE)?;
+    let summary = one_line("summary", &content.summary, MAX_SUMMARY)?;
+    let body = content.body.trim().to_owned();
     let count = sentences(&body);
     if count == 0 || count > MAX_SENTENCES || body.chars().count() > MAX_BODY {
         return Err(invalid(format!(
             "the body is 1 to {MAX_SENTENCES} sentences and at most {MAX_BODY} characters, got {count} sentences"
         )));
     }
-    if note.from_seq < 1 || note.to_seq < note.from_seq || note.to_seq > latest_seq {
+    let language = content.language.trim().to_owned();
+    check_language(&language)?;
+    if content.tags.len() > MAX_TAGS {
         return Err(invalid(format!(
-            "the utterance range {}..{} must lie inside 1..{latest_seq} and not run backwards",
-            note.from_seq, note.to_seq
+            "at most {MAX_TAGS} tags, got {}",
+            content.tags.len()
         )));
     }
-    Ok(NewNote {
-        category,
-        tags,
-        title,
-        body,
-        from_seq: note.from_seq,
-        to_seq: note.to_seq,
-    })
-}
-
-/// Check a link: two different notes, and a relation of one short line, or none.
-///
-/// # Errors
-///
-/// Returns [`NotesError::Invalid`] with what to fix.
-pub fn validate_link(link: &NewLink) -> Result<NewLink, NotesError> {
-    if link.from_id == link.to_id {
-        return Err(invalid("a note cannot link to itself"));
+    let tags: Vec<String> = content.tags.iter().map(|t| t.trim().to_owned()).collect();
+    for tag in &tags {
+        check_label("tag", tag)?;
     }
-    let relation = match link.relation.as_deref().map(str::trim) {
+    if content.entities.len() > MAX_ENTITIES {
+        return Err(invalid(format!(
+            "at most {MAX_ENTITIES} entities, got {}",
+            content.entities.len()
+        )));
+    }
+    let entities = content
+        .entities
+        .iter()
+        .map(|e| {
+            Ok(Entity {
+                kind: e.kind,
+                name: one_line("entity name", &e.name, MAX_TITLE)?,
+            })
+        })
+        .collect::<Result<Vec<_>, NotesError>>()?;
+    let when = match content.when.as_deref().map(str::trim) {
         None | Some("") => None,
-        Some(text) if text.chars().count() > MAX_RELATION || text.contains('\n') => {
-            return Err(invalid(format!(
-                "the relation is one line of at most {MAX_RELATION} characters"
-            )));
+        Some(text) => {
+            check_when(text)?;
+            Some(text.to_owned())
         }
-        Some(text) => Some(text.to_owned()),
     };
-    Ok(NewLink {
-        from_id: link.from_id,
-        to_id: link.to_id,
-        relation,
+    if !(1..=3).contains(&content.importance) {
+        return Err(invalid("importance is 1, 2 or 3"));
+    }
+    if !(0.0..=1.0).contains(&content.confidence) {
+        return Err(invalid("confidence is a number from 0 to 1"));
+    }
+    Ok(Content {
+        kind: content.kind,
+        title,
+        summary,
+        body,
+        language,
+        entities,
+        tags,
+        when,
+        importance: content.importance,
+        confidence: content.confidence,
     })
 }
 
-/// A catalog that checks each note against the template and the journal
-/// before it hands the note to the catalog that stores it.
+/// The apps that the note taker knows by name: bundle id, plain name, what their sound is.
+const APPS: [(&str, &str, SourceType); 16] = [
+    ("com.google.Chrome", "Chrome", SourceType::Video),
+    ("com.apple.Safari", "Safari", SourceType::Video),
+    ("org.mozilla.firefox", "Firefox", SourceType::Video),
+    ("company.thebrowser.Browser", "Arc", SourceType::Video),
+    ("com.microsoft.edgemac", "Edge", SourceType::Video),
+    ("us.zoom.xos", "Zoom", SourceType::Call),
+    ("com.tinyspeck.slackmacgap", "Slack", SourceType::Call),
+    ("com.microsoft.teams2", "Teams", SourceType::Call),
+    ("com.apple.FaceTime", "FaceTime", SourceType::Call),
+    ("ru.keepcoder.Telegram", "Telegram", SourceType::Call),
+    ("org.telegram.desktop", "Telegram", SourceType::Call),
+    ("com.hnc.Discord", "Discord", SourceType::Call),
+    ("com.apple.podcasts", "Podcasts", SourceType::Podcast),
+    ("com.apple.Music", "Music", SourceType::Music),
+    ("com.spotify.client", "Spotify", SourceType::Music),
+    ("com.apple.QuickTimePlayerX", "QuickTime Player", SourceType::Video),
+];
+
+/// What a channel says about the source: the type and the app.
+#[must_use]
+pub fn describe_channel(channel: &str) -> (SourceType, Option<App>) {
+    let Some(bundle) = channel.strip_prefix("output:") else {
+        return (SourceType::SelfSpoken, None);
+    };
+    if let Some((id, name, kind)) = APPS.iter().find(|(id, _, _)| *id == bundle) {
+        return (
+            *kind,
+            Some(App {
+                bundle_id: (*id).to_owned(),
+                name: (*name).to_owned(),
+            }),
+        );
+    }
+    if bundle == "system" {
+        return (SourceType::Other, None);
+    }
+    let last = bundle.rsplit('.').next().unwrap_or(bundle);
+    let mut name = last.to_owned();
+    if let Some(first) = name.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    (
+        SourceType::Other,
+        Some(App {
+            bundle_id: bundle.to_owned(),
+            name,
+        }),
+    )
+}
+
+/// A catalog that checks each note against the template and the journal,
+/// fills the source, and then hands the note to the catalog that stores it.
 #[derive(Clone)]
 pub struct ValidatedNotes {
     inner: Arc<dyn Notes>,
@@ -160,53 +270,178 @@ impl ValidatedNotes {
     pub fn new(inner: Arc<dyn Notes>, journal: Arc<dyn Journal>) -> Self {
         Self { inner, journal }
     }
+
+    /// Check the range of turns and read the source from them.
+    fn source_of(&self, from_seq: i64, to_seq: i64) -> Result<Source, NotesError> {
+        let latest = self
+            .journal
+            .latest()
+            .map_err(|e| NotesError::Store(e.to_string()))?;
+        if from_seq < 1 || to_seq < from_seq || to_seq > latest.0 || to_seq - from_seq >= MAX_RANGE {
+            return Err(invalid(format!(
+                "the turn range {from_seq}..{to_seq} must lie inside 1..{} , run forward and cover at most {MAX_RANGE} turns",
+                latest.0
+            )));
+        }
+        let turns = self
+            .journal
+            .read_since(Cursor(from_seq - 1), usize::try_from(to_seq - from_seq + 1).unwrap_or(1))
+            .map_err(|e| NotesError::Store(e.to_string()))?;
+        let (Some(first), Some(last)) = (turns.first(), turns.last()) else {
+            return Err(invalid(format!("there are no turns in {from_seq}..{to_seq}")));
+        };
+        let (kind, app) = describe_channel(&first.channel);
+        Ok(Source {
+            kind,
+            app,
+            channel: first.channel.clone(),
+            from_seq,
+            to_seq,
+            captured_start_ms: first.started_at_ms,
+            captured_end_ms: last.ended_at_ms,
+        })
+    }
+
+    /// Keep the links that point to another note that exists, once each.
+    fn check_links(&self, own: Option<&NoteId>, links: &[Link]) -> Result<Vec<Link>, NotesError> {
+        let mut clean: Vec<Link> = Vec::new();
+        for link in links {
+            if own == Some(&link.to) {
+                return Err(invalid("a note cannot link to itself"));
+            }
+            if self.inner.read(&link.to)?.is_none() {
+                return Err(invalid(format!("there is no note {} to link to", link.to)));
+            }
+            if let Some(same) = clean.iter_mut().find(|l| l.to == link.to) {
+                same.relation = link.relation;
+            } else {
+                clean.push(link.clone());
+            }
+        }
+        Ok(clean)
+    }
 }
 
 impl Notes for ValidatedNotes {
     fn write(&self, note: NewNote, now_ms: i64) -> Result<Note, NotesError> {
-        let latest = self
-            .journal
-            .latest()
-            .map_err(|e| NotesError::Store(e.to_string()))?;
-        self.inner.write(validate(&note, latest.0)?, now_ms)
+        let content = validate_content(&note.content)?;
+        let source = self.source_of(note.from_seq, note.to_seq)?;
+        let links = self.check_links(None, &note.links)?;
+        self.inner.write(
+            NewNote {
+                content,
+                from_seq: note.from_seq,
+                to_seq: note.to_seq,
+                links,
+                author: note.author,
+                source: Some(source),
+            },
+            now_ms,
+        )
     }
 
-    fn update(&self, id: i64, note: NewNote) -> Result<Note, NotesError> {
-        let latest = self
-            .journal
-            .latest()
-            .map_err(|e| NotesError::Store(e.to_string()))?;
-        self.inner.update(id, validate(&note, latest.0)?)
+    fn update(
+        &self,
+        id: &NoteId,
+        patch: Patch,
+        expected_revision: Option<u32>,
+        author: Author,
+        now_ms: i64,
+    ) -> Result<Note, NotesError> {
+        let current = self
+            .inner
+            .read(id)?
+            .ok_or_else(|| NotesError::Missing(id.clone()))?
+            .note;
+        if expected_revision.is_some_and(|r| r != current.revision) {
+            return Err(NotesError::Conflict(Box::new(current)));
+        }
+        if current.locked && matches!(author, Author::Agent { .. }) && patch.touches_words() {
+            return Err(NotesError::Locked(id.clone()));
+        }
+        let mut words = current.content.clone();
+        patch.apply_to(&mut words);
+        let words = validate_content(&words)?;
+        let status = patch.status.unwrap_or(current.status);
+        if status != Status::Active && !matches!(words.kind, Kind::Task | Kind::Question) {
+            return Err(invalid("only a task or a question can be done or archived"));
+        }
+        let mut clean = Patch {
+            status: patch.status,
+            pinned: patch.pinned,
+            from_seq: patch.from_seq,
+            to_seq: patch.to_seq,
+            ..Patch::default()
+        };
+        if patch.touches_words() || patch.tags.is_some() {
+            clean.kind = Some(words.kind);
+            clean.title = Some(words.title);
+            clean.summary = Some(words.summary);
+            clean.body = Some(words.body);
+            clean.language = Some(words.language);
+            clean.entities = Some(words.entities);
+            clean.tags = Some(words.tags);
+            clean.when = Some(words.when);
+            clean.importance = Some(words.importance);
+            clean.confidence = Some(words.confidence);
+        }
+        if patch.from_seq.is_some() || patch.to_seq.is_some() {
+            let from = patch.from_seq.unwrap_or(current.source.from_seq);
+            let to = patch.to_seq.unwrap_or(current.source.to_seq);
+            clean.source = Some(self.source_of(from, to)?);
+        }
+        if let Some(links) = &patch.links {
+            clean.links = Some(self.check_links(Some(id), links)?);
+        }
+        self.inner
+            .update(id, clean, Some(current.revision), author, now_ms)
     }
 
-    fn link(&self, link: NewLink, now_ms: i64) -> Result<Link, NotesError> {
-        let clean = validate_link(&link)?;
-        for id in [clean.from_id, clean.to_id] {
+    fn link(
+        &self,
+        from: &NoteId,
+        to: &NoteId,
+        relation: Relation,
+        now_ms: i64,
+    ) -> Result<Note, NotesError> {
+        if from == to {
+            return Err(invalid("a note cannot link to itself"));
+        }
+        for id in [from, to] {
             if self.inner.read(id)?.is_none() {
-                return Err(invalid(format!("there is no note {id}")));
+                return Err(NotesError::Missing(id.clone()));
             }
         }
-        self.inner.link(clean, now_ms)
+        self.inner.link(from, to, relation, now_ms)
     }
 
-    fn links_of(&self, id: i64) -> Result<Vec<Link>, NotesError> {
-        self.inner.links_of(id)
+    fn revision(&self) -> Result<i64, NotesError> {
+        self.inner.revision()
     }
 
-    fn list(&self, category: Option<&str>, limit: usize) -> Result<Vec<Note>, NotesError> {
-        self.inner.list(category, limit)
-    }
-
-    fn read(&self, id: i64) -> Result<Option<Note>, NotesError> {
+    fn read(&self, id: &NoteId) -> Result<Option<NoteView>, NotesError> {
         self.inner.read(id)
     }
 
-    fn search(&self, query: &str, limit: usize) -> Result<Vec<Note>, NotesError> {
-        self.inner.search(query, limit)
+    fn feed(
+        &self,
+        filter: &Filter,
+        after: Option<&NoteId>,
+        limit: usize,
+    ) -> Result<Page, NotesError> {
+        self.inner.feed(filter, after, limit)
     }
 
-    fn categories(&self) -> Result<Vec<CategoryCount>, NotesError> {
-        self.inner.categories()
+    fn search(&self, query: &str, filter: &Filter, limit: usize) -> Result<Vec<Note>, NotesError> {
+        self.inner.search(query, filter, limit)
+    }
+
+    fn entities(&self, kind: Option<EntityType>) -> Result<Vec<Count>, NotesError> {
+        self.inner.entities(kind)
+    }
+
+    fn tags(&self) -> Result<Vec<Count>, NotesError> {
+        self.inner.tags()
     }
 }
 
@@ -214,95 +449,113 @@ impl Notes for ValidatedNotes {
 mod tests {
     use std::sync::Mutex;
 
-    use transcript_journal_contract::{Cursor, JournalError, NewUtterance, Utterance};
+    use transcript_journal_contract::{JournalError, NewUtterance, Utterance};
 
     use super::*;
 
-    fn note() -> NewNote {
+    fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn content() -> Content {
+        Content {
+            kind: Kind::Fact,
+            title: "Launch moved to April".to_owned(),
+            summary: "Ana moved the launch to April.".to_owned(),
+            body: "The launch was in March. Ana moved it to April.".to_owned(),
+            language: "en".to_owned(),
+            entities: vec![Entity {
+                kind: EntityType::Person,
+                name: "Ana".to_owned(),
+            }],
+            tags: vec!["launch".to_owned()],
+            when: None,
+            importance: 2,
+            confidence: 0.7,
+        }
+    }
+
+    fn agent() -> Author {
+        Author::Agent {
+            agent: "note-taker".to_owned(),
+            model: None,
+        }
+    }
+
+    fn new_note() -> NewNote {
         NewNote {
-            category: "shopping".to_owned(),
-            tags: vec!["milk".to_owned(), "weekend".to_owned()],
-            title: "Buy milk".to_owned(),
-            body: "Buy milk on Saturday. Take the big bottle.".to_owned(),
+            content: content(),
             from_seq: 2,
             to_seq: 3,
+            links: Vec::new(),
+            author: agent(),
+            source: None,
         }
     }
 
     #[test]
-    fn a_good_note_passes_and_is_trimmed() {
-        let mut n = note();
-        n.title = "  Buy milk ".to_owned();
-        assert_eq!(validate(&n, 5).unwrap().title, "Buy milk", "trimmed");
+    fn good_content_passes_and_is_trimmed() {
+        let mut c = content();
+        c.title = "  Launch  ".to_owned();
+        assert_eq!(validate_content(&c).unwrap().title, "Launch", "trimmed");
     }
 
     #[test]
-    fn labels_follow_the_form() {
-        for bad in ["Shopping", "two words", "-x", "x-", "", "a--b", "x_y"] {
-            let mut n = note();
-            n.category = bad.to_owned();
-            assert!(validate(&n, 5).is_err(), "category {bad:?}");
+    fn each_field_follows_its_template() {
+        let bad: Vec<(&str, Box<dyn Fn(&mut Content)>)> = vec![
+            ("empty title", Box::new(|c| c.title.clear())),
+            ("long title", Box::new(|c| c.title = "x".repeat(81))),
+            ("two-line title", Box::new(|c| c.title = "a\nb".to_owned())),
+            ("long summary", Box::new(|c| c.summary = "x".repeat(201))),
+            ("empty body", Box::new(|c| c.body = " ".to_owned())),
+            ("six sentences", Box::new(|c| c.body = "A. B. C. D. E. F.".to_owned())),
+            ("language", Box::new(|c| c.language = "English".to_owned())),
+            ("tag form", Box::new(|c| c.tags = vec!["Bad".to_owned()])),
+            ("six tags", Box::new(|c| c.tags = vec!["a".to_owned(); 6])),
+            ("entity name", Box::new(|c| c.entities[0].name.clear())),
+            ("many entities", Box::new(|c| c.entities = vec![c.entities[0].clone(); 11])),
+            ("when", Box::new(|c| c.when = Some("tomorrow".to_owned()))),
+            ("month", Box::new(|c| c.when = Some("2026-13-01".to_owned()))),
+            ("importance", Box::new(|c| c.importance = 4)),
+            ("confidence", Box::new(|c| c.confidence = 1.5)),
+        ];
+        for (what, change) in bad {
+            let mut c = content();
+            change(&mut c);
+            assert!(validate_content(&c).is_err(), "{what}");
         }
-        let mut n = note();
-        n.category = "покупки".to_owned();
-        n.tags = vec!["молоко".to_owned(), "b2".to_owned()];
-        assert!(validate(&n, 5).is_ok(), "lowercase Russian is fine");
-        n.tags = vec!["a".to_owned(); 6];
-        assert!(validate(&n, 5).is_err(), "too many tags");
-        n.tags = vec!["Bad".to_owned()];
-        assert!(validate(&n, 5).is_err(), "bad tag");
-    }
-
-    #[test]
-    fn the_title_is_one_short_line() {
-        for bad in ["", "a\nb", &"x".repeat(81)] {
-            let mut n = note();
-            n.title = bad.to_owned();
-            assert!(validate(&n, 5).is_err(), "title {bad:?}");
+        for ok in [Some("2026-12-24"), Some("2026-12-24T09:30"), None] {
+            let mut c = content();
+            c.when = ok.map(str::to_owned);
+            assert!(validate_content(&c).is_ok(), "when {ok:?}");
         }
+        let mut c = content();
+        c.language = "pt-BR".to_owned();
+        c.tags = vec!["молоко".to_owned(), "b2".to_owned()];
+        assert!(validate_content(&c).is_ok(), "regional language, Russian tag");
     }
 
     #[test]
-    fn the_body_has_one_to_five_sentences() {
-        let mut n = note();
-        n.body = "No end mark".to_owned();
-        assert!(validate(&n, 5).is_ok(), "one open sentence");
-        n.body = "A. B! C? D. E.".to_owned();
-        assert!(validate(&n, 5).is_ok(), "five");
-        n.body = "A. B. C. D. E. F.".to_owned();
-        assert!(validate(&n, 5).is_err(), "six");
-        n.body = "  ".to_owned();
-        assert!(validate(&n, 5).is_err(), "empty");
-        n.body = format!("{}.", "x".repeat(MAX_BODY));
-        assert!(validate(&n, 5).is_err(), "too long");
-        assert_eq!(
-            sentences("Wait... what?"),
-            2,
-            "an ellipsis ends one sentence"
-        );
+    fn a_channel_names_its_source() {
+        let (kind, app) = describe_channel("input:BuiltInMic");
+        assert_eq!((kind, app), (SourceType::SelfSpoken, None), "mic");
+        let (kind, app) = describe_channel("output:us.zoom.xos");
+        assert_eq!(kind, SourceType::Call, "zoom");
+        assert_eq!(app.unwrap().name, "Zoom", "zoom name");
+        let (kind, app) = describe_channel("output:com.notion.id");
+        assert_eq!((kind, app.unwrap().name), (SourceType::Other, "Id".to_owned()), "unknown app");
+        assert_eq!(describe_channel("output:system"), (SourceType::Other, None), "old rows");
     }
 
-    #[test]
-    fn the_range_must_lie_in_the_journal() {
-        for (from, to) in [(0, 1), (3, 2), (1, 6)] {
-            let mut n = note();
-            n.from_seq = from;
-            n.to_seq = to;
-            assert!(validate(&n, 5).is_err(), "range {from}..{to}");
-        }
-    }
-
-    struct FakeJournal(i64);
+    struct FakeJournal(Vec<Utterance>);
 
     impl Journal for FakeJournal {
         fn append(&self, _u: NewUtterance) -> Result<Utterance, JournalError> {
-            Err(JournalError {
-                reason: "not used".to_owned(),
-            })
+            Err(JournalError { reason: "not used".to_owned() })
         }
 
-        fn read_since(&self, _c: Cursor, _l: usize) -> Result<Vec<Utterance>, JournalError> {
-            Ok(Vec::new())
+        fn read_since(&self, c: Cursor, l: usize) -> Result<Vec<Utterance>, JournalError> {
+            Ok(self.0.iter().filter(|u| u.seq > c.0).take(l).cloned().collect())
         }
 
         fn search(&self, _q: &str, _l: usize) -> Result<Vec<Utterance>, JournalError> {
@@ -310,7 +563,7 @@ mod tests {
         }
 
         fn latest(&self) -> Result<Cursor, JournalError> {
-            Ok(Cursor(self.0))
+            Ok(Cursor(i64::try_from(self.0.len()).unwrap_or(0)))
         }
 
         fn ack(&self, _c: &str, _cursor: Cursor) -> Result<(), JournalError> {
@@ -322,209 +575,202 @@ mod tests {
         }
     }
 
+    fn turn(seq: i64, channel: &str) -> Utterance {
+        Utterance {
+            seq,
+            session_id: "s".to_owned(),
+            channel: channel.to_owned(),
+            started_at_ms: seq * 1000,
+            ended_at_ms: seq * 1000 + 500,
+            text: "t".to_owned(),
+            language: None,
+            engine: "e".to_owned(),
+        }
+    }
+
+    /// A store in memory. It trusts the core, so it applies what it gets.
     #[derive(Default)]
-    struct Memory(Mutex<Vec<NewNote>>);
+    struct Memory(Mutex<Vec<Note>>);
 
     impl Notes for Memory {
-        fn update(&self, id: i64, note: NewNote) -> Result<Note, NotesError> {
-            let mut notes = self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let slot = usize::try_from(id - 1)
-                .ok()
-                .and_then(|at| notes.get_mut(at))
-                .ok_or_else(|| NotesError::Invalid(format!("there is no note {id}")))?;
-            *slot = note.clone();
-            Ok(Note {
-                id,
-                created_at_ms: 1,
-                content: note,
-            })
-        }
-
-        fn link(&self, link: NewLink, now_ms: i64) -> Result<Link, NotesError> {
-            Ok(Link {
-                content: link,
-                created_at_ms: now_ms,
-            })
-        }
-
-        fn links_of(&self, _id: i64) -> Result<Vec<Link>, NotesError> {
-            Ok(Vec::new())
-        }
-
         fn write(&self, note: NewNote, now_ms: i64) -> Result<Note, NotesError> {
-            self.0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(note.clone());
-            Ok(Note {
-                id: 1,
+            let mut notes = lock(&self.0);
+            let stored = Note {
+                id: NoteId(format!("{:026}", notes.len() + 1)),
+                content: note.content,
+                source: note.source.unwrap(),
+                links: note.links,
+                status: Status::Active,
+                pinned: false,
+                locked: false,
+                author: note.author,
                 created_at_ms: now_ms,
-                content: note,
-            })
+                updated_at_ms: now_ms,
+                revision: 1,
+                legacy_id: None,
+            };
+            notes.push(stored.clone());
+            Ok(stored)
         }
 
-        fn list(&self, _c: Option<&str>, _l: usize) -> Result<Vec<Note>, NotesError> {
+        fn update(
+            &self,
+            id: &NoteId,
+            patch: Patch,
+            _expected: Option<u32>,
+            author: Author,
+            now_ms: i64,
+        ) -> Result<Note, NotesError> {
+            let mut notes = lock(&self.0);
+            let note = notes.iter_mut().find(|n| &n.id == id).unwrap();
+            let words = patch.touches_words();
+            patch.apply_to(&mut note.content);
+            note.status = patch.status.unwrap_or(note.status);
+            note.pinned = patch.pinned.unwrap_or(note.pinned);
+            note.links = patch.links.unwrap_or_else(|| note.links.clone());
+            note.source = patch.source.unwrap_or_else(|| note.source.clone());
+            note.locked |= matches!(author, Author::User) && words;
+            note.revision += 1;
+            note.updated_at_ms = now_ms;
+            Ok(note.clone())
+        }
+
+        fn link(&self, from: &NoteId, to: &NoteId, relation: Relation, _now: i64) -> Result<Note, NotesError> {
+            let mut notes = lock(&self.0);
+            let note = notes.iter_mut().find(|n| &n.id == from).unwrap();
+            note.links.push(Link { to: to.clone(), relation });
+            Ok(note.clone())
+        }
+
+        fn revision(&self) -> Result<i64, NotesError> {
+            Ok(0)
+        }
+
+        fn read(&self, id: &NoteId) -> Result<Option<NoteView>, NotesError> {
+            let notes = lock(&self.0);
+            Ok(notes.iter().find(|n| &n.id == id).map(|note| NoteView {
+                note: note.clone(),
+                linked_from: Vec::new(),
+            }))
+        }
+
+        fn feed(&self, _f: &Filter, _a: Option<&NoteId>, _l: usize) -> Result<Page, NotesError> {
+            Ok(Page { notes: lock(&self.0).clone(), next: None })
+        }
+
+        fn search(&self, _q: &str, _f: &Filter, _l: usize) -> Result<Vec<Note>, NotesError> {
             Ok(Vec::new())
         }
 
-        fn read(&self, id: i64) -> Result<Option<Note>, NotesError> {
-            let notes = self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            Ok(usize::try_from(id - 1)
-                .ok()
-                .and_then(|at| notes.get(at))
-                .map(|content| Note {
-                    id,
-                    created_at_ms: 1,
-                    content: content.clone(),
-                }))
-        }
-
-        fn search(&self, _q: &str, _l: usize) -> Result<Vec<Note>, NotesError> {
+        fn entities(&self, _k: Option<EntityType>) -> Result<Vec<Count>, NotesError> {
             Ok(Vec::new())
         }
 
-        fn categories(&self) -> Result<Vec<CategoryCount>, NotesError> {
+        fn tags(&self) -> Result<Vec<Count>, NotesError> {
             Ok(Vec::new())
         }
     }
 
-    fn store(memory: &Arc<Memory>) -> Arc<dyn Notes> {
-        let shared: Arc<Memory> = Arc::clone(memory);
-        shared
+    fn catalog() -> ValidatedNotes {
+        let journal = FakeJournal(vec![
+            turn(1, "input:mic"),
+            turn(2, "output:us.zoom.xos"),
+            turn(3, "output:us.zoom.xos"),
+        ]);
+        ValidatedNotes::new(Arc::new(Memory::default()), Arc::new(journal))
     }
 
     #[test]
-    fn the_decorator_checks_against_the_journal_before_it_stores() {
-        let memory = Arc::new(Memory::default());
-        let good = ValidatedNotes::new(store(&memory), Arc::new(FakeJournal(5)));
-        let stored = good.write(note(), 99).unwrap();
-        assert_eq!((stored.id, stored.created_at_ms), (1, 99), "stored");
-        let short = ValidatedNotes::new(store(&memory), Arc::new(FakeJournal(2)));
-        assert!(
-            matches!(short.write(note(), 99), Err(NotesError::Invalid(_))),
-            "range past the journal"
-        );
+    fn a_write_fills_the_source_from_the_turns() {
+        let notes = catalog();
+        let stored = notes.write(new_note(), 99).unwrap();
+        let source = stored.source;
+        assert_eq!(source.kind, SourceType::Call, "type from the channel");
+        assert_eq!(source.app.unwrap().bundle_id, "us.zoom.xos", "app");
         assert_eq!(
-            memory
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .len(),
-            1,
-            "the bad note was not stored"
+            (source.channel.as_str(), source.captured_start_ms, source.captured_end_ms),
+            ("output:us.zoom.xos", 2000, 3500),
+            "channel and times"
         );
-        assert!(
-            good.list(None, 1).unwrap().is_empty(),
-            "list passes through"
-        );
-        assert_eq!(good.read(2).unwrap(), None, "read passes through");
-        assert!(
-            good.search("x", 1).unwrap().is_empty(),
-            "search passes through"
-        );
-        assert!(
-            good.categories().unwrap().is_empty(),
-            "categories pass through"
-        );
-    }
-
-    #[test]
-    fn an_update_goes_through_the_same_template_check() {
-        let memory = Arc::new(Memory::default());
-        let notes = ValidatedNotes::new(store(&memory), Arc::new(FakeJournal(5)));
-        notes.write(note(), 1).unwrap();
-        let mut better = note();
-        better.title = "Buy oat milk".to_owned();
-        better.to_seq = 5;
-        assert_eq!(
-            notes.update(1, better).unwrap().content.title,
-            "Buy oat milk",
-            "updated"
-        );
-        let mut bad = note();
-        bad.tags = vec!["Bad".to_owned()];
-        assert!(
-            matches!(notes.update(1, bad), Err(NotesError::Invalid(_))),
-            "bad tag"
-        );
-        let mut past = note();
-        past.to_seq = 6;
-        assert!(
-            matches!(notes.update(1, past), Err(NotesError::Invalid(_))),
-            "range past the journal"
-        );
-        assert!(
-            matches!(notes.update(9, note()), Err(NotesError::Invalid(_))),
-            "no such note"
-        );
-        assert_eq!(
-            memory
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)[0]
-                .title,
-            "Buy oat milk",
-            "the bad updates changed nothing"
-        );
-    }
-
-    fn link(from_id: i64, to_id: i64, relation: Option<&str>) -> NewLink {
-        NewLink {
-            from_id,
-            to_id,
-            relation: relation.map(str::to_owned),
+        for (from, to) in [(0, 1), (3, 2), (2, 4)] {
+            let mut n = new_note();
+            n.from_seq = from;
+            n.to_seq = to;
+            assert!(matches!(notes.write(n, 1), Err(NotesError::Invalid(_))), "range {from}..{to}");
         }
     }
 
     #[test]
-    fn a_link_joins_two_different_notes_with_a_short_relation() {
-        assert_eq!(
-            validate_link(&link(1, 2, Some("  from ")))
-                .unwrap()
-                .relation,
-            Some("from".to_owned()),
-            "trimmed"
-        );
-        assert_eq!(
-            validate_link(&link(1, 2, Some("  "))).unwrap().relation,
-            None,
-            "blank is none"
-        );
-        assert!(validate_link(&link(1, 1, None)).is_err(), "to itself");
+    fn links_point_to_other_notes_that_exist() {
+        let notes = catalog();
+        let first = notes.write(new_note(), 1).unwrap();
+        let mut n = new_note();
+        n.links = vec![
+            Link { to: first.id.clone(), relation: Relation::Extends },
+            Link { to: first.id.clone(), relation: Relation::About },
+        ];
+        let second = notes.write(n, 2).unwrap();
+        assert_eq!(second.links.len(), 1, "a repeat joins");
+        assert_eq!(second.links[0].relation, Relation::About, "the last relation wins");
+        let mut n = new_note();
+        n.links = vec![Link { to: NoteId("nope".to_owned()), relation: Relation::About }];
+        assert!(notes.write(n, 3).is_err(), "no such target");
+        assert!(notes.link(&first.id, &first.id, Relation::About, 4).is_err(), "itself");
         assert!(
-            validate_link(&link(1, 2, Some(&"x".repeat(MAX_RELATION + 1)))).is_err(),
-            "long"
+            matches!(notes.link(&first.id, &NoteId("x".to_owned()), Relation::About, 4), Err(NotesError::Missing(_))),
+            "missing"
         );
-        assert!(
-            validate_link(&link(1, 2, Some("a\nb"))).is_err(),
-            "two lines"
-        );
+        assert!(notes.link(&second.id, &first.id, Relation::Supports, 4).is_ok(), "good");
     }
 
     #[test]
-    fn a_link_needs_both_notes_to_exist() {
-        let memory = Arc::new(Memory::default());
-        let notes = ValidatedNotes::new(store(&memory), Arc::new(FakeJournal(5)));
-        notes.write(note(), 1).unwrap();
-        notes.write(note(), 2).unwrap();
+    fn an_update_merges_validates_and_checks_the_revision() {
+        let notes = catalog();
+        let note = notes.write(new_note(), 1).unwrap();
+        let patch = Patch { title: Some("Launch is in April".to_owned()), ..Patch::default() };
+        let updated = notes.update(&note.id, patch, Some(1), agent(), 5).unwrap();
+        assert_eq!((updated.content.title.as_str(), updated.revision), ("Launch is in April", 2), "merged");
+        assert_eq!(updated.content.body, note.content.body, "other fields stay");
+        let stale = Patch { title: Some("Again".to_owned()), ..Patch::default() };
         assert!(
-            notes.link(link(1, 2, Some("from")), 3).is_ok(),
-            "both exist"
+            matches!(notes.update(&note.id, stale, Some(1), agent(), 6), Err(NotesError::Conflict(c)) if c.revision == 2),
+            "stale revision shows the current note"
         );
-        assert!(
-            matches!(notes.link(link(1, 3, None), 3), Err(NotesError::Invalid(_))),
-            "target missing"
-        );
-        assert!(
-            matches!(notes.link(link(7, 1, None), 3), Err(NotesError::Invalid(_))),
-            "source missing"
-        );
-        assert!(notes.links_of(1).unwrap().is_empty(), "links pass through");
+        let bad = Patch { tags: Some(vec!["Bad".to_owned()]), ..Patch::default() };
+        assert!(matches!(notes.update(&note.id, bad, None, agent(), 6), Err(NotesError::Invalid(_))), "template");
+        let wide = Patch { to_seq: Some(1), ..Patch::default() };
+        assert!(notes.update(&note.id, wide, None, agent(), 6).is_err(), "range backwards");
+        let missing = NoteId("x".to_owned());
+        assert!(matches!(notes.update(&missing, Patch::default(), None, agent(), 6), Err(NotesError::Missing(_))), "missing");
+        let widen = Patch { from_seq: Some(1), ..Patch::default() };
+        let wider = notes.update(&note.id, widen, None, agent(), 7).unwrap();
+        assert_eq!(wider.source.kind, SourceType::SelfSpoken, "the source follows the first turn");
+    }
+
+    #[test]
+    fn the_user_edit_locks_the_words_against_agents() {
+        let notes = catalog();
+        let note = notes.write(new_note(), 1).unwrap();
+        let edit = Patch { body: Some("Corrected by the user.".to_owned()), ..Patch::default() };
+        let edited = notes.update(&note.id, edit, None, Author::User, 2).unwrap();
+        assert!(edited.locked, "locked");
+        let words = Patch { title: Some("Agent title".to_owned()), ..Patch::default() };
+        assert!(matches!(notes.update(&note.id, words, None, agent(), 3), Err(NotesError::Locked(_))), "words refused");
+        let tags = Patch { tags: Some(vec!["new".to_owned()]), pinned: Some(true), ..Patch::default() };
+        let tagged = notes.update(&note.id, tags, None, agent(), 3).unwrap();
+        assert!(tagged.pinned && tagged.content.tags == ["new"], "tags and the pin pass");
+        assert_eq!(tagged.content.body, "Corrected by the user.", "the user's text stays");
+    }
+
+    #[test]
+    fn only_a_task_or_a_question_can_be_done() {
+        let notes = catalog();
+        let note = notes.write(new_note(), 1).unwrap();
+        let done = Patch { status: Some(Status::Done), ..Patch::default() };
+        assert!(notes.update(&note.id, done.clone(), None, Author::User, 2).is_err(), "a fact");
+        let mut n = new_note();
+        n.content.kind = Kind::Task;
+        let task = notes.write(n, 3).unwrap();
+        assert_eq!(notes.update(&task.id, done, None, Author::User, 4).unwrap().status, Status::Done, "a task");
     }
 }
