@@ -109,6 +109,19 @@ pub enum SessionEvent {
         /// The tokens in the context of the session now.
         tokens: u64,
     },
+    /// The agent ended its turn. Claude Code can put a refusal of the
+    /// service, such as a limit notice, in this text instead of an error.
+    Answer {
+        /// The final text of the turn.
+        text: String,
+        /// True if Claude Code marked the turn as failed.
+        error: bool,
+    },
+    /// The service refuses calls until the limit resets.
+    Limited {
+        /// When the limit resets, in milliseconds since the Unix epoch, if known.
+        resets_at_ms: Option<u64>,
+    },
     /// The agent program ended.
     Exited {
         /// What it said, or how it ended.

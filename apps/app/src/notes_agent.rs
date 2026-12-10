@@ -15,7 +15,8 @@ use std::time::Duration;
 
 use button_look_adapters::appkit::{NotesMenu, NotesStatus};
 use note_taker::{
-    BATCH_PROMPT, BatchPolicy, Click, RestartPolicy, Switch, accept, backoff_ms, state,
+    BATCH_PROMPT, BatchPolicy, Click, Refusal, RestartPolicy, Switch, accept, backoff_ms, refusal,
+    state,
 };
 use note_taker_adapters::{ClaudeCode, RunnerConfig, load_switch, prepare, save_switch};
 use note_taker_contract::{
@@ -33,6 +34,11 @@ const BATCH_TIMEOUT_MS: u64 = 3 * 60 * 1_000;
 const PROBE_TTL_MS: u64 = 60_000;
 /// The shortest pause after the service says that it is busy.
 const LIMIT_PAUSE_MS: u64 = 30_000;
+/// The pause after a quota notice with no reset time.
+const QUOTA_PAUSE_MS: u64 = 15 * 60 * 1_000;
+/// The longest pause for a limit. After it, the next call finds out again,
+/// so a wrong reset time cannot stop the notes for days.
+const LONGEST_LIMIT_PAUSE_MS: u64 = 6 * 60 * 60 * 1_000;
 
 fn log(message: &str) {
     // Nothing more can be done if stderr is closed.
@@ -212,6 +218,11 @@ impl Agent {
                 }
             }
             SessionEvent::Report(report) => self.report(now, &report),
+            SessionEvent::Answer { text, error } => self.answer(now, &text, error),
+            SessionEvent::Limited { resets_at_ms } => {
+                let wait = resets_at_ms.map_or(QUOTA_PAUSE_MS, |at| at.saturating_sub(now));
+                self.hold(now, wait, "the account limit refused the call");
+            }
             SessionEvent::Retry { error, delay_ms } => {
                 if matches!(error.as_str(), "rate_limit" | "overloaded") {
                     self.failures = self.failures.saturating_add(1);
@@ -223,6 +234,47 @@ impl Agent {
             SessionEvent::Exited { reason } => {
                 self.fail(now, &format!("the agent ended: {reason}"));
             }
+        }
+    }
+
+    /// The service refused: end the run, keep the batch in the queue, and
+    /// pause for `wait_ms`, within the shortest and the longest limit pause.
+    fn hold(&mut self, now: u64, wait_ms: u64, why: &str) {
+        self.stop_run();
+        self.failures = self.failures.saturating_add(1);
+        let wait = wait_ms
+            .max(backoff_ms(self.failures))
+            .clamp(LIMIT_PAUSE_MS, LONGEST_LIMIT_PAUSE_MS);
+        log(&format!("{why}: pause for {wait} ms"));
+        self.pause = Some((PauseReason::RateLimited, now.saturating_add(wait)));
+    }
+
+    /// The agent ended its turn. A report of the batch came before, if any.
+    /// A refusal of the service in the text never counts as an answer, and a
+    /// turn that ends with the batch still open moves no cursor.
+    fn answer(&mut self, now: u64, text: &str, error: bool) {
+        match refusal(text) {
+            Some(Refusal::Quota) => self.hold(now, QUOTA_PAUSE_MS, text),
+            Some(Refusal::RateLimit) => self.hold(now, LIMIT_PAUSE_MS, text),
+            Some(Refusal::Overflow) => {
+                let fresh = self.run.as_ref().is_none_or(|run| run.batches == 0);
+                if fresh {
+                    // A new run with one batch is too large: wait, or it loops.
+                    self.fail(now, text);
+                } else {
+                    log("the context is full: start a new run");
+                    self.stop_run();
+                }
+            }
+            Some(Refusal::Auth) => {
+                self.availability = None;
+                self.fail(now, text);
+            }
+            None if self.batch.is_some() => {
+                self.fail(now, "the turn ended without report_batch");
+            }
+            None if error => log(text),
+            None => {}
         }
     }
 
@@ -764,6 +816,174 @@ mod tests {
         rig.advance(31_000);
         rig.agent.step();
         assert_eq!(rig.state(), AgentState::Running, "resumed");
+    }
+
+    fn answer(text: &str) -> SessionEvent {
+        SessionEvent::Answer {
+            text: text.to_owned(),
+            error: true,
+        }
+    }
+
+    /// Start a run and send one batch of `turns` turns.
+    fn open_batch(rig: &mut Rig, turns: usize) {
+        rig.agent.step();
+        rig.turns(turns);
+        rig.agent.step();
+        rig.advance(150);
+        rig.agent.step();
+        assert!(rig.agent.batch.is_some(), "the batch is open");
+    }
+
+    fn paused(rig: &Rig) -> bool {
+        rig.state()
+            == AgentState::Paused {
+                reason: PauseReason::RateLimited,
+            }
+    }
+
+    #[test]
+    fn a_limit_notice_as_the_answer_pauses_and_keeps_the_batch() {
+        let mut rig = Rig::new(on());
+        open_batch(&mut rig, 3);
+        script(&rig.script)
+            .events
+            .push_back(answer("You've hit your session limit · resets 3pm"));
+        rig.agent.step();
+        rig.agent.step();
+        assert_eq!(rig.cursor(), 0, "never acked");
+        assert!(paused(&rig), "paused");
+        assert_eq!(script(&rig.script).stopped, 1, "the run ended");
+        rig.advance(QUOTA_PAUSE_MS - 1_000);
+        rig.agent.step();
+        assert!(paused(&rig), "a quota pause is long");
+        assert_eq!(script(&rig.script).starts, 1, "no start while paused");
+        rig.advance(2_000);
+        rig.agent.step();
+        assert_eq!(rig.state(), AgentState::Running, "resumed");
+        assert_eq!(script(&rig.script).starts, 2, "a fresh run");
+    }
+
+    #[test]
+    fn a_rejected_limit_event_pauses_until_the_reset() {
+        let mut rig = Rig::new(on());
+        open_batch(&mut rig, 2);
+        let now = rig.clock.load(Ordering::Acquire);
+        script(&rig.script).events.push_back(SessionEvent::Limited {
+            resets_at_ms: Some(now + 60 * 60 * 1_000),
+        });
+        rig.agent.step();
+        rig.agent.step();
+        assert!(paused(&rig), "paused");
+        assert_eq!(rig.cursor(), 0, "never acked");
+        rig.advance(59 * 60 * 1_000);
+        rig.agent.step();
+        assert!(paused(&rig), "until the reset");
+        rig.advance(2 * 60 * 1_000);
+        rig.agent.step();
+        assert_eq!(rig.state(), AgentState::Running, "after the reset");
+    }
+
+    #[test]
+    fn a_far_reset_pauses_at_most_six_hours() {
+        let mut rig = Rig::new(on());
+        rig.agent.step();
+        script(&rig.script).events.push_back(SessionEvent::Limited {
+            resets_at_ms: Some(u64::MAX),
+        });
+        rig.agent.step();
+        rig.advance(LONGEST_LIMIT_PAUSE_MS + 1);
+        rig.agent.step();
+        assert_eq!(rig.state(), AgentState::Running, "tries again");
+    }
+
+    #[test]
+    fn a_full_context_starts_a_new_run_at_once() {
+        let mut rig = Rig::new(on());
+        open_batch(&mut rig, 1);
+        script(&rig.script)
+            .events
+            .push_back(report(ReportStatus::Nothing, 1, 1));
+        rig.agent.step();
+        assert_eq!(rig.cursor(), 1, "the first batch is done");
+        rig.turns(1);
+        rig.agent.step();
+        rig.advance(150);
+        rig.agent.step();
+        script(&rig.script)
+            .events
+            .push_back(answer("Prompt is too long"));
+        rig.agent.step();
+        assert_eq!(rig.cursor(), 1, "the second batch waits");
+        assert_eq!(rig.agent.failures, 0, "a rollover is no failure");
+        rig.agent.step();
+        assert_eq!(script(&rig.script).starts, 2, "a new run, no backoff");
+        rig.advance(150);
+        rig.agent.step();
+        assert_eq!(script(&rig.script).sent, 3, "the batch again");
+    }
+
+    #[test]
+    fn a_full_context_in_a_new_run_waits_for_the_backoff() {
+        let mut rig = Rig::new(on());
+        open_batch(&mut rig, 1);
+        script(&rig.script)
+            .events
+            .push_back(answer("Prompt is too long"));
+        rig.agent.step();
+        rig.agent.step();
+        assert_eq!(rig.agent.failures, 1, "a failure");
+        assert_eq!(script(&rig.script).starts, 1, "waits");
+    }
+
+    #[test]
+    fn a_turn_without_a_report_moves_no_cursor() {
+        let mut rig = Rig::new(on());
+        open_batch(&mut rig, 2);
+        script(&rig.script).events.push_back(SessionEvent::Answer {
+            text: "I wrote two notes.".to_owned(),
+            error: false,
+        });
+        rig.agent.step();
+        assert_eq!(rig.cursor(), 0, "no ack");
+        assert_eq!(
+            rig.agent.failures, 1,
+            "a failure at once, not after 3 minutes"
+        );
+        assert!(rig.agent.run.is_none(), "the run ended");
+    }
+
+    #[test]
+    fn the_answer_after_a_report_is_fine() {
+        let mut rig = Rig::new(on());
+        open_batch(&mut rig, 2);
+        {
+            let mut script = script(&rig.script);
+            script.events.push_back(report(ReportStatus::Nothing, 1, 2));
+            script.events.push_back(SessionEvent::Answer {
+                text: "Nothing to note.".to_owned(),
+                error: false,
+            });
+        };
+        rig.agent.step();
+        rig.agent.step();
+        assert_eq!(rig.cursor(), 2, "acked");
+        assert_eq!(rig.agent.failures, 0, "no failure");
+        assert!(rig.agent.run.is_some(), "the run goes on");
+    }
+
+    #[test]
+    fn a_lost_login_checks_the_login_again() {
+        let mut rig = Rig::new(on());
+        open_batch(&mut rig, 1);
+        script(&rig.script).availability = Some(Availability::NotLoggedIn);
+        script(&rig.script)
+            .events
+            .push_back(answer("Not logged in · Please run /login"));
+        rig.agent.step();
+        rig.agent.step();
+        assert_eq!(rig.state(), AgentState::NotLoggedIn, "the menu says so");
+        assert_eq!(rig.cursor(), 0, "no ack");
     }
 
     #[test]

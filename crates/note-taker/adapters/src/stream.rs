@@ -104,8 +104,34 @@ fn parse_line(line: &str) -> Vec<SessionEvent> {
                 delay_ms: number(&value, "retry_delay_ms"),
             }]
         }
+        Some("result") => vec![SessionEvent::Answer {
+            text: value
+                .get("result")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            error: value.get("is_error").and_then(Value::as_bool) == Some(true),
+        }],
+        Some("rate_limit_event") => limit(&value),
         _ => Vec::new(),
     }
+}
+
+/// A limit event of the account. Only a refusal matters: the app pauses
+/// until the limit resets. An event that allows the call gives nothing.
+fn limit(value: &Value) -> Vec<SessionEvent> {
+    let Some(info) = value.get("rate_limit_info") else {
+        return Vec::new();
+    };
+    if info.get("status").and_then(Value::as_str) != Some("rejected") {
+        return Vec::new();
+    }
+    vec![SessionEvent::Limited {
+        resets_at_ms: info
+            .get("resetsAt")
+            .and_then(Value::as_u64)
+            .map(|seconds| seconds.saturating_mul(1_000)),
+    }]
 }
 
 fn assistant(value: &Value) -> Vec<SessionEvent> {
@@ -227,12 +253,47 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_a_turn_carries_its_text() {
+        let line = r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"You've hit your session limit · resets 3pm","session_id":"s"}"#;
+        assert_eq!(
+            parse_line(line),
+            vec![SessionEvent::Answer {
+                text: "You've hit your session limit · resets 3pm".to_owned(),
+                error: true
+            }],
+            "answer"
+        );
+    }
+
+    #[test]
+    fn only_a_rejected_limit_event_counts() {
+        // The shape of Claude Code 2.1.341.
+        let allowed = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1797375600,"rateLimitType":"seven_day","unifiedWindows":{"seven_day":{"utilization":0.2,"resetsAt":1797375600,"status":"allowed"}}},"session_id":"s"}"#;
+        assert!(parse_line(allowed).is_empty(), "allowed");
+        let rejected = allowed.replacen("\"allowed\"", "\"rejected\"", 1);
+        assert_eq!(
+            parse_line(&rejected),
+            vec![SessionEvent::Limited {
+                resets_at_ms: Some(1_797_375_600_000)
+            }],
+            "rejected"
+        );
+        let unknown = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}"#;
+        assert_eq!(
+            parse_line(unknown),
+            vec![SessionEvent::Limited { resets_at_ms: None }],
+            "no reset time"
+        );
+    }
+
+    #[test]
     fn noise_gives_nothing() {
         for line in [
             "",
             "not json",
             r#"{"type":"system","subtype":"init"}"#,
             r#"{"type":"user"}"#,
+            r#"{"type":"rate_limit_event"}"#,
             "[]",
         ] {
             assert!(parse_line(line).is_empty(), "{line:?}");

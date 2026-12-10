@@ -9,6 +9,10 @@
 use std::sync::Arc;
 
 use transcript_journal_contract::{Cursor, Journal};
+mod duplicate;
+
+pub use duplicate::DUPLICATE_WINDOW_MS;
+
 use voice_notes_contract::{
     App, Author, Content, Count, Entity, EntityType, Filter, Kind, Link, NewNote, Note, NoteId,
     NoteView, Notes, NotesError, Page, Patch, Relation, Source, SourceType, Status,
@@ -315,6 +319,20 @@ impl ValidatedNotes {
         })
     }
 
+    /// The newest recent note with the kind and the title of `note`, if any.
+    fn recent_twin(&self, note: &NewNote, now_ms: i64) -> Result<Option<Note>, NotesError> {
+        let filter = Filter {
+            kind: Some(note.content.kind),
+            since_ms: Some(now_ms.saturating_sub(DUPLICATE_WINDOW_MS)),
+            ..Filter::default()
+        };
+        let page = self.inner.feed(&filter, None, duplicate::DUPLICATE_SCAN)?;
+        Ok(page
+            .notes
+            .into_iter()
+            .find(|old| duplicate::is_duplicate(old, note, now_ms)))
+    }
+
     /// Keep the links that point to another note that exists, once each.
     fn check_links(&self, own: Option<&NoteId>, links: &[Link]) -> Result<Vec<Link>, NotesError> {
         let mut clean: Vec<Link> = Vec::new();
@@ -340,6 +358,17 @@ impl Notes for ValidatedNotes {
         let content = validate_content(&note.content)?;
         let source = self.source_of(note.from_seq, note.to_seq)?;
         let links = self.check_links(None, &note.links)?;
+        if matches!(note.author, Author::Agent { .. }) {
+            let checked = NewNote {
+                content: content.clone(),
+                links: links.clone(),
+                ..note.clone()
+            };
+            if let Some(old) = self.recent_twin(&checked, now_ms)? {
+                let patch = duplicate::merge(&old, &checked);
+                return self.update(&old.id, patch, Some(old.revision), note.author, now_ms);
+            }
+        }
         self.inner.write(
             NewNote {
                 content,
@@ -778,6 +807,7 @@ mod tests {
         let notes = catalog();
         let first = notes.write(new_note(), 1).unwrap();
         let mut n = new_note();
+        n.content.title = "The team agrees on April".to_owned();
         n.links = vec![
             Link {
                 to: first.id.clone(),
@@ -919,6 +949,81 @@ mod tests {
             tagged.content.body, "Corrected by the user.",
             "the user's text stays"
         );
+    }
+
+    #[test]
+    fn a_recent_twin_of_an_agent_note_becomes_an_update() {
+        let notes = catalog();
+        let first = notes.write(new_note(), 1_000).unwrap();
+        let mut again = new_note();
+        again.content.title = "launch moved to april.".to_owned();
+        again.content.body = "Ana moved the launch to April 14.".to_owned();
+        again.content.tags = vec!["planning".to_owned()];
+        again.from_seq = 1;
+        again.to_seq = 1;
+        let merged = notes.write(again, 2_000).unwrap();
+        assert_eq!(merged.id, first.id, "the same note");
+        assert_eq!(merged.revision, 2, "an update");
+        assert_eq!(
+            merged.content.body, "Ana moved the launch to April 14.",
+            "the new words"
+        );
+        assert_eq!(merged.content.tags, ["launch", "planning"], "both tags");
+        assert_eq!(
+            (merged.source.from_seq, merged.source.to_seq),
+            (1, 3),
+            "the range covers both"
+        );
+        let mut other_kind = new_note();
+        other_kind.content.kind = Kind::Decision;
+        assert_ne!(
+            notes.write(other_kind, 3_000).unwrap().id,
+            first.id,
+            "another kind is another note"
+        );
+        let mut other_title = new_note();
+        other_title.content.title = "Launch moved to May".to_owned();
+        assert_ne!(
+            notes.write(other_title, 3_000).unwrap().id,
+            first.id,
+            "another title is another note"
+        );
+        let later = DUPLICATE_WINDOW_MS + 1_001;
+        assert_ne!(
+            notes.write(new_note(), later).unwrap().id,
+            first.id,
+            "an old note is not recent"
+        );
+        let mut by_user = new_note();
+        by_user.author = Author::User;
+        assert_ne!(
+            notes.write(by_user, 4_000).unwrap().id,
+            first.id,
+            "the user may write the same title"
+        );
+    }
+
+    #[test]
+    fn a_twin_of_a_note_that_the_user_edited_keeps_the_user_words() {
+        let notes = catalog();
+        let first = notes.write(new_note(), 1_000).unwrap();
+        let edit = Patch {
+            body: Some("Corrected by the user.".to_owned()),
+            ..Patch::default()
+        };
+        notes
+            .update(&first.id, edit, None, Author::User, 1_500)
+            .unwrap();
+        let mut again = new_note();
+        again.content.body = "Agent words.".to_owned();
+        again.content.tags = vec!["planning".to_owned()];
+        let merged = notes.write(again, 2_000).unwrap();
+        assert_eq!(merged.id, first.id, "the same note");
+        assert_eq!(
+            merged.content.body, "Corrected by the user.",
+            "the user's text stays"
+        );
+        assert_eq!(merged.content.tags, ["launch", "planning"], "tags join");
     }
 
     #[test]

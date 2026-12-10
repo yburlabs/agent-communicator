@@ -167,6 +167,14 @@ login of the user and never handles a login or a token.
   working folder `note-taker/empty` is empty, so no project file loads.
 - The app starts a new run after 10 batches, 20 000 tokens of context or
   30 minutes. After a crash it waits 2 s, then longer. A rate limit pauses it.
+- A `rate_limit_event` with the status `rejected` pauses the run until
+  `resetsAt`, for 6 hours at most. A turn whose whole answer is a limit
+  notice also pauses it (`refusal` in `note-taker` core). «Prompt is too
+  long» starts a new run. None of these moves the cursor. A turn that ends
+  without `report_batch` moves no cursor either.
+- A test pins the whole argv of `claude` with a stub script.
+- A new agent note with the kind and the title of a note from the last day
+  updates that note instead (`duplicate.rs` in `voice-notes` core).
 - Tests use stub scripts. Never run the real `claude` in a test.
 
 ## Tests

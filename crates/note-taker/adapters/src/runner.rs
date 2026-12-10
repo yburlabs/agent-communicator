@@ -317,54 +317,66 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    /// The program gets exactly these arguments. A start that drops one, such
+    /// as the empty value of `--tools`, would let the agent use built-in tools.
     #[test]
-    fn the_arguments_lock_the_agent_down() {
+    fn the_program_gets_the_lockdown_arguments() {
         let dir = tempfile::tempdir().unwrap();
-        let args: Vec<String> = arguments(&config(dir.path(), None))
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        let at = |flag: &str| args.iter().position(|a| a == flag).unwrap();
-        assert_eq!(args[at("--model") + 1], "haiku", "model");
-        assert_eq!(args[at("--tools") + 1], "", "no built-in tools");
-        assert_eq!(
-            args[at("--permission-mode") + 1],
+        let program = dir.path().join("claude");
+        script(&program, "printf '%s\\n' \"$@\" > \"$0.args\"");
+        let mut session = ClaudeCode::new(config(dir.path(), Some(program)))
+            .start()
+            .unwrap();
+        assert!(
+            matches!(
+                session.wait(Duration::from_secs(5)),
+                SessionEvent::Exited { .. }
+            ),
+            "the stub ends"
+        );
+        let got = fs::read_to_string(dir.path().join("claude.args")).unwrap();
+        let folder = dir.path().display();
+        let tool = |name: &str| format!("mcp__agent-communicator__{name}");
+        let mut want: Vec<String> = [
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--model",
+            "haiku",
+            "--mcp-config",
+            &format!("{folder}/mcp.json"),
+            "--strict-mcp-config",
+            "--tools",
+            "",
+            "--permission-mode",
             "dontAsk",
-            "deny the rest"
+            "--no-session-persistence",
+            "--append-system-prompt-file",
+            &format!("{folder}/prompt.md"),
+            "--setting-sources",
+            "project,local",
+            "--allowedTools",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        want.extend(
+            [
+                "transcripts_since",
+                "search_transcripts",
+                "write_note",
+                "update_note",
+                "link_notes",
+                "read_note",
+                "search_notes",
+                "list_entities",
+                "report_batch",
+            ]
+            .map(tool),
         );
-        assert!(
-            args.contains(&"--strict-mcp-config".to_owned()),
-            "only our MCP server"
-        );
-        assert!(
-            args.contains(&"--no-session-persistence".to_owned()),
-            "no session file"
-        );
-        assert!(
-            !args.contains(&"--bare".to_owned()),
-            "bare would lose the login"
-        );
-        let allowed = &args[at("--allowedTools") + 1..];
-        assert!(
-            allowed.contains(&"mcp__agent-communicator__report_batch".to_owned()),
-            "report"
-        );
-        assert!(
-            allowed
-                .iter()
-                .all(|t| t.starts_with("mcp__agent-communicator__")),
-            "only ours"
-        );
-        for tool in ["update_note", "link_notes", "search_notes"] {
-            assert!(
-                allowed.contains(&format!("mcp__agent-communicator__{tool}")),
-                "{tool}"
-            );
-        }
-        assert!(
-            !allowed.iter().any(|t| t.ends_with("__ack")),
-            "the app owns the cursor"
-        );
+        assert_eq!(got.lines().collect::<Vec<_>>(), want, "the whole argv");
     }
 
     #[test]
