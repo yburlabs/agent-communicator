@@ -315,6 +315,12 @@ cp target/release/tts-worker "$bundle/Contents/MacOS/tts-worker"
 cp "$qwen_build/release/qwen-worker" "$bundle/Contents/MacOS/qwen-worker"
 # MLX looks for mlx.metallib next to the executable.
 cp "$qwen_build/release/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib" "$bundle/Contents/MacOS/mlx.metallib"
+# The Silero worker is a script, run by a Python that the app downloads on request.
+# launch.sh puts it in a sandbox (profile.sb). The scripts are resources, so the
+# bundle seal covers them and codesign needs no signature of their own: the
+# signature of a script in Contents/MacOS would live in an xattr, which a zip drops.
+mkdir -p "$bundle/Contents/Resources/silero"
+cp apps/app/silero/launch.sh apps/app/silero/worker.py apps/app/silero/profile.sb "$bundle/Contents/Resources/silero/"
 mkdir -p "$bundle/Contents/Resources/models"
 cp target/models/* "$bundle/Contents/Resources/models/"
 # The app reads the voice table from models.toml next to the models.

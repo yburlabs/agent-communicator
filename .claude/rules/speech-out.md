@@ -85,3 +85,28 @@ trait in `speech-out-contract`.
   If you sign `qwen-worker` ad hoc in a test, its start hangs later with a real
   identity, and you cannot remove the container. Test only the bundle that
   `app:bundle` signs.
+
+## Silero (non-commercial)
+
+- Silero v5 Russian (`v5_ru.pt`) has the license CC BY-NC-SA 4.0: no
+  commercial use. The app never ships, hosts or converts it. It downloads
+  the file from `models.silero.ai` after an alert that names the license,
+  the author and the size. The menu line says «только некоммерческое
+  использование».
+- Silero has no Rust runtime, and the model is a `torch.package` with Python
+  code. The pack also holds a pinned `python-build-standalone` (CPython 3.12)
+  and pinned wheels (torch, numpy, scipy and their needs). It is 0.4 GB to
+  download and 1.1 GB on disk. Every file has a SHA-256 in `pins.rs`. Delete
+  removes all of it.
+- `Unpack` in `RemoteFile` unpacks an archive after its checksum is right.
+  `Pack::finish` byte-compiles the libraries, because the sandbox is
+  read-only.
+- The worker is `apps/app/silero/worker.py`. `/bin/sh` runs
+  `Resources/silero/launch.sh`, a resource that the bundle seal covers.
+  It speaks the same bytes as `tts-worker`. It runs under
+  `sandbox-exec` (`profile.sb`): no network, read-only pack folder, no home
+  folder. `sandbox-exec` is deprecated but works, and no signing is needed for
+  a Python that the app downloads. A test showed that network, DNS, home,
+  writes and `exec` fail.
+- The worker holds about 0.85 GB and ends after 60 s of silence. The first
+  speech after a start takes about 1.5 s.
