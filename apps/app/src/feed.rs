@@ -66,8 +66,8 @@ pub(crate) fn wire(button: &FloatingButton, data_dir: &Path, agent: Option<Rc<No
                     .is_some_and(|agent| agent.status().1.enabled())
             }),
             remember_size: true,
-            // The offline voice comes in its own module; until then the feed shows no play button.
-            speaker: None,
+            // None outside a bundle with the voices: the feed shows no play button.
+            speaker: crate::speech::bundle_speaker(),
         },
     ));
     panel.set_button(button.frame());

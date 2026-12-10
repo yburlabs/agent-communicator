@@ -10,6 +10,7 @@ mod feed;
 mod looks;
 mod mcp;
 mod notes_agent;
+mod speech;
 mod voice;
 
 use agent_gateway_adapters::Mode;

@@ -1,0 +1,26 @@
+[package]
+name = "tts-worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The speech synthesis process: it runs Piper for the app over stdin and stdout"
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tts-worker"
+path = "src/main.rs"
+
+[dependencies]
+# espeak-ng is GPL-3.0-or-later, as this workspace is. It links into this worker
+# only, so no other binary carries its code. It turns text into phonemes.
+espeak-ng = { version = "0.3.0", default-features = false, features = ["bundled-data-en", "bundled-data-ru"] }
+# load-dynamic: the worker loads the pinned ONNX Runtime library from the app
+# bundle at the path in argv. ort never downloads a binary at build time.
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "std"] }
+serde_json = "1.0.157"
+speech-out-adapters = { path = "../../crates/speech-out/adapters", version = "0.1.0" }
+speech-out-contract = { path = "../../crates/speech-out/contract", version = "0.1.0" }
+
+[lints]
+workspace = true

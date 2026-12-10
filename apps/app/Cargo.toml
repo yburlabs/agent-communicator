@@ -36,6 +36,8 @@ note-taker-adapters = { path = "../../crates/note-taker/adapters", version = "0.
 note-taker-contract = { path = "../../crates/note-taker/contract", version = "0.1.0" }
 notes-feed = { path = "../../crates/notes-feed/core", version = "0.1.0" }
 notes-feed-adapters = { path = "../../crates/notes-feed/adapters", version = "0.1.0" }
+notes-feed-contract = { path = "../../crates/notes-feed/contract", version = "0.1.0" }
+speech-out-adapters = { path = "../../crates/speech-out/adapters", version = "0.1.0" }
 speech-out-contract = { path = "../../crates/speech-out/contract", version = "0.1.0" }
 transcript-journal = { path = "../../crates/transcript-journal/core", version = "0.1.0" }
 transcript-journal-adapters = { path = "../../crates/transcript-journal/adapters", version = "0.1.0" }
