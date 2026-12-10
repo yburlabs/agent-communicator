@@ -75,9 +75,10 @@ trait in `speech-out-contract`.
   `tts-worker`. The app sends the path of the model folder, not the files,
   because MLX reads the 4.5 GB from the disk (`by_path`). The sandbox of the
   worker allows read access to the `voices` folder of the app and nothing else.
-- Only `mise run app:bundle` builds `qwen-worker`, with SwiftPM. `check` never
-  does, so the CI runner needs no Swift toolchain, and no check covers the
-  Swift code. Xcode needs its Metal Toolchain: run
+- `mise run app:bundle` and `check:swift` build `qwen-worker` with SwiftPM.
+  `check:swift` skips where Xcode has no Metal Toolchain, such as the CI
+  runner, so only a Mac with the toolchain checks the Swift code. Xcode needs
+  its Metal Toolchain: run
   `xcodebuild -downloadComponent MetalToolchain` once. The release workflow
   does it. `mlx-audio-swift` is pinned to one revision in `Package.swift`.
 - macOS ties the sandbox container of a worker to the signer of its first run.
