@@ -6,6 +6,7 @@
 
 mod looks;
 mod mcp;
+mod notes_agent;
 mod voice;
 
 use std::io::Write as _;

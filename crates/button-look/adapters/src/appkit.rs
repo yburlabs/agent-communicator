@@ -8,6 +8,7 @@ mod aurora;
 mod button;
 mod geometry;
 mod menu;
+mod notes_menu;
 mod render;
 mod self_test;
 mod snapshot;
@@ -18,6 +19,7 @@ mod updater;
 
 pub use button::FloatingButton;
 use button_look_contract::ButtonLook;
+pub use notes_menu::{NotesMenu, NotesStatus};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy,
