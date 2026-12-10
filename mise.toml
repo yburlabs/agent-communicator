@@ -192,15 +192,15 @@ exit "$status"
 [tasks."app:bundle"]
 description = "Build target/release/AgentCommunicator.app with Sparkle and sign it"
 # A plain Info.plist, ditto and codesign need no bundler tool. The version
-# comes from the workspace version in Cargo.toml, and Sparkle compares
-# CFBundleVersion, so each release needs a higher workspace version.
+# is APP_VERSION, which the release workflow takes from the tag; unset, it
+# is the workspace version. Sparkle compares CFBundleVersion.
 # DEVELOPER_ID_IDENTITY picks the signing identity; unset, it signs ad hoc.
 # Sparkle's code is signed inside out, as its docs say: --deep signs wrongly.
 # No entitlements: the app is not sandboxed, and Sparkle needs none then.
 run = '''
 set -eu
 bundle=target/release/AgentCommunicator.app
-version=$(cargo pkgid -p app | sed 's/.*[#@]//')
+version=${APP_VERSION:-$(cargo pkgid -p app | sed 's/.*[#@]//')}
 cargo build --release --locked -p app --bin agent-communicator
 rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Frameworks"
