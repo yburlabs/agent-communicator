@@ -38,6 +38,7 @@ objc2-app-kit = {
     "NSCell",
     "NSClipView",
     "NSColor",
+    "NSColorSpace",
     "NSControl",
     "NSCursor",
     "NSEvent",

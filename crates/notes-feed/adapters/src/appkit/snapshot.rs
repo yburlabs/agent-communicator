@@ -23,9 +23,10 @@ use crate::sample::{SampleSpeaker, SampleStore};
 /// 2026-12-10 13:00 in Berlin, so the snapshots never change.
 const NOW: i64 = 1_796_904_000_000;
 
-/// A button at the right edge of the screen, as the app places it.
+/// The glass circle of a button at the right edge of the screen, as the app
+/// places it, at its real size.
 const fn button() -> NSRect {
-    NSRect::new(NSPoint::new(1360.0, 300.0), NSSize::new(64.0, 64.0))
+    NSRect::new(NSPoint::new(1360.0, 300.0), NSSize::new(60.0, 60.0))
 }
 
 fn panel(mtm: MainThreadMarker, store: SampleStore, taker_on: bool, dark: bool) -> FeedPanel {

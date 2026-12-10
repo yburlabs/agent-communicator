@@ -356,7 +356,18 @@ fn self_test(seen: bool) -> Result<Vec<String>, String> {
     let outcome = appkit::self_test(Box::new(LedgerLooks::new(Ok(ledger))), seen);
     // A leftover temporary folder is harmless, so a failed removal is no error.
     let _ignored: std::io::Result<()> = std::fs::remove_dir_all(&folder);
-    let report = outcome?;
+    let mut report = outcome?;
+    // The feed follows the real button window when code moves it.
+    let follow = feed::follow_check(seen);
+    match follow {
+        Ok(lines) => report
+            .lines
+            .extend(lines.into_iter().map(|line| format!("PASS {line}"))),
+        Err(error) => {
+            report.lines.push(format!("FAIL {error}"));
+            report.passed = false;
+        }
+    }
     let verdict = if report.passed {
         "self-test passed"
     } else {

@@ -1,9 +1,12 @@
-//! The moon of the satellite: a small figure of the button's family, drawn
-//! as one thin line, and the light motions that tell what the app does.
+//! The moon of the satellite: the button's own figure, small, drawn as the
+//! button draws it: one white line with a soft shadow, on the glass with
+//! the button's tint. Light motions tell what the app does.
 //!
 //! - The figure is one `CAShapeLayer`. Its path changes only when the mood
-//!   changes. A path animation there and back makes it drift, so the render
-//!   server moves it at a low frame rate and the app's thread stays idle.
+//!   changes. A path animation there and back makes it drift, and a slow
+//!   turn against the clock keeps it alive. The render server runs both at
+//!   a low frame rate, so the app's thread stays idle.
+//! - Color shows only for a moment: the line takes a color and fades back.
 //! - Ripples and sparks are layers made for one motion. They leave the
 //!   layer tree when their animation ends.
 //! - Under Reduce Motion the figure holds still, and each motion becomes a
@@ -21,7 +24,7 @@ use objc2::Message as _;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSColor, NSView};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSColor, NSColorSpace, NSView};
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{CGColor, CGMutablePath, CGPath};
 use objc2_foundation::{
@@ -41,20 +44,25 @@ use notes_feed_contract::MoonFigure;
 
 /// The key of the drift animation on the figure.
 const DRIFT_KEY: &str = "drift";
+/// The key of the slow turn of the figure.
+const SPIN_KEY: &str = "spin";
+/// One turn of the calm figure, and of the busy one, in seconds.
+const CALM_TURN_SECONDS: f64 = 120.0;
+const BUSY_TURN_SECONDS: f64 = 45.0;
+/// The thinnest line, in points: a thinner one blurs at this size.
+const MIN_LINE: f64 = 1.0;
 /// The frame rate of the calm drift, and of the busy one. A slow figure
 /// needs few frames, and fewer frames cost the render server less.
 const CALM_RATE: f32 = 12.0;
 const BUSY_RATE: f32 = 24.0;
 /// The figure's radius as a share of the orb's radius.
 const FIGURE_SHARE: f64 = 0.9;
-/// The share of the figure's radius that stays free for the count.
-const HOLE: f64 = 0.5;
 /// The keyframes of each one-shot motion.
 const STEPS: usize = 16;
 /// The side of a spark, in points.
 const SPARK_SIDE: f64 = 4.5;
 /// The side of the amber dot, in points.
-const DOT_SIDE: f64 = 6.0;
+const DOT_SIDE: f64 = 5.0;
 
 fn object<T: objc2::Message>(value: Retained<T>) -> Retained<AnyObject> {
     // SAFETY: every Objective-C object is an AnyObject.
@@ -74,20 +82,44 @@ fn cg(color: &NSColor) -> Retained<CGColor> {
     color.CGColor()
 }
 
+fn color_object(color: &CGColor) -> Retained<AnyObject> {
+    let object: &AnyObject = color.as_ref();
+    object.retain()
+}
+
+/// An sRGB color from its parts, from 0 to 1.
+fn srgb((r, g, b): (f64, f64, f64), alpha: f64) -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, alpha)
+}
+
+/// The mix of `line` and `accent`: `share` 0 is the line, 1 the accent.
+fn mix(line: (f64, f64, f64), accent: &NSColor, share: f64) -> Retained<CGColor> {
+    let accent = accent
+        .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+        .map_or(line, |color| {
+            (
+                color.redComponent(),
+                color.greenComponent(),
+                color.blueComponent(),
+            )
+        });
+    let share = share.clamp(0.0, 1.0);
+    let part = |from: f64, to: f64| (to - from).mul_add(share, from);
+    cg(&srgb(
+        (
+            part(line.0, accent.0),
+            part(line.1, accent.1),
+            part(line.2, accent.2),
+        ),
+        1.0,
+    ))
+}
+
 /// A closed path through `points` of the unit circle, in a square of `side`.
 fn figure_path(points: &[(f64, f64)], side: f64) -> CFRetained<CGMutablePath> {
     let path = CGMutablePath::new();
     let (center, radius) = (side / 2.0, FIGURE_SHARE * side / 2.0);
     for (index, &(x, y)) in points.iter().enumerate() {
-        // The figure keeps the middle free for the count: each point moves
-        // out from the middle, so the figure lies in a band around it.
-        let from_middle = x.hypot(y);
-        let (x, y) = if from_middle > 1e-9 {
-            let pushed = (1.0 - HOLE).mul_add(from_middle, HOLE) / from_middle;
-            (x * pushed, y * pushed)
-        } else {
-            (HOLE, 0.0)
-        };
         let (px, py) = (x.mul_add(radius, center), y.mul_add(radius, center));
         if index == 0 {
             // SAFETY: the transform is null, so the point is used as it is.
@@ -174,13 +206,18 @@ fn quietly(change: impl FnOnce()) {
 /// The art of the orb, and the layer of the motions around the button.
 #[derive(Debug)]
 pub(crate) struct MoonArt {
-    /// In the orb, above the glass and below the count.
+    /// In the orb, above the glass.
     art: Retained<NSView>,
+    /// The fill that stands in for the glass in snapshots, under the tint.
+    backing: Retained<CALayer>,
+    /// The button's tint over the glass.
     tint: Retained<CALayer>,
     figure: Retained<CAShapeLayer>,
     dot: Retained<CALayer>,
     /// The whole window, below the orb: ripples and sparks.
     effects: Retained<NSView>,
+    /// The button's own figure, in the stand-in of the button: snapshots only.
+    planet: Retained<CAShapeLayer>,
     shapes: RefCell<MoonFigure>,
     mood: Cell<Mood>,
     still: Cell<bool>,
@@ -201,8 +238,12 @@ impl MoonArt {
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
+        let backing = CALayer::new();
+        backing.setHidden(true);
         let tint = CALayer::new();
-        tint.setOpacity(0.0);
+        let planet = CAShapeLayer::new();
+        planet.setFillColor(None);
+        planet.setHidden(true);
         let figure = CAShapeLayer::new();
         figure.setFillColor(None);
         // SAFETY: the join and the cap are constants that Core Animation defines.
@@ -212,20 +253,26 @@ impl MoonArt {
         };
         let dot = CALayer::new();
         dot.setBackgroundColor(Some(&cg(
-            &NSColor::systemOrangeColor().colorWithAlphaComponent(0.75)
+            &NSColor::systemOrangeColor().colorWithAlphaComponent(0.6)
         )));
         dot.setHidden(true);
+        if let Some(layer) = effects.layer() {
+            layer.addSublayer(&planet);
+        }
         if let Some(layer) = art.layer() {
+            layer.addSublayer(&backing);
             layer.addSublayer(&tint);
             layer.addSublayer(&figure);
             layer.addSublayer(&dot);
         }
         Self {
             art,
+            backing,
             tint,
             figure,
             dot,
             effects,
+            planet,
             shapes: RefCell::new(MoonFigure::default()),
             mood: Cell::new(Mood::Calm),
             still: Cell::new(false),
@@ -249,31 +296,79 @@ impl MoonArt {
         quietly(|| {
             let bounds = NSRect::new(NSPoint::ZERO, NSSize::new(side, side));
             let middle = NSPoint::new(side / 2.0, side / 2.0);
-            for layer in [&*self.tint, &self.figure] {
+            for layer in [&*self.backing, &self.tint, &self.figure] {
                 layer.setBounds(bounds);
                 layer.setPosition(middle);
             }
+            self.backing.setCornerRadius(side / 2.0);
             self.tint.setCornerRadius(side / 2.0);
+            self.tint.setOpacity(1.0);
             self.dot
                 .setBounds(NSRect::new(NSPoint::ZERO, NSSize::new(DOT_SIDE, DOT_SIDE)));
             self.dot.setCornerRadius(DOT_SIDE / 2.0);
             self.dot
                 .setPosition(NSPoint::new(side - DOT_SIDE / 2.0, side - DOT_SIDE / 2.0));
         });
+        self.paint();
         self.draw();
     }
 
-    /// Takes the figure of the button's look.
+    /// Takes the figure, the line and the tint of the button's look.
     pub(crate) fn set_shapes(&self, shapes: MoonFigure) {
-        let (r, g, b) = shapes.line;
-        let line = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0);
-        quietly(|| {
-            self.figure.setStrokeColor(Some(&cg(&line)));
-            self.figure
-                .setLineWidth(shapes.line_width * FIGURE_SHARE * self.side.get() / 2.0);
-        });
         self.shapes.replace(shapes);
+        self.paint();
         self.draw();
+    }
+
+    /// Paints the line, its shadow and the tint, for the orb's size now.
+    fn paint(&self) {
+        let shapes = self.shapes.borrow();
+        let moon = FIGURE_SHARE * self.side.get() / 2.0;
+        let (shadow, shadow_alpha, blur) = shapes.shadow;
+        let (tint, tint_alpha) = shapes.tint;
+        // The planet's line width and blur follow its own size, in `show_planet`.
+        quietly(|| {
+            for (layer, radius) in [(&self.figure, Some(moon)), (&self.planet, None)] {
+                layer.setStrokeColor(Some(&cg(&srgb(shapes.line, 1.0))));
+                if let Some(radius) = radius {
+                    layer.setLineWidth((shapes.line_width * radius).max(MIN_LINE));
+                    layer.setShadowRadius((blur * radius).max(0.5));
+                }
+                layer.setShadowColor(Some(&cg(&srgb(shadow, 1.0))));
+                layer.setShadowOpacity(NSNumber::new_f64(shadow_alpha.clamp(0.0, 1.0)).as_f32());
+                layer.setShadowOffset(NSSize::new(0.0, -0.5));
+            }
+            self.tint
+                .setBackgroundColor(Some(&cg(&srgb(tint, tint_alpha))));
+        });
+    }
+
+    /// Fills the orb with `color` in place of the glass, for a snapshot, or
+    /// takes the fill away.
+    pub(crate) fn set_backing(&self, color: Option<&NSColor>) {
+        quietly(|| {
+            self.backing.setHidden(color.is_none());
+            if let Some(color) = color {
+                self.backing.setBackgroundColor(Some(&cg(color)));
+            }
+        });
+    }
+
+    /// Draws the button's own figure over `button`, for a snapshot.
+    pub(crate) fn show_planet(&self, button: NSRect, shown: bool) {
+        let shapes = self.shapes.borrow();
+        let side = button.size.width;
+        quietly(|| {
+            self.planet.setHidden(!shown || shapes.planet.is_empty());
+            self.planet.setFrame(button);
+            self.planet
+                .setPath(Some(&figure_path(&shapes.planet, side)));
+            let radius = FIGURE_SHARE * side / 2.0;
+            self.planet
+                .setLineWidth((shapes.planet_line_width * radius).max(MIN_LINE));
+            self.planet
+                .setShadowRadius((shapes.shadow.2 * radius).max(0.5));
+        });
     }
 
     /// Shows `mood`. `still` holds the figure: Reduce Motion.
@@ -293,27 +388,49 @@ impl MoonArt {
     fn draw(&self) {
         let shapes = self.shapes.borrow();
         let side = self.side.get();
-        let (rest, drift, seconds, rate) = match self.mood.get() {
+        let (rest, drift, seconds, rate, turn) = match self.mood.get() {
             Mood::Calm => (
                 &shapes.calm,
                 &shapes.calm_drift,
                 CALM_DRIFT_SECONDS,
                 CALM_RATE,
+                CALM_TURN_SECONDS,
             ),
             Mood::Busy => (
                 &shapes.busy,
                 &shapes.busy_drift,
                 BUSY_DRIFT_SECONDS,
                 BUSY_RATE,
+                BUSY_TURN_SECONDS,
             ),
         };
         let from = figure_path(rest, side);
         quietly(|| self.figure.setPath(Some(&from)));
-        self.figure
-            .removeAnimationForKey(&NSString::from_str(DRIFT_KEY));
+        for key in [DRIFT_KEY, SPIN_KEY] {
+            self.figure.removeAnimationForKey(&NSString::from_str(key));
+        }
         if self.still.get() || rest.is_empty() || drift.len() != rest.len() {
             return;
         }
+        let range = CAFrameRateRange {
+            minimum: rate / 2.0,
+            maximum: rate,
+            preferred: rate,
+        };
+        // The moon turns slowly against the clock, a counterweight to the
+        // planet beside it.
+        let spin = CABasicAnimation::animationWithKeyPath(Some(ns_string!("transform.rotation.z")));
+        // SAFETY: a rotation takes a number, in radians.
+        unsafe {
+            spin.setFromValue(Some(&number(0.0)));
+            spin.setToValue(Some(&number(-core::f64::consts::TAU)));
+        };
+        spin.setDuration(turn);
+        spin.setRepeatCount(f32::INFINITY);
+        spin.setPreferredFrameRateRange(range);
+        spin.setRemovedOnCompletion(false);
+        self.figure
+            .addAnimation_forKey(&spin, Some(&NSString::from_str(SPIN_KEY)));
         let to = figure_path(drift, side);
         let animation = CABasicAnimation::animationWithKeyPath(Some(ns_string!("path")));
         // SAFETY: a path animation takes CGPath values.
@@ -328,11 +445,7 @@ impl MoonArt {
             // SAFETY: the name is a constant that Core Animation defines.
             unsafe { kCAMediaTimingFunctionEaseInEaseOut },
         )));
-        animation.setPreferredFrameRateRange(CAFrameRateRange {
-            minimum: rate / 2.0,
-            maximum: rate,
-            preferred: rate,
-        });
+        animation.setPreferredFrameRateRange(range);
         // A session with no screen completes animations at once; the drift
         // must stay until the mood changes.
         animation.setRemovedOnCompletion(false);
@@ -393,8 +506,12 @@ impl MoonArt {
             ));
             ring.setPath(Some(&ring_path(side, side / 2.0)));
             ring.setFillColor(None);
-            ring.setStrokeColor(Some(&cg(&NSColor::labelColor())));
+            ring.setStrokeColor(Some(&cg(&NSColor::whiteColor())));
             ring.setLineWidth(1.0);
+            ring.setShadowColor(Some(&cg(&NSColor::blackColor())));
+            ring.setShadowOpacity(0.35);
+            ring.setShadowRadius(1.0);
+            ring.setShadowOffset(NSSize::ZERO);
         });
         ring
     }
@@ -404,8 +521,8 @@ impl MoonArt {
     pub(crate) fn spark(&self, button: NSRect, orb: NSRect) {
         if self.still.get() {
             self.flash(
-                &NSColor::labelColor(),
-                &samples(STEPS, |p| spark(p).1 * 0.35),
+                &NSColor::controlAccentColor(),
+                &samples(STEPS, |p| spark(p).1 * 0.6),
                 SPARK_SECONDS,
             );
             return;
@@ -451,9 +568,9 @@ impl MoonArt {
             dot.setCornerRadius(SPARK_SIDE / 2.0);
             dot.setPosition(NSPoint::new(ox, oy));
             dot.setBackgroundColor(Some(&cg(&NSColor::whiteColor())));
-            dot.setShadowColor(Some(&cg(&NSColor::controlAccentColor())));
-            dot.setShadowOpacity(0.9);
-            dot.setShadowRadius(3.0);
+            dot.setShadowColor(Some(&cg(&NSColor::blackColor())));
+            dot.setShadowOpacity(0.35);
+            dot.setShadowRadius(1.5);
             dot.setShadowOffset(NSSize::ZERO);
         });
         (path, dot)
@@ -485,14 +602,25 @@ impl MoonArt {
 
     /// The count of motion layers that still play.
     pub(crate) fn motions(&self) -> usize {
+        self.motion_layers().len()
+    }
+
+    /// The ripples and sparks: every layer of the motions but the planet.
+    fn motion_layers(&self) -> Vec<Retained<CALayer>> {
+        let planet: &CALayer = &self.planet;
         self.effects
             .layer()
             // SAFETY: sublayers gives a copy of the layer list.
             .and_then(|layer| unsafe { layer.sublayers() })
-            .map_or(0, |layers| layers.count())
+            .map_or_default(|layers| {
+                layers
+                    .iter()
+                    .filter(|layer| !core::ptr::eq(&raw const **layer, planet))
+                    .collect()
+            })
     }
 
-    /// The figure blooms, and the orb takes `color` for a moment. Under
+    /// The figure blooms, and its line takes `color` for a moment. Under
     /// Reduce Motion only the color shows.
     pub(crate) fn bloom(&self, color: &NSColor) {
         let poses = samples(STEPS, bloom);
@@ -548,10 +676,13 @@ impl MoonArt {
 
     /// The tint of the orb takes `color` through the opacities `alphas`.
     fn flash(&self, color: &NSColor, alphas: &[f64], seconds: f64) {
-        quietly(|| self.tint.setBackgroundColor(Some(&cg(color))));
-        let fades: Vec<_> = alphas.iter().map(|&alpha| number(alpha)).collect();
-        let parts = [once(ns_string!("opacity"), &fades, seconds)];
-        play(&self.tint, ns_string!("flash"), &parts, seconds, None);
+        let line = self.shapes.borrow().line;
+        let colors: Vec<_> = alphas
+            .iter()
+            .map(|&share| color_object(&mix(line, color, share)))
+            .collect();
+        let parts = [once(ns_string!("strokeColor"), &colors, seconds)];
+        play(&self.figure, ns_string!("flash"), &parts, seconds, None);
     }
 
     /// Draws one frame of a motion as still values, for snapshots: no
@@ -567,7 +698,7 @@ impl MoonArt {
                     ring.setPath(Some(&ring_path(side, side / 2.0 + grow)));
                     // An opacity below 1 makes offscreen drawing skip a layer, so the color holds it.
                     ring.setStrokeColor(Some(&cg(
-                        &NSColor::labelColor().colorWithAlphaComponent(alpha)
+                        &NSColor::whiteColor().colorWithAlphaComponent(alpha)
                     )));
                 });
                 if let Some(host) = self.effects.layer() {
@@ -600,35 +731,35 @@ impl MoonArt {
                         ((bx - cx).mul_add(open, cx), (by - cy).mul_add(open, cy))
                     })
                     .collect();
+                let line = shapes.line;
                 quietly(|| {
                     self.figure
                         .setPath(Some(&figure_path(&points, self.side.get())));
                     set_scale(&self.figure, scale);
-                    self.tint.setOpacity(1.0);
-                    self.tint
-                        .setBackgroundColor(Some(&cg(&color.colorWithAlphaComponent(alpha))));
+                    self.figure.setStrokeColor(Some(&mix(line, &color, alpha)));
                 });
             }
-            Pose::Settle(p) => quietly(|| {
-                self.tint.setOpacity(1.0);
-                self.tint.setBackgroundColor(Some(&cg(
-                    &NSColor::systemGrayColor().colorWithAlphaComponent(settle(p))
-                )));
-            }),
+            Pose::Settle(p) => {
+                let line = self.shapes.borrow().line;
+                quietly(|| {
+                    self.figure.setStrokeColor(Some(&mix(
+                        line,
+                        &NSColor::systemGrayColor(),
+                        settle(p),
+                    )));
+                });
+            }
         }
     }
 
     /// Ends every pose: the layers of the motions leave, and the figure and
     /// the tint go back to rest.
     pub(crate) fn clear_poses(&self) {
-        if let Some(host) = self.effects.layer() {
-            // SAFETY: no sublayers is a valid value.
-            unsafe { host.setSublayers(None) };
+        for layer in self.motion_layers() {
+            layer.removeFromSuperlayer();
         }
-        quietly(|| {
-            self.tint.setOpacity(0.0);
-            set_scale(&self.figure, 1.0);
-        });
+        quietly(|| set_scale(&self.figure, 1.0));
+        self.paint();
         self.draw();
     }
 }

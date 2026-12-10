@@ -1129,6 +1129,31 @@ impl FloatingButton {
         self.panel.frame()
     }
 
+    /// Moves the panel by `dx` and `dy` points, as one step of a drag does.
+    /// The move hook hears it at once.
+    pub fn move_by(&self, dx: f64, dy: f64) {
+        let origin = self.panel.frame().origin;
+        self.panel
+            .setFrameOrigin(NSPoint::new(origin.x + dx, origin.y + dy));
+    }
+
+    /// Moves the panel to the middle of screen `index`, as a drag to another
+    /// display does. Gives `false` if there is no such screen.
+    #[must_use = "false means there is no such screen"]
+    pub fn move_to_screen(&self, index: usize) -> bool {
+        let screens = NSScreen::screens(self.view.mtm());
+        if index >= screens.count() {
+            return false;
+        }
+        let area = screens.objectAtIndex(index).visibleFrame();
+        let side = self.panel.frame().size;
+        self.panel.setFrameOrigin(NSPoint::new(
+            area.origin.x + (area.size.width - side.width) / 2.0,
+            area.origin.y + (area.size.height - side.height) / 2.0,
+        ));
+        true
+    }
+
     /// Gives the glass circle's frame in screen points. The panel around
     /// it is larger, for the hover scale and the burst.
     #[must_use]

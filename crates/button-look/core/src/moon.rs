@@ -16,9 +16,12 @@ const BUSY_MORE: i16 = 3;
 
 /// The points of each moon shape.
 pub const MOON_POINTS: usize = 120;
-/// The moon's line width, as a share of its radius. It is wider than the
-/// planet's line, so the small figure stays legible.
-pub const MOON_LINE: f64 = 0.13;
+/// How much bolder the moon's line is than the planet's, as a share of the
+/// radius: a third of the size needs a bolder line to read as the same line.
+const LINE_BOLDER: f64 = 1.6;
+/// The radius of the button's glass circle, in points, which the planet's
+/// shadow blur is made for.
+const PLANET_RADIUS_PT: f64 = 30.0;
 /// How far the drift moves along the morph of the curve.
 const DRIFT: f64 = 0.3;
 
@@ -36,9 +39,20 @@ pub struct Moon {
     pub busy_drift: Vec<(f64, f64)>,
     /// The far shape of the calm curve: the bloom.
     pub bloom: Vec<(f64, f64)>,
-    /// The line color: the middle hover stop of the planet, which is vivid
-    /// in light and dark mode.
+    /// The planet's own figure at rest, as the button draws it.
+    pub planet: Vec<(f64, f64)>,
+    /// The line color at rest: the planet's white line.
     pub line: Srgb,
+    /// The line width as a share of the moon's radius.
+    pub line_width: f64,
+    /// The planet's own line width, as a share of its radius.
+    pub planet_line_width: f64,
+    /// The planet's soft shadow under the line: color, opacity, and blur as
+    /// a share of the radius.
+    pub shadow: (Srgb, f64, f64),
+    /// The tint over the glass at rest, the middle stop of the planet's
+    /// rest gradient, with its alpha.
+    pub tint: (Srgb, f64),
 }
 
 const fn gcd(a: u8, b: u8) -> u8 {
@@ -110,9 +124,8 @@ fn with_detail(curve: &Curve, more: i16) -> Curve {
 pub fn moon(look: &ButtonLook) -> Moon {
     let planet = look.figure.curve;
     let (calm, busy) = moon_curves(&planet);
-    // The start of the morph is near round for some families: a third of
-    // the way along, the shape shows even at 20 points.
-    let start = 0.35;
+    // The moon rests where its planet rests, at the start of the morph.
+    let start = 0.0;
     let one = |curve: &Curve, morph: f64| {
         figure::frames(curve, &[morph], MOON_POINTS)
             .pop()
@@ -124,7 +137,20 @@ pub fn moon(look: &ButtonLook) -> Moon {
         busy: one(&busy, start + DRIFT),
         busy_drift: one(&busy, 2.0f64.mul_add(DRIFT, start).min(1.0)),
         bloom: one(&calm, 1.0),
-        line: look.palette.hover_stops[1].srgb,
+        planet: one(&planet, start),
+        line: look.palette.line_rest.srgb,
+        line_width: look.figure.line_width * LINE_BOLDER,
+        planet_line_width: look.figure.line_width,
+        shadow: (
+            look.palette.line_shadow.color.srgb,
+            look.palette.line_shadow.alpha,
+            // The planet's blur, in points, over the button's radius.
+            look.palette.line_shadow.radius_pt / PLANET_RADIUS_PT,
+        ),
+        tint: (
+            look.palette.rest_stops[1].srgb,
+            look.material.rest_tint_alpha,
+        ),
     }
 }
 

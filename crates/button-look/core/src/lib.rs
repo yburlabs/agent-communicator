@@ -20,7 +20,7 @@ mod look;
 mod moon;
 mod permute;
 
-pub use moon::{MOON_LINE, MOON_POINTS, Moon, detail, moon, moon_curves};
+pub use moon::{MOON_POINTS, Moon, detail, moon, moon_curves};
 
 use button_look_contract::{ButtonLook, Color, Curve, LedgerError, LookKey, LookLedger};
 

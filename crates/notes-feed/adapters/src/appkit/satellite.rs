@@ -18,8 +18,8 @@ use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAccessibility, NSAutoresizingMaskOptions, NSBackingStoreType, NSBox, NSBoxType, NSColor,
-    NSFloatingWindowLevel, NSFont, NSFontWeightSemibold, NSGlassEffectView, NSPanel,
-    NSTextAlignment, NSTextField, NSTitlePosition, NSView, NSWindowCollectionBehavior,
+    NSFloatingWindowLevel, NSFont, NSFontWeightSemibold, NSGlassEffectView, NSGlassEffectViewStyle,
+    NSPanel, NSTextAlignment, NSTextField, NSTitlePosition, NSView, NSWindowCollectionBehavior,
     NSWindowStyleMask,
 };
 use objc2_core_graphics::CGMutablePath;
@@ -89,7 +89,7 @@ impl Satellite {
         );
         backdrop.setHidden(true);
         host.addSubview(&backdrop);
-        let stand_in = circle_box(mtm, &NSColor::tertiaryLabelColor());
+        let stand_in = circle_box(mtm, &glass_stand_in());
         stand_in.setHidden(true);
         host.addSubview(&stand_in);
 
@@ -97,7 +97,10 @@ impl Satellite {
         let orb = NSView::initWithFrame(NSView::alloc(mtm), side);
         orb.setWantsLayer(true);
         let glass = NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(mtm), side);
-        let solid = circle_box(mtm, &NSColor::windowBackgroundColor());
+        // The clear glass of the button at rest, and the same alpha.
+        glass.setStyle(NSGlassEffectViewStyle::Clear);
+        glass.setAlphaValue(GLASS_ALPHA);
+        let solid = circle_box(mtm, &glass_stand_in());
         solid.setHidden(true);
         let layers: [&NSView; 2] = [&solid, &glass];
         for layer_view in layers {
@@ -118,6 +121,8 @@ impl Satellite {
             11.0, weight,
         )));
         count.setTextColor(Some(&NSColor::labelColor()));
+        // The orb shows no number: the count is its tooltip and its label.
+        count.setHidden(true);
         orb.addSubview(&count);
         host.addSubview(art.effects_view());
         host.addSubview(&orb);
@@ -178,6 +183,8 @@ impl Satellite {
         self.solid.setCornerRadius(side / 2.0);
         self.orb.setFrameSize(NSSize::new(side, side));
         self.art.lay_out(side);
+        self.art
+            .show_planet(local(button), !self.stand_in.isHidden());
         let text_height = 14.0;
         self.count.setFrame(NSRect::new(
             NSPoint::new(0.0, (side - text_height) / 2.0),
@@ -325,6 +332,9 @@ impl Satellite {
     /// Draws a solid orb and a stand-in for the button, for snapshots: the
     /// glass does not draw offscreen.
     pub(crate) fn use_solid(&self, solid: bool) {
+        self.art.show_planet(self.stand_in.frame(), solid);
+        // A box in the orb does not draw offscreen; a layer does.
+        self.art.set_backing(solid.then(glass_stand_in).as_deref());
         self.solid.setHidden(!solid);
         self.glass.setHidden(solid);
         self.stand_in.setHidden(!solid);
@@ -348,6 +358,15 @@ const fn rect(frame: Rect) -> NSRect {
         NSPoint::new(frame.x, frame.y),
         NSSize::new(frame.width, frame.height),
     )
+}
+
+/// The alpha of the clear glass, as the button has at rest.
+const GLASS_ALPHA: f64 = 0.6;
+
+/// The fill that stands in for the clear glass over a desktop, in
+/// snapshots: the glass does not draw offscreen.
+fn glass_stand_in() -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(0.11, 0.11, 0.13, 0.82)
 }
 
 /// A round box filled with `color`.

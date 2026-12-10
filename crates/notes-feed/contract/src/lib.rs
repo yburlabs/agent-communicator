@@ -214,10 +214,20 @@ pub struct MoonFigure {
     pub busy_drift: Vec<(f64, f64)>,
     /// The open figure that blooms when a note lands.
     pub bloom: Vec<(f64, f64)>,
+    /// The button's own figure at rest. Snapshots draw it in the stand-in
+    /// of the button, so the two show side by side.
+    pub planet: Vec<(f64, f64)>,
     /// The color of the line, as sRGB from 0 to 1.
     pub line: (f64, f64, f64),
     /// The line width, as a share of the figure radius.
     pub line_width: f64,
+    /// The button's own line width, as a share of its radius.
+    pub planet_line_width: f64,
+    /// The soft shadow under the line: its sRGB color, its opacity, and its
+    /// blur as a share of the radius.
+    pub shadow: ((f64, f64, f64), f64, f64),
+    /// The tint over the glass: its sRGB color and its alpha.
+    pub tint: ((f64, f64, f64), f64),
 }
 
 #[cfg(test)]

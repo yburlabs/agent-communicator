@@ -3,6 +3,10 @@
 //!
 //! The recognizer gives partial words many times a second on each channel,
 //! so the relay lets at most 10 of them through each second.
+//!
+//! The app can start to listen before the feed exists. The relay keeps the
+//! happenings that change the scene until then, so the satellite starts in
+//! the right state. It drops the motions: they are late by then.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -10,10 +14,15 @@ use button_look_contract::ButtonLook;
 use notes_feed::Coalescer;
 use notes_feed_contract::{ActivitySink, Happening, MoonFigure};
 
+/// The most happenings that the relay keeps before the feed exists.
+const EARLY_KEPT: usize = 8;
+
 /// Forwards each happening to the feed's sink, after the feed is built.
 #[derive(Default)]
 pub(crate) struct Relay {
     sink: Mutex<Option<Arc<dyn ActivitySink>>>,
+    /// What changed the scene before the feed existed.
+    early: Mutex<Vec<Happening>>,
     heard: Mutex<Coalescer>,
     now_ms: Option<fn() -> i64>,
 }
@@ -42,7 +51,12 @@ impl Relay {
 
     /// From now on, each happening goes to `sink`.
     pub(crate) fn connect(&self, sink: Arc<dyn ActivitySink>) {
-        *self.sink.lock().unwrap_or_else(PoisonError::into_inner) = Some(sink);
+        let mut slot = self.sink.lock().unwrap_or_else(PoisonError::into_inner);
+        let early = std::mem::take(&mut *self.early.lock().unwrap_or_else(PoisonError::into_inner));
+        for happening in early {
+            sink.tell(happening);
+        }
+        *slot = Some(sink);
     }
 }
 
@@ -59,13 +73,16 @@ impl ActivitySink for Relay {
                 return;
             }
         }
-        let sink = self
-            .sink
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some(sink) = sink {
+        let slot = self.sink.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(sink) = slot.as_ref() {
             sink.tell(happening);
+        } else if !matches!(happening, Happening::Heard | Happening::Committed) {
+            let mut early = self.early.lock().unwrap_or_else(PoisonError::into_inner);
+            early.push(happening);
+            // Only the last few can matter: each one sets the whole state.
+            if early.len() > EARLY_KEPT {
+                early.remove(0);
+            }
         }
     }
 }
@@ -79,9 +96,18 @@ pub(crate) fn moon_figure(look: &ButtonLook) -> MoonFigure {
         busy: moon.busy,
         busy_drift: moon.busy_drift,
         bloom: moon.bloom,
-        line: (moon.line.r, moon.line.g, moon.line.b),
-        line_width: button_look::MOON_LINE,
+        planet: moon.planet,
+        line: rgb(moon.line),
+        line_width: moon.line_width,
+        planet_line_width: moon.planet_line_width,
+        shadow: (rgb(moon.shadow.0), moon.shadow.1, moon.shadow.2),
+        tint: (rgb(moon.tint.0), moon.tint.1),
     }
+}
+
+/// The parts of `color`, from 0 to 1.
+const fn rgb(color: button_look_contract::Srgb) -> (f64, f64, f64) {
+    (color.r, color.g, color.b)
 }
 
 /// A short name of `happening` for the dev log: it never holds the words.
@@ -107,11 +133,12 @@ mod tests {
     }
 
     #[test]
-    fn the_relay_waits_for_the_feed_and_thins_out_partials() {
+    fn the_relay_keeps_the_state_for_the_feed_and_thins_out_partials() {
         let relay = Relay {
             now_ms: Some(|| 1_000),
             ..Relay::default()
         };
+        relay.tell(Happening::ListeningStarted);
         relay.tell(Happening::Committed);
         let heard = Arc::new(Heard::default());
         let sink: Arc<dyn ActivitySink> = Arc::<Heard>::clone(&heard);
@@ -122,8 +149,12 @@ mod tests {
         relay.tell(Happening::Committed);
         assert_eq!(
             *heard.0.lock().unwrap(),
-            [Happening::Heard, Happening::Committed],
-            "nothing before the feed, one partial at one time"
+            [
+                Happening::ListeningStarted,
+                Happening::Heard,
+                Happening::Committed
+            ],
+            "the state from before the feed, then one partial at one time"
         );
     }
 

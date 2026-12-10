@@ -76,8 +76,12 @@ fn figure() -> MoonFigure {
         busy: square.clone(),
         busy_drift: circle,
         bloom: square,
-        line: (0.4, 0.4, 0.8),
-        line_width: 0.13,
+        planet: Vec::new(),
+        line: (1.0, 1.0, 1.0),
+        line_width: 0.1,
+        planet_line_width: 0.06,
+        shadow: ((0.1, 0.1, 0.2), 0.3, 0.1),
+        tint: ((0.3, 0.3, 0.6), 0.25),
     }
 }
 
