@@ -5,11 +5,17 @@ stops. The app keeps only text, never audio.
 
 ## Channels
 
-- A channel is an input device (`input:<device uid>`) or everything that the
-  Mac plays (`output:system`).
+- A channel is an input device (`input:<device uid>`) or an app that plays
+  sound now (`output:<bundle id>`, such as `output:com.google.Chrome`).
+  Old journal rows can have `output:system`, which was all sound together.
+- An app channel is a Core Audio process tap on the processes of the app.
+  The helper processes of a browser share the channel of the browser. The
+  tap has no input device, so it never opens a microphone. The sound still
+  plays. The app never taps its own process.
 - Each channel has its own audio source and its own `asr-worker` process.
-- Every 2 seconds the app reads the list of channels. A new device opens its
-  channel. A removed device closes its channel. The others keep running.
+- Every 2 seconds the app reads the list of channels. A new device or a
+  new app that plays sound opens its channel. A removed device or an app that
+  stops playing closes its channel. The others keep running.
 - Each journal row has the `channel` column. Use it to tell the user from the
   other side of a call.
 

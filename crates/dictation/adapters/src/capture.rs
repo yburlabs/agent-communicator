@@ -12,6 +12,7 @@ use dictation_contract::{AudioSink, AudioSource, Channel, ChannelInfo, Dictation
 use rtrb::RingBuffer;
 
 use crate::microphone;
+use crate::process_tap::{self, ProcessTap};
 use crate::resample::{Downsampler, downmix};
 use crate::transport;
 
@@ -40,12 +41,14 @@ pub fn available_channels() -> Vec<ChannelInfo> {
             }
         })
         .collect();
-    if host.default_output_device().is_some() {
-        channels.push(ChannelInfo {
-            channel: Channel::SystemOutput,
-            transport: Transport::Other,
-        });
-    }
+    channels.extend(
+        process_tap::playing_apps()
+            .into_iter()
+            .map(|app| ChannelInfo {
+                channel: Channel::App { bundle: app.bundle },
+                transport: Transport::Other,
+            }),
+    );
     channels
 }
 
@@ -60,18 +63,35 @@ fn classify(id: &DeviceId, bluetooth: &HashSet<String>) -> Transport {
     }
 }
 
-fn find_device(channel: &Channel) -> Result<cpal::Device, DictationError> {
+/// The device to read for a channel. An app channel also gives its tap,
+/// which must stay alive as long as the stream runs.
+fn find_device(channel: &Channel) -> Result<(cpal::Device, Option<ProcessTap>), DictationError> {
     let host = cpal::default_host();
-    let found = match channel {
+    let unavailable = || DictationError::Unavailable(format!("no device for {}", channel.id()));
+    match channel {
         Channel::Input { device } => {
             let id: DeviceId = device
                 .parse()
                 .map_err(|e| DictationError::Unavailable(format!("device id {device}: {e}")))?;
             host.device_by_id(&id)
+                .map(|found| (found, None))
+                .ok_or_else(unavailable)
         }
-        Channel::SystemOutput => host.default_output_device(),
-    };
-    found.ok_or_else(|| DictationError::Unavailable(format!("no device for {}", channel.id())))
+        Channel::App { bundle } => {
+            let objects = process_tap::objects_of(bundle);
+            if objects.is_empty() {
+                return Err(unavailable());
+            }
+            let tap = ProcessTap::open(&objects).map_err(DictationError::Unavailable)?;
+            let id: DeviceId = format!("coreaudio:{}", tap.uid())
+                .parse()
+                .map_err(|e| DictationError::Unavailable(format!("tap id: {e}")))?;
+            let found = host.device_by_id(&id).ok_or_else(unavailable)?;
+            Ok((found, Some(tap)))
+        }
+        // The app no longer offers the system output as one channel.
+        Channel::SystemOutput => Err(unavailable()),
+    }
 }
 
 fn map_error(error: &cpal::Error) -> DictationError {
@@ -85,14 +105,16 @@ fn map_error(error: &cpal::Error) -> DictationError {
 /// A running capture. Dropping it stops the stream and the thread.
 struct Running {
     stream: Stream,
+    /// Declared after the stream, so the tap outlives its reader.
+    _tap: Option<ProcessTap>,
     stop: Arc<AtomicBool>,
     thread: JoinHandle<()>,
 }
 
 /// An [`AudioSource`] for one [`Channel`].
 ///
-/// For `Channel::SystemOutput` the stream is a loopback of the default output
-/// device (a Core Audio tap, macOS 14.6 and later), so the app needs the
+/// For `Channel::App` the stream reads a Core Audio tap on the processes of
+/// that app (macOS 14.4 and later), so the app needs the
 /// `NSAudioCaptureUsageDescription` permission.
 #[derive(Debug)]
 pub struct CpalAudioSource {
@@ -166,15 +188,11 @@ impl AudioSource for CpalAudioSource {
     fn start(&mut self, sink: AudioSink) -> Result<(), DictationError> {
         self.stop();
         // Find the device first: an unknown device must fail before the system asks the user.
-        let device = find_device(&self.channel)?;
+        let (device, tap) = find_device(&self.channel)?;
         if matches!(self.channel, Channel::Input { .. }) {
             microphone::ensure_access()?;
         }
-        let supported = match self.channel {
-            Channel::Input { .. } => device.default_input_config(),
-            Channel::SystemOutput => device.default_output_config(),
-        }
-        .map_err(|e| map_error(&e))?;
+        let supported = device.default_input_config().map_err(|e| map_error(&e))?;
         if supported.sample_format() != SampleFormat::F32 {
             return Err(DictationError::Unavailable(format!(
                 "sample format {}",
@@ -219,6 +237,7 @@ impl AudioSource for CpalAudioSource {
             .inspect_err(|_| stop.store(true, Ordering::Release))?;
         stream.play().map_err(|e| map_error(&e))?;
         self.running = Some(RunningHandle(Running {
+            _tap: tap,
             stream,
             stop,
             thread,

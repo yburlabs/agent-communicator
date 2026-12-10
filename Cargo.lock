@@ -420,6 +420,7 @@ version = "0.1.0"
 dependencies = [
  "block2",
  "cpal",
+ "dictation",
  "dictation-contract",
  "hound",
  "objc2",
@@ -427,6 +428,7 @@ dependencies = [
  "objc2-avf-audio",
  "objc2-core-audio",
  "objc2-core-foundation",
+ "objc2-foundation",
  "rtrb",
  "serde",
  "serde_json",

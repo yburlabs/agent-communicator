@@ -380,7 +380,22 @@ mod tests {
 
 use dictation_contract::{ChannelInfo, Transport};
 
-/// The channels to listen to. The system output always counts. An input
+/// The app that owns an audio process.
+///
+/// A browser or an Electron app plays sound from helper processes with ids
+/// such as `com.google.Chrome.helper.Renderer`. This gives the id of the app
+/// itself, so all its helpers share one channel.
+#[must_use]
+pub fn app_of(bundle: &str) -> &str {
+    bundle
+        .to_ascii_lowercase()
+        .find(".helper")
+        .and_then(|at| bundle.get(..at))
+        .filter(|app| !app.is_empty())
+        .unwrap_or(bundle)
+}
+
+/// The channels to listen to. An app channel always counts. An input
 /// device on Bluetooth counts only if `bluetooth_inputs` is true, because
 /// opening its microphone lowers the sound in the headphones.
 #[must_use]
@@ -398,6 +413,22 @@ pub fn wanted(found: &[ChannelInfo], bluetooth_inputs: bool) -> Vec<Channel> {
 #[cfg(test)]
 mod wanted_tests {
     use super::*;
+
+    #[test]
+    fn helpers_share_the_channel_of_their_app() {
+        assert_eq!(
+            app_of("com.google.Chrome.helper.Renderer"),
+            "com.google.Chrome",
+            "chrome"
+        );
+        assert_eq!(
+            app_of("com.tinyspeck.slackmacgap.helper"),
+            "com.tinyspeck.slackmacgap",
+            "slack"
+        );
+        assert_eq!(app_of("com.apple.Music"), "com.apple.Music", "plain app");
+        assert_eq!(app_of(".helper"), ".helper", "nothing before");
+    }
 
     fn input(uid: &str, transport: Transport) -> ChannelInfo {
         ChannelInfo {

@@ -20,7 +20,7 @@ use objc2_core_audio::{
 };
 use objc2_core_foundation::{CFRetained, CFString};
 
-const fn address(selector: u32) -> AudioObjectPropertyAddress {
+pub(crate) const fn address(selector: u32) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress {
         mSelector: selector,
         mScope: kAudioObjectPropertyScopeGlobal,
@@ -33,7 +33,7 @@ const fn address(selector: u32) -> AudioObjectPropertyAddress {
 /// # Safety
 ///
 /// `T` must be the type that Core Audio writes for `selector`.
-unsafe fn read<T: Default>(object: AudioObjectID, selector: u32) -> Option<T> {
+pub(crate) unsafe fn read<T: Default>(object: AudioObjectID, selector: u32) -> Option<T> {
     let address = address(selector);
     let mut value = T::default();
     let mut size = u32::try_from(size_of::<T>()).ok()?;
@@ -53,7 +53,13 @@ unsafe fn read<T: Default>(object: AudioObjectID, selector: u32) -> Option<T> {
 }
 
 fn device_ids() -> Vec<AudioObjectID> {
-    let address = address(kAudioHardwarePropertyDevices);
+    object_list(kAudioHardwarePropertyDevices)
+}
+
+/// The objects in a list property of the system object, such as the devices
+/// or the audio processes.
+pub(crate) fn object_list(selector: u32) -> Vec<AudioObjectID> {
+    let address = address(selector);
     let mut size = 0_u32;
     let system = AudioObjectID::try_from(kAudioObjectSystemObject).unwrap_or(1);
     // SAFETY: the pointers refer to live locals, and the property has no qualifier.
@@ -92,13 +98,18 @@ fn device_ids() -> Vec<AudioObjectID> {
     if status == 0 { ids } else { Vec::new() }
 }
 
-fn uid(device: AudioObjectID) -> Option<String> {
-    // SAFETY: kAudioDevicePropertyDeviceUID is a CFStringRef under the create rule.
-    let raw: Option<*mut CFString> = unsafe { read(device, kAudioDevicePropertyDeviceUID) };
+/// A string property of an object, such as a device uid or a bundle id.
+pub(crate) fn text(object: AudioObjectID, selector: u32) -> Option<String> {
+    // SAFETY: the properties that this crate reads are CFStringRefs under the create rule.
+    let raw: Option<*mut CFString> = unsafe { read(object, selector) };
     let pointer = NonNull::new(raw?)?;
     // SAFETY: Core Audio gave a +1 reference, which `CFRetained` now owns.
     let string = unsafe { CFRetained::from_raw(pointer) };
     Some(string.to_string())
+}
+
+fn uid(device: AudioObjectID) -> Option<String> {
+    text(device, kAudioDevicePropertyDeviceUID)
 }
 
 /// The uids of the devices that connect over Bluetooth or Bluetooth LE.
