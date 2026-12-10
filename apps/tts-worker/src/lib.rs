@@ -20,7 +20,7 @@ use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::Tensor;
 use speech_out_adapters::framing::VoiceFiles;
-use speech_out_adapters::serve;
+use speech_out_adapters::{VoiceHost, serve};
 use speech_out_contract::{Audio, SpeechError, Synthesizer};
 
 /// The languages whose espeak-ng data the worker unpacks.
@@ -125,11 +125,13 @@ struct PiperVoice {
     session: Session,
 }
 
-/// Piper voices on one ONNX Runtime.
+/// Piper voices on one ONNX Runtime. The app sends each voice when a speech
+/// first needs it, so the worker holds only the voices that were heard.
 struct Piper {
     voices: Vec<PiperVoice>,
+    data: Option<PathBuf>,
     // Last: the sessions drop before the runtime that they use.
-    _runtime: Environment,
+    runtime: Environment,
 }
 
 fn failed(error: impl std::fmt::Display) -> SpeechError {
@@ -143,30 +145,41 @@ fn load_session(environment: &Environment, model: &[u8]) -> ort::Result<Session>
 }
 
 impl Piper {
-    fn load(runtime: &Path, files: Vec<VoiceFiles>) -> Result<Self, String> {
-        let data = espeak_data()?;
-        let environment = ort::init_from(runtime)
+    fn start(runtime: &Path) -> Result<Self, String> {
+        let runtime = ort::init_from(runtime)
             .map_err(|e| format!("onnxruntime: {e}"))?
             .build()
             .map_err(|e| format!("onnxruntime: {e}"))?;
-        let mut voices = Vec::new();
-        for file in files {
-            let config = parse_config(&file.config)?;
-            let espeak = EspeakNg::with_data_dir(&config.espeak_voice, &data)
-                .map_err(|e| format!("espeak {}: {e}", config.espeak_voice))?;
-            let session = load_session(&environment, &file.model)
-                .map_err(|e| format!("voice {}: {e}", file.language))?;
-            voices.push(PiperVoice {
-                language: file.language,
-                config,
-                espeak,
-                session,
-            });
-        }
         Ok(Self {
-            voices,
-            _runtime: environment,
+            voices: Vec::new(),
+            data: None,
+            runtime,
         })
+    }
+}
+
+impl VoiceHost for Piper {
+    fn add_voice(&mut self, voice: VoiceFiles) -> Result<(), String> {
+        let data = if let Some(data) = &self.data {
+            data.clone()
+        } else {
+            let data = espeak_data()?;
+            self.data = Some(data.clone());
+            data
+        };
+        let config = parse_config(&voice.config)?;
+        let espeak = EspeakNg::with_data_dir(&config.espeak_voice, &data)
+            .map_err(|e| format!("espeak {}: {e}", config.espeak_voice))?;
+        let session = load_session(&self.runtime, &voice.model)
+            .map_err(|e| format!("voice {}: {e}", voice.language))?;
+        self.voices.retain(|old| old.language != voice.language);
+        self.voices.push(PiperVoice {
+            language: voice.language,
+            config,
+            espeak,
+            session,
+        });
+        Ok(())
     }
 }
 
@@ -232,8 +245,8 @@ pub fn run() -> ExitCode {
     let Some(runtime) = std::env::args_os().nth(1).map(PathBuf::from) else {
         return ExitCode::FAILURE;
     };
-    let served = serve(io::stdin(), &mut io::stdout().lock(), move |files| {
-        let piper: Box<dyn Synthesizer> = Box::new(Piper::load(&runtime, files)?);
+    let served = serve(io::stdin(), &mut io::stdout().lock(), move || {
+        let piper: Box<dyn VoiceHost> = Box::new(Piper::start(&runtime)?);
         Ok(piper)
     });
     // The temporary data folder goes with the container; remove it when we can.

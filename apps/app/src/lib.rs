@@ -147,7 +147,8 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         return Ok(Vec::new());
     }
     let app_id = ledgers.app_id();
-    let commands = commands::for_app(&app_id);
+    let speaker = speech::bundle_speaker();
+    let commands = commands::for_app(&app_id, speaker.clone());
     let voice = open_voice(&app_id, commands.as_ref().map(|c| Arc::clone(&c.listener)));
     let notes = open_notes(&app_id);
     let data_dir = Locations::bundle(&app_id).map(|places| places.data_dir);
@@ -167,7 +168,7 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         }
         // Added last, so «Лента заметок» is the first item of the menu.
         if let Ok(data_dir) = &data_dir {
-            feed::wire(button, data_dir, notes);
+            feed::wire(button, data_dir, notes, speaker);
         }
     });
     appkit::run_with_setup(Box::new(LedgerLooks::new(ledger)), trace, setup).map(|()| Vec::new())

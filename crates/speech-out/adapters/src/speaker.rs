@@ -5,6 +5,7 @@
 //! at the first speech and stops after it has been idle for a while, because
 //! the voices take a few hundred megabytes of memory.
 
+use std::collections::HashSet;
 use std::io::{BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -18,11 +19,11 @@ use speech_out::{language_base, voice_for};
 use speech_out_contract::{Speaker, SpeechError, SpeechEvent, SpeechHandler};
 
 use crate::catalog::VoiceSource;
-use crate::framing::{Reply, Request, VoiceFiles, read_reply, write_init, write_request};
+use crate::framing::{Reply, Request, VoiceFiles, read_reply, write_request};
 use crate::playback::{Command as Play, Playback};
 
 /// How long the worker stays after the last speech.
-const IDLE: Duration = Duration::from_secs(120);
+const IDLE: Duration = Duration::from_secs(60);
 
 /// What the speaker needs to start.
 #[derive(Clone, Debug)]
@@ -82,6 +83,8 @@ enum Message {
 
 struct Worker {
     number: u64,
+    /// The languages whose voice the worker holds.
+    loaded: HashSet<String>,
     child: Child,
     stdin: ChildStdin,
     reader: Option<JoinHandle<()>>,
@@ -117,18 +120,6 @@ struct Supervisor {
 impl Supervisor {
     fn spawn_worker(&mut self) -> Result<(), SpeechError> {
         let fail = |e: &dyn std::fmt::Display| SpeechError::Failed(e.to_string());
-        let files: Vec<VoiceFiles> = self
-            .config
-            .voices
-            .iter()
-            .map(|source| {
-                Ok(VoiceFiles {
-                    language: source.voice.language.clone(),
-                    config: std::fs::read(&source.config).map_err(|e| fail(&e))?,
-                    model: std::fs::read(&source.model).map_err(|e| fail(&e))?,
-                })
-            })
-            .collect::<Result<_, SpeechError>>()?;
         let mut child = Command::new(&self.config.worker)
             .arg(&self.config.runtime)
             .stdin(Stdio::piped())
@@ -136,11 +127,10 @@ impl Supervisor {
             .stderr(Stdio::inherit())
             .spawn()
             .map_err(|e| fail(&e))?;
-        let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             drop(child.kill());
             return Err(SpeechError::Failed("the worker has no pipes".to_owned()));
         };
-        write_init(&mut stdin, &files).map_err(|e| fail(&e))?;
         self.workers += 1;
         let number = self.workers;
         let inbox = self.inbox.clone();
@@ -160,6 +150,7 @@ impl Supervisor {
             .map_err(|e| fail(&e))?;
         self.worker = Some(Worker {
             number,
+            loaded: HashSet::new(),
             child,
             stdin,
             reader: Some(reader),
@@ -175,6 +166,35 @@ impl Supervisor {
         write_request(&mut worker.stdin, request)
             .and_then(|()| worker.stdin.flush())
             .map_err(|e| SpeechError::Failed(e.to_string()))
+    }
+
+    /// Send the voice for `language` to the worker, once. A voice that no
+    /// speech needs stays out of the memory of the worker.
+    fn ensure_voice(&mut self, language: &str) -> Result<(), SpeechError> {
+        let loaded = self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.loaded.contains(language));
+        if loaded {
+            return Ok(());
+        }
+        let source = self
+            .config
+            .voices
+            .iter()
+            .find(|source| source.voice.language == language)
+            .ok_or(SpeechError::NotAvailable)?;
+        let fail = |e: &dyn std::fmt::Display| SpeechError::Failed(e.to_string());
+        let voice = VoiceFiles {
+            language: language.to_owned(),
+            config: std::fs::read(&source.config).map_err(|e| fail(&e))?,
+            model: std::fs::read(&source.model).map_err(|e| fail(&e))?,
+        };
+        self.send_request(&Request::Load(voice))?;
+        if let Some(worker) = self.worker.as_mut() {
+            worker.loaded.insert(language.to_owned());
+        }
+        Ok(())
     }
 
     fn cancel(&mut self) {
@@ -195,9 +215,12 @@ impl Supervisor {
     fn speak(&mut self, id: u64, language: &str, text: &str, gate: &Arc<Gate>) {
         self.cancel();
         self.last_used = Instant::now();
-        if self.worker.is_none()
-            && let Err(error) = self.spawn_worker()
-        {
+        let started = if self.worker.is_none() {
+            self.spawn_worker()
+        } else {
+            Ok(())
+        };
+        if let Err(error) = started.and_then(|()| self.ensure_voice(language)) {
             gate.emit(SpeechEvent::Failed(error.to_string()));
             return;
         }
@@ -314,7 +337,7 @@ fn supervise(
         last_used: Instant::now(),
     };
     loop {
-        match messages.recv_timeout(Duration::from_secs(10)) {
+        match messages.recv_timeout(Duration::from_secs(5)) {
             Ok(message) => {
                 if !supervisor.handle(message) {
                     break;

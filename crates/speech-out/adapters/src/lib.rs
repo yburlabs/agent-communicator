@@ -13,5 +13,5 @@ mod serve;
 mod speaker;
 
 pub use catalog::{VoiceSource, load_voices, parse_voices};
-pub use serve::serve;
+pub use serve::{VoiceHost, serve};
 pub use speaker::{ProcessSpeaker, SpeakerConfig};

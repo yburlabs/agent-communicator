@@ -2,10 +2,10 @@
 //!
 //! The app writes to the stdin of the worker:
 //!
-//! 1. The init message: a `u32` count of voices, then for each voice its
-//!    language, its config and its model, each as a `u32` length and bytes.
-//! 2. Any number of requests, each a tag byte and its fields: `1` speak
-//!    (`u64` id, language, text) or `2` cancel.
+//! Requests, each a tag byte and its fields: `1` speak (`u64` id, language,
+//! text), `2` cancel, or `3` load a voice (language, config, model, each as a
+//! `u32` length and bytes). The worker holds no voice at start. The app loads
+//! a voice at its first speech, so a language that nobody hears costs no memory.
 //!
 //! The worker writes replies to its stdout, each a tag byte and its fields.
 //! The format has no engine in it: a worker with another engine speaks it too.
@@ -18,8 +18,6 @@ const MAX_BLOB: u32 = 512 * 1024 * 1024;
 const MAX_TEXT: u32 = 4 * 1024 * 1024;
 /// The most samples in one audio reply: two minutes at 48 kHz.
 const MAX_SAMPLES: u32 = 48_000 * 120;
-/// The most voices that the init message can have.
-const MAX_VOICES: u32 = 64;
 
 /// The files of one voice, as the app sends them to the worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +44,8 @@ pub enum Request {
     },
     /// Stop the speech that runs.
     Cancel,
+    /// Load a voice. A voice for the same language replaces the old one.
+    Load(VoiceFiles),
 }
 
 /// A reply from the worker.
@@ -133,42 +133,6 @@ fn get_text(input: &mut impl Read) -> io::Result<String> {
     String::from_utf8(get_bytes(input, MAX_TEXT)?).map_err(|_e| invalid("text is not UTF-8"))
 }
 
-/// Write the init message.
-///
-/// # Errors
-///
-/// Returns an error if the pipe fails.
-pub fn write_init(out: &mut impl Write, voices: &[VoiceFiles]) -> io::Result<()> {
-    put_u32(out, len_u32(voices.len())?)?;
-    for voice in voices {
-        put_bytes(out, voice.language.as_bytes())?;
-        put_bytes(out, &voice.config)?;
-        put_bytes(out, &voice.model)?;
-    }
-    out.flush()
-}
-
-/// Read the init message.
-///
-/// # Errors
-///
-/// Returns an error if the pipe fails or the message is not valid.
-pub fn read_init(input: &mut impl Read) -> io::Result<Vec<VoiceFiles>> {
-    let count = get_u32(input)?;
-    if count > MAX_VOICES {
-        return Err(invalid("too many voices"));
-    }
-    (0..count)
-        .map(|_| {
-            Ok(VoiceFiles {
-                language: get_text(input)?,
-                config: get_bytes(input, MAX_BLOB)?,
-                model: get_bytes(input, MAX_BLOB)?,
-            })
-        })
-        .collect()
-}
-
 /// Write a request.
 ///
 /// # Errors
@@ -183,6 +147,12 @@ pub fn write_request(out: &mut impl Write, request: &Request) -> io::Result<()> 
             put_bytes(out, text.as_bytes())?;
         }
         Request::Cancel => out.write_all(&[2])?,
+        Request::Load(voice) => {
+            out.write_all(&[3])?;
+            put_bytes(out, voice.language.as_bytes())?;
+            put_bytes(out, &voice.config)?;
+            put_bytes(out, &voice.model)?;
+        }
     }
     out.flush()
 }
@@ -204,6 +174,11 @@ pub fn read_request(input: &mut impl Read) -> io::Result<Option<Request>> {
             text: get_text(input)?,
         })),
         2 => Ok(Some(Request::Cancel)),
+        3 => Ok(Some(Request::Load(VoiceFiles {
+            language: get_text(input)?,
+            config: get_bytes(input, MAX_BLOB)?,
+            model: get_bytes(input, MAX_BLOB)?,
+        }))),
         _ => Err(invalid("unknown request")),
     }
 }
@@ -286,29 +261,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_init_message_round_trips() {
-        let voices = vec![
-            VoiceFiles {
-                language: "ru".to_owned(),
-                config: b"{}".to_vec(),
-                model: vec![1, 2, 3],
-            },
-            VoiceFiles {
-                language: "en".to_owned(),
-                config: Vec::new(),
-                model: vec![9],
-            },
-        ];
-        let mut bytes = Vec::new();
-        write_init(&mut bytes, &voices).unwrap();
-        assert_eq!(
-            read_init(&mut Cursor::new(bytes)).unwrap(),
-            voices,
-            "voices"
-        );
-    }
-
-    #[test]
     fn requests_round_trip_and_the_end_of_the_pipe_is_none() {
         let speak = Request::Speak {
             id: 7,
@@ -318,6 +270,12 @@ mod tests {
         let mut bytes = Vec::new();
         write_request(&mut bytes, &speak).unwrap();
         write_request(&mut bytes, &Request::Cancel).unwrap();
+        let load = Request::Load(VoiceFiles {
+            language: "ru".to_owned(),
+            config: b"{}".to_vec(),
+            model: vec![1, 2, 3],
+        });
+        write_request(&mut bytes, &load).unwrap();
         let mut input = Cursor::new(bytes);
         assert_eq!(read_request(&mut input).unwrap(), Some(speak), "speak");
         assert_eq!(
@@ -325,6 +283,7 @@ mod tests {
             Some(Request::Cancel),
             "cancel"
         );
+        assert_eq!(read_request(&mut input).unwrap(), Some(load), "load");
         assert_eq!(read_request(&mut input).unwrap(), None, "end");
     }
 

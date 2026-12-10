@@ -127,7 +127,6 @@ dependencies = [
  "note-taker-contract",
  "notes-feed",
  "notes-feed-adapters",
- "notes-feed-contract",
  "speech-out-adapters",
  "speech-out-contract",
  "tempfile",

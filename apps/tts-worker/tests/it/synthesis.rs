@@ -7,9 +7,7 @@ mod tests {
     use std::process::{Command, Stdio};
     use std::time::Instant;
 
-    use speech_out_adapters::framing::{
-        Reply, Request, VoiceFiles, read_reply, write_init, write_request,
-    };
+    use speech_out_adapters::framing::{Reply, Request, VoiceFiles, read_reply, write_request};
 
     fn models(file: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -48,15 +46,13 @@ mod tests {
         .expect("worker starts");
         let mut stdin = child.stdin.take().unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
-        write_init(
-            &mut stdin,
-            &[
-                voice("ru", "ru_RU-dmitri-medium"),
-                voice("en", "en_US-joe-medium"),
-            ],
-        )
-        .unwrap();
         assert_eq!(read_reply(&mut stdout).unwrap(), Reply::Ready, "loads");
+        let name = if language == "ru" {
+            "ru_RU-dmitri-medium"
+        } else {
+            "en_US-joe-medium"
+        };
+        write_request(&mut stdin, &Request::Load(voice(language, name))).unwrap();
         let start = Instant::now();
         write_request(
             &mut stdin,
