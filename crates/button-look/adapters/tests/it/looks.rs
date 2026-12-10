@@ -1,10 +1,9 @@
-//! Test looks that cover every loop kind, rendering, an aura and an aurora.
+//! Test looks that cover every loop kind, every figure family and an aurora.
 
 use button_look_adapters::appkit::LookSource;
 use button_look_contract::{
-    Animation, Aura, Aurora, Blob, ButtonLook, Color, Drift, Glyph, Harmony, Loop, LoopKind,
-    Material, Oklch, Palette, Shadow, Spring, Srgb, SymbolEffect, SymbolRendering, SymbolScale,
-    SymbolWeight,
+    Animation, Aurora, Blob, ButtonLook, Color, Curve, Drift, Figure, Harmony, Loop, LoopKind,
+    Material, Oklch, Palette, Shadow, Span, Spring, Srgb,
 };
 
 /// Gives test looks in a cycle that covers every loop kind.
@@ -58,31 +57,30 @@ const KINDS: [LoopKind; 5] = [
     LoopKind::HueDrift,
     LoopKind::GradientSway,
 ];
-const RENDERINGS: [SymbolRendering; 4] = [
-    SymbolRendering::Monochrome,
-    SymbolRendering::Hierarchical,
-    SymbolRendering::Palette,
-    SymbolRendering::Multicolor,
-];
-const WEIGHTS: [SymbolWeight; 9] = [
-    SymbolWeight::UltraLight,
-    SymbolWeight::Thin,
-    SymbolWeight::Light,
-    SymbolWeight::Regular,
-    SymbolWeight::Medium,
-    SymbolWeight::Semibold,
-    SymbolWeight::Bold,
-    SymbolWeight::Heavy,
-    SymbolWeight::Black,
-];
-const SCALES: [SymbolScale; 3] = [SymbolScale::Small, SymbolScale::Medium, SymbolScale::Large];
-const EFFECTS: [SymbolEffect; 6] = [
-    SymbolEffect::Bounce,
-    SymbolEffect::Pulse,
-    SymbolEffect::Wiggle,
-    SymbolEffect::Breathe,
-    SymbolEffect::Scale,
-    SymbolEffect::VariableColor,
+/// One curve of each family.
+const CURVES: [Curve; 4] = [
+    Curve::Superformula {
+        lobes: 5,
+        n: Span { from: 4.0, to: 0.5 },
+    },
+    Curve::Rose {
+        petals: 5,
+        loops: 2,
+        depth: Span { from: 0.3, to: 0.9 },
+    },
+    Curve::Spirograph {
+        ring: 7,
+        wheel: 3,
+        pen: Span { from: 0.6, to: 1.3 },
+    },
+    Curve::Lissajous {
+        x_turns: 3,
+        y_turns: 4,
+        phase_deg: Span {
+            from: 0.0,
+            to: 90.0,
+        },
+    },
 ];
 
 /// Picks item number `serial` of `items`, round and round.
@@ -91,28 +89,17 @@ fn pick<T: Copy>(items: &[T], serial: u64, fallback: T) -> T {
     items.iter().copied().cycle().nth(index).unwrap_or(fallback)
 }
 
-/// Builds test look number `serial`. Serial 7 names a symbol that does not
-/// exist, so the shell must fall back to `sparkles`.
+/// Builds test look number `serial`.
 pub(crate) fn look(serial: u64) -> ButtonLook {
     let stops = [gray(0.3), gray(0.5), gray(0.7)];
     ButtonLook {
         serial,
-        glyph: Glyph {
-            symbol: if serial == 7 {
-                "no.such.symbol"
-            } else {
-                pick(&["star.fill", "bolt", "leaf.fill"], serial, "star.fill")
-            },
-            filled: true,
-            weight: pick(&WEIGHTS, serial, SymbolWeight::Regular),
-            rendering: pick(&RENDERINGS, serial, SymbolRendering::Monochrome),
-            scale: pick(&SCALES, serial, SymbolScale::Large),
-            aura: serial.is_multiple_of(2).then_some(Aura {
-                symmetry: 5,
-                n1: 4.0,
-                n2: 4.0,
-                opacity: 0.2,
-            }),
+        figure: Figure {
+            curve: pick(&CURVES, serial, CURVES[0]),
+            line_width: 0.06,
+            morph_period_s: 4.0,
+            comet: 0.1,
+            echo_lag: 0.08,
         },
         palette: Palette {
             harmony: pick(
@@ -123,9 +110,9 @@ pub(crate) fn look(serial: u64) -> ButtonLook {
             rest_stops: stops,
             hover_stops: stops,
             gradient_angle_deg: 30.0,
-            glyph_rest: gray(0.1),
-            glyph_hover: gray(0.95),
-            glyph_shadow: Shadow {
+            line_rest: gray(0.1),
+            line_hover: gray(0.95),
+            line_shadow: Shadow {
                 color: gray(0.1),
                 alpha: 0.35,
                 radius_pt: 2.0,
@@ -140,7 +127,6 @@ pub(crate) fn look(serial: u64) -> ButtonLook {
         animation: Animation {
             hover_in: spring(),
             hover_out: spring(),
-            symbol_effect: pick(&EFFECTS, serial, SymbolEffect::Bounce),
             primary: Loop {
                 kind: pick(&KINDS, serial, LoopKind::Wobble),
                 amplitude: 4.0,

@@ -3,48 +3,7 @@
 
 use core::f64::consts::TAU;
 
-use button_look_contract::{Aura, Drift};
-
-/// The point size of the symbol. The contract scales it with `SymbolScale`.
-pub(crate) const SYMBOL_POINT_SIZE: f64 = 24.0;
-
-/// Gives the superformula radius of `aura` at `angle`, with `a = b = 1` and
-/// `n3 = n2`.
-pub(crate) fn aura_radius(aura: Aura, angle: f64) -> f64 {
-    let quarter = f64::from(aura.symmetry) * angle / 4.0;
-    let sum = quarter.cos().abs().powf(aura.n2) + quarter.sin().abs().powf(aura.n2);
-    if sum <= f64::EPSILON {
-        1.0
-    } else {
-        sum.powf(-1.0 / aura.n1)
-    }
-}
-
-/// Gives `steps + 1` points of the aura outline around `center`, scaled so
-/// that the widest point is at `reach`.
-pub(crate) fn aura_outline(
-    aura: Aura,
-    center: (f64, f64),
-    reach: f64,
-    steps: u32,
-) -> Vec<(f64, f64)> {
-    let angles = (0..=steps).map(|step| TAU * f64::from(step) / f64::from(steps.max(1)));
-    let radii: Vec<f64> = angles
-        .clone()
-        .map(|angle| aura_radius(aura, angle))
-        .collect();
-    let widest = radii.iter().copied().fold(f64::EPSILON, f64::max);
-    angles
-        .zip(radii)
-        .map(|(angle, radius)| {
-            let length = reach * radius / widest;
-            (
-                length.mul_add(angle.cos(), center.0),
-                length.mul_add(angle.sin(), center.1),
-            )
-        })
-        .collect()
-}
+use button_look_contract::Drift;
 
 /// Gives the gradient start and end points, in unit coordinates, for a
 /// direction of `degrees`.
@@ -119,7 +78,74 @@ impl AuroraMotion {
     }
 }
 
-/// The scale of the aurora for a sound level, 0 to 1. The power below 1
+/// How the figure moves in one mode, relative to its hover morph.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FigureMotion {
+    /// How far each morph goes, 0 to 1. It always starts at 0.
+    pub(crate) reach: f64,
+    /// The factor on the morph period: above 1 is slower.
+    pub(crate) pace: f64,
+    /// The factor on the morph period for one lap of the comet, or `None`
+    /// for no comet.
+    pub(crate) comet_pace: Option<f64>,
+    /// The opacity of the echo.
+    pub(crate) echo: f64,
+    /// The factor on the morph period for one turn of the figure, or
+    /// `None` for no turn.
+    pub(crate) spin_pace: Option<f64>,
+    /// The morph that Reduce Motion holds still.
+    pub(crate) still: f64,
+}
+
+impl FigureMotion {
+    /// The motion of idle, hover or listening. Idle breathes a little and
+    /// slowly. Hover morphs the whole way, with the comet. Listening is
+    /// quick and turns, so it reads as attention, and holds another shape
+    /// when it is still.
+    pub(crate) const fn of(idle: bool, listening: bool) -> Self {
+        if listening {
+            Self {
+                reach: 1.0,
+                pace: 0.45,
+                comet_pace: Some(0.35),
+                echo: 0.45,
+                spin_pace: Some(2.5),
+                still: 0.6,
+            }
+        } else if idle {
+            Self {
+                reach: 0.35,
+                pace: 3.0,
+                comet_pace: None,
+                echo: 0.25,
+                spin_pace: None,
+                still: 0.0,
+            }
+        } else {
+            Self {
+                reach: 1.0,
+                pace: 1.0,
+                comet_pace: Some(0.8),
+                echo: 0.4,
+                spin_pace: None,
+                still: 0.0,
+            }
+        }
+    }
+}
+
+/// Gives `steps + 1` morph values of one cycle: from 0 out to `reach` and
+/// back, with an ease at both ends.
+pub(crate) fn morph_steps(reach: f64, steps: u32) -> Vec<f64> {
+    (0..=steps)
+        .map(|step| {
+            let t = TAU * f64::from(step) / f64::from(steps.max(1));
+            reach * (1.0 - t.cos()) / 2.0
+        })
+        .collect()
+}
+
+/// The scale of the aurora and the figure for a sound level, 0 to 1. The power below 1
 /// lifts quiet speech, so the field answers a normal voice.
 pub(crate) fn swell_scale(level: f64) -> f64 {
     let level = if level.is_finite() {
@@ -140,11 +166,11 @@ pub(crate) fn burst_shape(serial: u64) -> (u32, f64, f64) {
 
 #[cfg(test)]
 mod tests {
-    use button_look_contract::{Aura, Drift};
+    use button_look_contract::Drift;
 
     use super::{
-        AuroraMotion, aura_outline, aura_radius, breath_scales, burst_shape, drift_offsets,
-        gradient_points, swell_scale,
+        AuroraMotion, FigureMotion, breath_scales, burst_shape, drift_offsets, gradient_points,
+        morph_steps, swell_scale,
     };
 
     fn close(a: f64, b: f64) -> bool {
@@ -152,28 +178,29 @@ mod tests {
     }
 
     #[test]
-    fn a_round_aura_is_a_circle() {
-        let aura = Aura {
-            symmetry: 4,
-            n1: 2.0,
-            n2: 2.0,
-            opacity: 0.2,
-        };
+    fn a_morph_leaves_rest_and_comes_back() {
+        let steps = morph_steps(0.4, 16);
+        assert_eq!(steps.len(), 17, "steps + 1 values close the cycle");
         assert!(
-            close(aura_radius(aura, 0.0), 1.0),
-            "n1 = n2 = 2 gives a circle"
+            close(steps[0], 0.0) && close(steps[16], 0.0),
+            "it starts at rest"
         );
+        assert!(close(steps[8], 0.4), "it turns at the reach");
+        assert!(steps.iter().all(|m| (0.0..=0.4 + 1e-9).contains(m)));
+    }
+
+    #[test]
+    fn the_figure_has_3_distinct_modes() {
+        let idle = FigureMotion::of(true, false);
+        let hover = FigureMotion::of(false, false);
+        let listening = FigureMotion::of(false, true);
+        assert!(idle.pace > hover.pace && hover.pace > listening.pace);
+        assert!(idle.reach < hover.reach, "idle morphs less");
+        assert!(idle.comet_pace.is_none(), "idle has no comet");
+        assert!(listening.spin_pace.is_some() && hover.spin_pace.is_none());
         assert!(
-            close(aura_radius(aura, 1.0), 1.0),
-            "n1 = n2 = 2 gives a circle"
-        );
-        let outline = aura_outline(aura, (30.0, 30.0), 10.0, 4);
-        assert_eq!(outline.len(), 5, "steps + 1 points close the shape");
-        assert!(
-            outline
-                .iter()
-                .all(|(x, y)| close((x - 30.0).hypot(y - 30.0), 10.0)),
-            "every point is at the reach"
+            !close(listening.still, hover.still),
+            "a still listening shape"
         );
     }
 

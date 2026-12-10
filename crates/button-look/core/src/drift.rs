@@ -1,4 +1,4 @@
-//! The hue drift loop: hue turns in `OKLCH` that keep the glyph readable.
+//! The hue drift loop: hue turns in `OKLCH` that keep the line readable.
 
 use crate::color::{color, contrast, fits, max_chroma};
 use button_look_contract::Color;
@@ -23,7 +23,7 @@ const SHARES: [f64; FRAMES] = [
 const SAMPLES: usize = 7;
 /// The largest drift, in degrees.
 const MAX_AMPLITUDE: f64 = 40.0;
-/// The lowest glyph contrast that a frame may have.
+/// The lowest line contrast that a frame may have.
 const MIN_CONTRAST: f64 = 3.0;
 
 /// `color` with its `OKLCH` hue turned by `degrees`. The lightness stays.
@@ -51,15 +51,15 @@ pub(crate) fn amplitude(digit: u64, levels: u64, high: f64) -> f64 {
 }
 
 /// The largest top amplitude, at most 40 degrees, for which every frame
-/// of every level keeps the contrast of `glyph` to each gradient sample at 3:1 or
-/// more. It depends only on the stops and the glyph, which the look shows,
+/// of every level keeps the contrast of `line` to each gradient sample at 3:1 or
+/// more. It depends only on the stops and the line, which the look shows,
 /// so each amplitude level stays distinct.
-pub(crate) fn limit(stops: &[Color; 3], glyph: Color, levels: u64) -> f64 {
+pub(crate) fn limit(stops: &[Color; 3], line: Color, levels: u64) -> f64 {
     let readable = |degrees: f64| {
         let turned = stops.map(|stop| rotated(stop, degrees));
         crate::gradient::colors::<SAMPLES>(&turned)
             .iter()
-            .all(|&sample| contrast(glyph, sample) >= MIN_CONTRAST)
+            .all(|&sample| contrast(line, sample) >= MIN_CONTRAST)
     };
     let mut high = MAX_AMPLITUDE;
     // 20 tries shrink the top from 40 to about 0.13 degrees.

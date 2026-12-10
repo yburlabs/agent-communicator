@@ -1,36 +1,27 @@
 //! Core Animation pieces of the button: springs, fades, the gradient, the
-//! aura, the loops and the particle burst. Each function takes its values
+//! loops and the particle burst. Each function takes its values
 //! from a `ButtonLook` part, not from constants.
-#![expect(
-    unsafe_code,
-    reason = "Core Animation takes untyped values, and symbol effects have no safe binding"
-)]
+#![expect(unsafe_code, reason = "Core Animation takes untyped values")]
 
 use core::f64::consts::{PI, TAU};
 
 use block2::RcBlock;
 use button_look::hue_drift_frames;
-use button_look_contract::{Aura, Color, Loop, LoopKind, Shadow, Spring, Srgb, SymbolEffect};
-use objc2::msg_send;
+use button_look_contract::{Color, Loop, LoopKind, Shadow, Spring, Srgb};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2_app_kit::{NSColor, NSImage, NSImageView};
+use objc2_app_kit::NSColor;
 use objc2_core_foundation::{CFType, CGFloat, CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGColor, CGMutablePath, CGPath};
+use objc2_core_graphics::CGColor;
 use objc2_foundation::{NSArray, NSNumber, NSString, NSValue, ns_string};
 use objc2_quartz_core::{
     CAAnimation, CAAnimationGroup, CABasicAnimation, CAGradientLayer, CAKeyframeAnimation, CALayer,
-    CAMediaTiming, CAMediaTimingFunction, CAShapeLayer, CASpringAnimation, CATransaction,
-    CATransform3D, CATransition, NSValueCATransform3DAdditions,
-    kCAMediaTimingFunctionEaseInEaseOut, kCAMediaTimingFunctionEaseOut, kCATransitionFade,
-};
-use objc2_symbols::{
-    NSSymbolBounceEffect, NSSymbolBreatheEffect, NSSymbolEffect, NSSymbolEffectOptions,
-    NSSymbolPulseEffect, NSSymbolReplaceContentTransition, NSSymbolScaleEffect,
-    NSSymbolVariableColorEffect, NSSymbolWiggleEffect,
+    CAMediaTiming, CAMediaTimingFunction, CASpringAnimation, CATransaction, CATransform3D,
+    NSValueCATransform3DAdditions, kCAMediaTimingFunctionEaseInEaseOut,
+    kCAMediaTimingFunctionEaseOut,
 };
 
-use super::style::{aura_outline, gradient_points};
+use super::style::gradient_points;
 
 /// The animation key of the hover spring.
 const HOVER_KEY: &str = "hover";
@@ -137,7 +128,7 @@ fn fade_number(layer: &CALayer, key_path: &NSString, from: f32, to: f32, seconds
     layer.addAnimation_forKey(&animation, Some(key_path));
 }
 
-/// Draws the glyph shadow of `shadow`, faded in `seconds` to its full
+/// Draws the figure shadow of `shadow`, faded in `seconds` to its full
 /// opacity if `visible`, or to none.
 pub(crate) fn paint_shadow(layer: &CALayer, shadow: Shadow, visible: bool, seconds: f64) {
     layer.setShadowColor(Some(&cg_color(shadow.color.srgb, 1.0)));
@@ -202,51 +193,14 @@ pub(crate) fn paint_gradient(
     gradient.setEndPoint(CGPoint::new(ex, ey));
 }
 
-/// Builds the aura shape layer for a circle of `size`.
-pub(crate) fn aura_layer(size: CGSize) -> Retained<CAShapeLayer> {
-    let aura = CAShapeLayer::new();
-    aura.setFrame(CGRect::new(CGPoint::ZERO, size));
-    aura.setHidden(true);
-    aura
-}
-
-/// Draws `aura` behind the glyph in `color`, or hides the layer.
-pub(crate) fn paint_aura(layer: &CAShapeLayer, aura: Option<Aura>, color: Srgb, size: CGSize) {
-    let Some(aura) = aura else {
-        layer.setHidden(true);
-        return;
-    };
-    let path = CGMutablePath::new();
-    let outline = aura_outline(
-        aura,
-        (size.width / 2.0, size.height / 2.0),
-        size.width * 0.42,
-        120,
-    );
-    for (index, (x, y)) in outline.into_iter().enumerate() {
-        if index == 0 {
-            // SAFETY: the transform is null, so the point is used as it is.
-            unsafe { CGMutablePath::move_to_point(Some(&path), core::ptr::null(), x, y) };
-        } else {
-            // SAFETY: as above, after the first point.
-            unsafe { CGMutablePath::add_line_to_point(Some(&path), core::ptr::null(), x, y) };
-        }
-    }
-    CGMutablePath::close_subpath(Some(&path));
-    let shape: &CGPath = &path;
-    layer.setPath(Some(shape));
-    layer.setFillColor(Some(&cg_color(color, aura.opacity)));
-    layer.setHidden(false);
-}
-
 /// The layers that the loops move.
 #[derive(Debug)]
 pub(crate) struct LoopTargets<'a> {
-    /// The glyph layer, with its anchor at the center.
-    pub(crate) glyph: &'a CALayer,
+    /// The figure layer, with its anchor at the center.
+    pub(crate) figure: &'a CALayer,
     /// The glass layer, which the hover spring also scales.
     pub(crate) glass: &'a CALayer,
-    /// The gradient behind the glyph.
+    /// The gradient behind the figure.
     pub(crate) gradient: &'a CAGradientLayer,
     /// The hover stops, for a hue drift.
     pub(crate) stops: &'a [Color; 3],
@@ -328,7 +282,7 @@ pub(crate) fn start_loop(targets: &LoopTargets<'_>, index: usize, motion: Loop) 
                 motion.period_s,
                 false,
             );
-            targets.glyph.addAnimation_forKey(&animation, Some(&key));
+            targets.figure.addAnimation_forKey(&animation, Some(&key));
         }
         LoopKind::Pulse => {
             // Scale about the center: the layer anchor is its corner. An
@@ -350,7 +304,7 @@ pub(crate) fn start_loop(targets: &LoopTargets<'_>, index: usize, motion: Loop) 
             targets.glass.addAnimation_forKey(&animation, Some(&key));
         }
         LoopKind::Orbit => {
-            // A circle through the start point, so the glyph leaves from where it is.
+            // A circle through the start point, so the figure leaves from where it is.
             let values: Vec<Retained<AnyObject>> = (0..=24)
                 .map(|step| {
                     let turn = TAU * f64::from(step) / 24.0;
@@ -360,7 +314,7 @@ pub(crate) fn start_loop(targets: &LoopTargets<'_>, index: usize, motion: Loop) 
             let animation = keyframes(ns_string!("position"), &values, motion.period_s);
             animation.setAdditive(true);
             animation.setTimingFunctions(None);
-            targets.glyph.addAnimation_forKey(&animation, Some(&key));
+            targets.figure.addAnimation_forKey(&animation, Some(&key));
         }
         LoopKind::HueDrift => {
             let values: Vec<Retained<AnyObject>> = hue_drift_frames(targets.stops, amp)
@@ -392,15 +346,15 @@ pub(crate) fn start_loop(targets: &LoopTargets<'_>, index: usize, motion: Loop) 
 }
 
 /// Stops every loop with no jump: each layer goes back from where it is on
-/// screen. The glyph turn and the glass scale stay at their shown values
-/// for the caller to spring back; the glyph position and the gradient
+/// screen. The figure turn and the glass scale stay at their shown values
+/// for the caller to spring back; the figure position and the gradient
 /// direction ease back in `seconds`, or jump back with 0.
 pub(crate) fn stop_loops_from_shown(targets: &LoopTargets<'_>, seconds: f64) {
-    let glyph_transform = shown_transform(targets.glyph);
+    let figure_transform = shown_transform(targets.figure);
     let glass_transform = shown_transform(targets.glass);
     // SAFETY: the presentation layer is a read-only copy of what is on screen.
-    let glyph_position = unsafe { targets.glyph.presentationLayer() }
-        .map_or_else(|| targets.glyph.position(), |shown| shown.position());
+    let figure_position = unsafe { targets.figure.presentationLayer() }
+        .map_or_else(|| targets.figure.position(), |shown| shown.position());
     // SAFETY: as above, for the gradient.
     let gradient = unsafe { targets.gradient.presentationLayer() }
         .and_then(|shown| shown.downcast::<CAGradientLayer>().ok());
@@ -409,13 +363,13 @@ pub(crate) fn stop_loops_from_shown(targets: &LoopTargets<'_>, seconds: f64) {
         |shown| (shown.startPoint(), shown.endPoint()),
     );
     stop_loops(targets);
-    targets.glyph.setTransform(glyph_transform);
+    targets.figure.setTransform(figure_transform);
     targets.glass.setTransform(glass_transform);
     ease_point(
-        targets.glyph,
+        targets.figure,
         ns_string!("position"),
-        glyph_position,
-        targets.glyph.position(),
+        figure_position,
+        targets.figure.position(),
         seconds,
     );
     ease_point(
@@ -450,68 +404,13 @@ fn ease_point(layer: &CALayer, key_path: &NSString, from: CGPoint, to: CGPoint, 
 fn stop_loops(targets: &LoopTargets<'_>) {
     for index in 0..2 {
         let key = loop_key(index);
-        targets.glyph.removeAnimationForKey(&key);
+        targets.figure.removeAnimationForKey(&key);
         targets.glass.removeAnimationForKey(&key);
         targets.gradient.removeAnimationForKey(&key);
         targets
             .gradient
             .removeAnimationForKey(&NSString::from_str(&format!("{key}-end")));
     }
-}
-
-/// Makes the Symbols framework object for `effect`.
-fn symbol_effect(effect: SymbolEffect) -> Retained<NSSymbolEffect> {
-    // SAFETY: each constructor is a class method with no arguments.
-    unsafe {
-        match effect {
-            SymbolEffect::Bounce => Retained::into_super(NSSymbolBounceEffect::bounceUpEffect()),
-            SymbolEffect::Pulse => Retained::into_super(NSSymbolPulseEffect::effect()),
-            SymbolEffect::Wiggle => Retained::into_super(NSSymbolWiggleEffect::effect()),
-            SymbolEffect::Breathe => Retained::into_super(NSSymbolBreatheEffect::effect()),
-            SymbolEffect::Scale => Retained::into_super(NSSymbolScaleEffect::effect()),
-            SymbolEffect::VariableColor => {
-                Retained::into_super(NSSymbolVariableColorEffect::effect())
-            }
-        }
-    }
-}
-
-/// Plays a symbol effect once.
-pub(crate) fn play_symbol_effect(view: &NSImageView, effect: SymbolEffect) {
-    let effect = symbol_effect(effect);
-    // SAFETY: optionsWithNonRepeating is a class method with no arguments.
-    let options = unsafe { NSSymbolEffectOptions::optionsWithNonRepeating_class() };
-    // SAFETY: addSymbolEffect:options:animated: takes an effect, options and a BOOL;
-    // objc2-app-kit 0.3.2 does not bind it.
-    let () =
-        unsafe { msg_send![view, addSymbolEffect: &*effect, options: &*options, animated: true] };
-}
-
-/// Ends every symbol effect, such as a scale that holds while hovered.
-pub(crate) fn end_symbol_effects(view: &NSImageView) {
-    // SAFETY: removeAllSymbolEffects is an NSImageView method with no arguments.
-    let () = unsafe { msg_send![view, removeAllSymbolEffects] };
-}
-
-/// Shows `image` with the symbol replace transition, or with a 0.2 s
-/// crossfade if `reduce_motion`.
-pub(crate) fn replace_symbol(view: &NSImageView, image: &NSImage, reduce_motion: bool) {
-    if reduce_motion {
-        if let Some(layer) = view.layer() {
-            let fade = CATransition::animation();
-            // SAFETY: kCATransitionFade is a constant that Core Animation sets at load time.
-            fade.setType(unsafe { kCATransitionFade });
-            fade.setDuration(0.2);
-            layer.addAnimation_forKey(&fade, Some(ns_string!("crossfade")));
-        }
-        view.setImage(Some(image));
-        return;
-    }
-    // SAFETY: transition is a class method with no arguments.
-    let transition = unsafe { NSSymbolReplaceContentTransition::transition() };
-    // SAFETY: setSymbolImage:withContentTransition: takes an image and a content
-    // transition; objc2-app-kit 0.3.2 does not bind it.
-    let () = unsafe { msg_send![view, setSymbolImage: image, withContentTransition: &*transition] };
 }
 
 /// One particle burst: how many, how long and how far.

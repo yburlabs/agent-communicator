@@ -23,48 +23,24 @@
 //!
 //! # Why 2 neighbours look different
 //!
-//! The serial alone sets the hue, the symbol and the primary loop kind.
-//! The hue moves by the golden angle, about 137.5 degrees, on each look.
-//! The symbol and the loop kind come from `spread`, which never gives the
-//! same item to 2 neighbours.
+//! The serial alone sets the hue, the figure family and the primary loop
+//! kind. The hue moves by the golden angle, about 137.5 degrees, on each
+//! look. The family and the loop kind come from `spread`, which never
+//! gives the same item to 2 neighbours.
 
 use crate::aurora::aurora;
 use crate::color::{color, contrast, max_chroma};
 use crate::drift;
+use crate::figure::{self, DEPTHS, FAMILIES, RESTS, SHAPES};
 use crate::gradient;
 use crate::permute::{high32, mix64, permute_below, spread};
-use crate::symbols::SYMBOLS;
 use button_look_contract::{
-    Animation, Aura, ButtonLook, Color, Glyph, Harmony, LookKey, Loop, LoopKind, Material, Palette,
-    Shadow, Spring, SymbolEffect, SymbolRendering, SymbolScale, SymbolWeight,
+    Animation, ButtonLook, Color, Figure, Harmony, LookKey, Loop, LoopKind, Material, Palette,
+    Shadow, Spring,
 };
 use core::f64::consts::TAU;
 
-/// Regular to heavy: lighter strokes vanish on the glass.
-const WEIGHTS: [SymbolWeight; 5] = [
-    SymbolWeight::Regular,
-    SymbolWeight::Medium,
-    SymbolWeight::Semibold,
-    SymbolWeight::Bold,
-    SymbolWeight::Heavy,
-];
-/// No multicolor: most symbols draw it in black or in their own colors,
-/// which ignore the palette.
-const RENDERINGS: [SymbolRendering; 3] = [
-    SymbolRendering::Monochrome,
-    SymbolRendering::Hierarchical,
-    SymbolRendering::Palette,
-];
-const SCALES: [SymbolScale; 3] = [SymbolScale::Small, SymbolScale::Medium, SymbolScale::Large];
 const HARMONIES: [Harmony; 3] = [Harmony::Tonal, Harmony::Analogous, Harmony::Wide];
-const EFFECTS: [SymbolEffect; 6] = [
-    SymbolEffect::Bounce,
-    SymbolEffect::Pulse,
-    SymbolEffect::Wiggle,
-    SymbolEffect::Breathe,
-    SymbolEffect::Scale,
-    SymbolEffect::VariableColor,
-];
 const KINDS: [LoopKind; 5] = [
     LoopKind::Wobble,
     LoopKind::Orbit,
@@ -81,18 +57,19 @@ const FINE: u64 = 16;
 const FEW: u64 = 4;
 /// The gradient directions.
 const ANGLES: u64 = 16;
-const AURA_SYMMETRIES: u64 = 6;
-/// One symmetry, n1, n2 and opacity. Every look has an aura.
-const AURA: u64 = AURA_SYMMETRIES * FEW * FEW * 2;
+/// The levels of the echo lag.
+const ECHOES: u64 = 3;
 
 /// Every radix that a calm look reads, in order. A busy look reads 3 more:
 /// the second loop kind (4), amplitude and period (`LEVELS` each).
-const RADICES: [u64; 19] = [
-    5,      // weight
-    2,      // filled
-    3,      // rendering
-    3,      // scale
-    AURA,   // aura
+const RADICES: [u64; 20] = [
+    SHAPES, // figure shape
+    RESTS,  // figure rest
+    DEPTHS, // figure depth
+    FEW,    // line width
+    LEVELS, // morph period
+    FEW,    // comet
+    ECHOES, // echo lag
     3,      // harmony
     LEVELS, // harmony spread
     ANGLES, // gradient angle
@@ -104,7 +81,6 @@ const RADICES: [u64; 19] = [
     FEW,    // hover scale
     LEVELS, // hover-in response
     LEVELS, // hover-in bounce
-    6,      // symbol effect
     LEVELS, // primary amplitude
     LEVELS, // primary period
 ];
@@ -187,7 +163,7 @@ fn nth<T: Copy, const N: usize>(items: &[T; N], index: u64, fallback: T) -> T {
 /// Seeds for the separate choices, made from the key.
 struct Seeds {
     hue: u64,
-    symbol: u64,
+    family: u64,
     kind: u64,
     calm: u64,
     calm_code: u64,
@@ -202,7 +178,7 @@ impl Seeds {
             mix64((u64::from(a) << 32) | u64::from(b)) ^ mix64((u64::from(c) << 32) | u64::from(d));
         Self {
             hue: mix64(base ^ 0x68),
-            symbol: mix64(base ^ 0x73),
+            family: mix64(base ^ 0x66),
             kind: mix64(base ^ 0x6b),
             calm: mix64(base ^ 0x63),
             calm_code: mix64(base ^ 0x43),
@@ -255,7 +231,7 @@ fn decode(key: LookKey, serial: u64) -> (ButtonLook, u128) {
         permute_below(index, BUSY_SPACE, seeds.busy_code)
     };
     let mut digits = Digits::new(code);
-    let glyph = glyph(serial, &seeds, &mut digits);
+    let figure = figure(serial, &seeds, &mut digits);
     let palette = palette(base_hue(serial, seeds.hue), &mut digits);
     let material = Material {
         rest_tint_alpha: digits.level(FEW, 0.18, 0.30),
@@ -265,7 +241,7 @@ fn decode(key: LookKey, serial: u64) -> (ButtonLook, u128) {
     let animation = animation(serial, &seeds, &palette, calm, &mut digits);
     let look = ButtonLook {
         serial,
-        glyph,
+        figure,
         palette,
         material,
         animation,
@@ -274,29 +250,17 @@ fn decode(key: LookKey, serial: u64) -> (ButtonLook, u128) {
     (look, digits.used)
 }
 
-fn glyph(serial: u64, seeds: &Seeds, digits: &mut Digits) -> Glyph {
-    let index = spread(serial, count(SYMBOLS.len()), seeds.symbol);
-    let (outline, fill) = nth(&SYMBOLS, index, ("sparkles", "sparkles"));
-    let weight = digits.pick(&WEIGHTS, SymbolWeight::Regular);
-    let filled = digits.take(2) == 1;
-    Glyph {
-        symbol: if filled { fill } else { outline },
-        filled,
-        weight,
-        rendering: digits.pick(&RENDERINGS, SymbolRendering::Monochrome),
-        scale: digits.pick(&SCALES, SymbolScale::Medium),
-        aura: Some(aura(digits.take(AURA))),
-    }
-}
-
-fn aura(digit: u64) -> Aura {
-    let mut parts = Digits::new(digit);
-    let symmetry = 3 + u8::try_from(parts.take(AURA_SYMMETRIES)).unwrap_or(0);
-    Aura {
-        symmetry,
-        n1: parts.level(FEW, 6.0, 12.0),
-        n2: parts.level(FEW, 2.0, 4.0),
-        opacity: parts.level(2, 0.08, 0.14),
+fn figure(serial: u64, seeds: &Seeds, digits: &mut Digits) -> Figure {
+    let family = spread(serial, FAMILIES, seeds.family);
+    let shape = digits.take(SHAPES);
+    let rest = digits.take(RESTS);
+    let depth = digits.take(DEPTHS);
+    Figure {
+        curve: figure::curve(family, shape, rest, depth),
+        line_width: digits.level(FEW, 0.05, 0.08),
+        morph_period_s: digits.level(LEVELS, 3.0, 7.0),
+        comet: digits.level(FEW, 0.06, 0.15),
+        echo_lag: digits.level(ECHOES, 0.04, 0.12),
     }
 }
 
@@ -319,7 +283,7 @@ fn palette(hue: f64, digits: &mut Digits) -> Palette {
         &Band {
             digit: digits.take(FINE),
             levels: FINE,
-            // Not too light: the white glyph keeps some contrast to the
+            // Not too light: the white line keeps some contrast to the
             // tint, and its shadow does the rest.
             usual: (0.62, 0.76),
             warm: (0.76, 0.84),
@@ -358,18 +322,18 @@ fn palette(hue: f64, digits: &mut Digits) -> Palette {
         rest_stops,
         hover_stops,
         gradient_angle_deg,
-        glyph_rest: color(1.0, 0.0, hue),
-        glyph_shadow: Shadow {
+        line_rest: color(1.0, 0.0, hue),
+        line_shadow: Shadow {
             color: ink(hue),
             alpha: 0.45,
             radius_pt: 3.0,
             offset_y_pt: -1.0,
         },
-        glyph_hover: glyph_color(&gradient::colors::<GRADIENT_SAMPLES>(&hover_stops), hue),
+        line_hover: line_color(&gradient::colors::<GRADIENT_SAMPLES>(&hover_stops), hue),
     }
 }
 
-/// The highest base lightness, at most 0.63, at which a white glyph keeps
+/// The highest base lightness, at most 0.63, at which a white line keeps
 /// 3.4:1 to every hover stop. The margin above 3:1 covers the gradient
 /// samples and a hue drift. It depends only on the hues and the harmony,
 /// which the look shows, so each lightness level stays distinct.
@@ -402,7 +366,7 @@ fn white_ceiling(hues: [f64; 3], step: f64, cap: f64) -> f64 {
     low
 }
 
-/// How many gradient samples the glyph contrast is checked against.
+/// How many gradient samples the line contrast is checked against.
 const GRADIENT_SAMPLES: usize = 7;
 
 /// One digit of lightness or chroma share, and its range. Warm hues (about
@@ -428,7 +392,7 @@ impl Band {
 
 /// 1 at hue 100 (yellow), falling smoothly to 0 at 48 degrees away: from
 /// amber to yellow-green, the hues that turn olive when dark. Only these
-/// keep a light fill and a dark glyph.
+/// keep a light fill and a dark line.
 fn warmth(h: f64) -> f64 {
     let d = (h - 100.0).rem_euclid(360.0);
     let d = d.min(360.0 - d);
@@ -446,7 +410,7 @@ fn stops(hues: [f64; 3], lightness: &Band, share: &Band, cap: f64) -> [Color; 3]
     let [h0, h1, h2] = hues;
     let step = lightness.step;
     // The warmest hue lifts the whole palette, so the stops stay close in
-    // lightness and one glyph color reads on all of them.
+    // lightness and one line color reads on all of them.
     let w = hues.iter().copied().map(warmth).fold(0.0, f64::max);
     [(h0, 0.0), (h1, step), (h2, -step)].map(|(h, offset)| {
         let l = lightness.at(w) + offset;
@@ -457,13 +421,13 @@ fn stops(hues: [f64; 3], lightness: &Band, share: &Band, cap: f64) -> [Color; 3]
 /// White if it keeps 3.15:1 to every color, as on Apple's own colored icons.
 /// Otherwise the one of white and a dark ink of the base hue with the
 /// higher contrast to the weakest color.
-fn glyph_color<const N: usize>(stops: &[Color; N], hue: f64) -> Color {
+fn line_color<const N: usize>(stops: &[Color; N], hue: f64) -> Color {
     let white = color(0.985, 0.0, hue);
     let ink = ink(hue);
-    let weakest = |glyph: Color| {
+    let weakest = |line: Color| {
         stops
             .iter()
-            .map(|&stop| contrast(glyph, stop))
+            .map(|&stop| contrast(line, stop))
             .fold(f64::INFINITY, f64::min)
     };
     let white_contrast = weakest(white);
@@ -475,7 +439,7 @@ fn glyph_color<const N: usize>(stops: &[Color; N], hue: f64) -> Color {
     }
 }
 
-/// A dark ink of the hue, for a glyph or a shadow.
+/// A dark ink of the hue, for a line or a shadow.
 fn ink(hue: f64) -> Color {
     color(0.25, (0.9 * max_chroma(0.25, hue)).min(0.04), hue)
 }
@@ -498,12 +462,11 @@ fn animation(
     digits: &mut Digits,
 ) -> Animation {
     // Only a hue drift needs the limit, and at most one loop drifts.
-    let drift_limit = || drift::limit(&palette.hover_stops, palette.glyph_hover, LEVELS);
+    let drift_limit = || drift::limit(&palette.hover_stops, palette.line_hover, LEVELS);
     let hover_in = spring(
         digits.level(LEVELS, 0.30, 0.55),
         digits.level(LEVELS, 0.0, 0.25),
     );
-    let symbol_effect = digits.pick(&EFFECTS, SymbolEffect::Bounce);
     let position = spread(serial, count(KINDS.len()), seeds.kind);
     let kind = nth(&KINDS, position, LoopKind::Wobble);
     let primary = motion(kind, digits.take(LEVELS), digits.take(LEVELS), drift_limit);
@@ -516,7 +479,6 @@ fn animation(
     Animation {
         hover_in,
         hover_out: spring(0.4, 0.0),
-        symbol_effect,
         primary,
         secondary,
     }
@@ -524,7 +486,7 @@ fn animation(
 
 /// A loop of `kind`. The ranges keep every motion calm: each cycle takes
 /// at least 1.2 s, far below the 3 flashes a second of WCAG 2.3.1. A hue
-/// drift goes up to `drift_limit`, so the glyph stays readable.
+/// drift goes up to `drift_limit`, so the line stays readable.
 fn motion(kind: LoopKind, amplitude: u64, period: u64, drift_limit: impl Fn() -> f64) -> Loop {
     let (amplitude_range, period_range) = match kind {
         LoopKind::Wobble => ((4.0, 10.0), (1.8, 3.5)),

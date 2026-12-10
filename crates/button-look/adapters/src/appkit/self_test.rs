@@ -94,8 +94,8 @@ pub fn self_test(source: Box<dyn LookSource>, seen: bool) -> Result<Report, Stri
         &format!("click: serial {} -> {}", before.serial, after.serial),
     );
     report.check(
-        after.symbol != before.symbol && after.has_image,
-        &format!("click: symbol {} -> {}", before.symbol, after.symbol),
+        after.figure != before.figure && after.drawn,
+        &format!("click: figure {} -> {}", before.figure, after.figure),
     );
     report.check(
         (20..=40).contains(&particles),
@@ -103,10 +103,10 @@ pub fn self_test(source: Box<dyn LookSource>, seen: bool) -> Result<Report, Stri
     );
     report.check(after.mode == Mode::Listening, "click: the button listens");
     report.check(
-        after.loops == 0 && after.flows > 0,
+        after.loops == 0 && after.flows > 0 && after.figure_flows == 6,
         &format!(
-            "click: the aurora swirls ({} flows) and the glyph holds still",
-            after.flows
+            "click: the aurora swirls ({} flows), the figure morphs, runs its comet and turns ({} flows), and no hover loop runs",
+            after.flows, after.figure_flows
         ),
     );
 
@@ -175,11 +175,18 @@ fn check_rest(button: &FloatingButton, report: &mut Report, step: &str) {
     report.check(!state.glass_regular, &format!("{step}: the glass is clear"));
     report.check(
         state.mode == Mode::Idle && state.loops == 0,
-        &format!("{step}: no listening and no glyph loop"),
+        &format!("{step}: no listening and no hover loop"),
     );
     report.check(
         state.flows > 0,
         &format!("{step}: the aurora drifts slowly ({} flows)", state.flows),
+    );
+    report.check(
+        state.drawn && state.figure_flows == 2,
+        &format!(
+            "{step}: the {} figure morphs slowly ({} flows)",
+            state.figure, state.figure_flows
+        ),
     );
     report.check(
         close(state.glass_alpha, 0.6),
@@ -193,8 +200,8 @@ fn check_rest(button: &FloatingButton, report: &mut Report, step: &str) {
         ),
     );
     report.check(
-        close(state.glyph_alpha, 1.0),
-        &format!("{step}: glyph alpha {:.2} is 1", state.glyph_alpha),
+        close(state.figure_alpha, 1.0),
+        &format!("{step}: figure alpha {:.2} is 1", state.figure_alpha),
     );
 }
 
@@ -245,8 +252,15 @@ fn check_hover(button: &FloatingButton, report: &mut Report) {
         ),
     );
     report.check(
-        close(state.glyph_alpha, 1.0),
-        &format!("hover in: glyph alpha {:.2} is 1", state.glyph_alpha),
+        close(state.figure_alpha, 1.0),
+        &format!("hover in: figure alpha {:.2} is 1", state.figure_alpha),
+    );
+    report.check(
+        state.figure_flows == 5,
+        &format!(
+            "hover in: the figure morphs and runs its comet ({} flows)",
+            state.figure_flows
+        ),
     );
     report.check(
         state.loops > 0,

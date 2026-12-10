@@ -46,30 +46,25 @@ fn motion(state: &mut impl Hasher, motion: Option<Loop>) {
 fn hash_with(salt: u8, look: &ButtonLook) -> u64 {
     let mut state = DefaultHasher::new();
     salt.hash(&mut state);
-    let glyph = look.glyph;
-    (
-        glyph.symbol,
-        glyph.filled,
-        glyph.weight,
-        glyph.rendering,
-        glyph.scale,
-    )
-        .hash(&mut state);
-    glyph.aura.map(|a| a.symmetry).hash(&mut state);
-    if let Some(aura) = glyph.aura {
-        [aura.n1, aura.n2, aura.opacity]
-            .map(f64::to_bits)
-            .hash(&mut state);
-    }
+    let figure = look.figure;
+    format!("{:?}", figure.curve).hash(&mut state);
+    [
+        figure.line_width,
+        figure.morph_period_s,
+        figure.comet,
+        figure.echo_lag,
+    ]
+    .map(f64::to_bits)
+    .hash(&mut state);
     let palette = look.palette;
     palette.harmony.hash(&mut state);
     palette.gradient_angle_deg.to_bits().hash(&mut state);
     for stop in palette.rest_stops.into_iter().chain(palette.hover_stops) {
         color(&mut state, stop);
     }
-    color(&mut state, palette.glyph_rest);
-    color(&mut state, palette.glyph_shadow.color);
-    color(&mut state, palette.glyph_hover);
+    color(&mut state, palette.line_rest);
+    color(&mut state, palette.line_shadow.color);
+    color(&mut state, palette.line_hover);
     let material = look.material;
     [
         material.rest_tint_alpha,
@@ -84,7 +79,6 @@ fn hash_with(salt: u8, look: &ButtonLook) -> u64 {
             .map(f64::to_bits)
             .hash(&mut state);
     }
-    animation.symbol_effect.hash(&mut state);
     motion(&mut state, Some(animation.primary));
     motion(&mut state, animation.secondary);
     state.finish()

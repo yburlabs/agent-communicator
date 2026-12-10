@@ -6,6 +6,7 @@
 
 mod aurora;
 mod button;
+mod figure;
 mod geometry;
 mod menu;
 mod notes_menu;

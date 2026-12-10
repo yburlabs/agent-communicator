@@ -1,8 +1,8 @@
 //! Every look stays in the ranges that the contract states.
 
 use crate::support::Stream;
-use button_look::{gradient_colors, hue_drift_frames, look_for};
-use button_look_contract::{ButtonLook, Color, Loop, LoopKind, SymbolWeight};
+use button_look::{figure_frames, gradient_colors, hue_drift_frames, look_for};
+use button_look_contract::{ButtonLook, Color, Curve, Loop, LoopKind};
 
 fn within(value: f64, low: f64, high: f64, what: &str) {
     assert!(
@@ -66,42 +66,42 @@ fn look_ok(look: &ButtonLook) {
         // The stops sit under clear glass at low alpha, and the shadow
         // carries most of the contrast; the tint must not wash white out.
         assert!(
-            contrast(palette.glyph_rest, stop) >= 1.3,
-            "the rest tint is too light for the white glyph: {look:?}"
+            contrast(palette.line_rest, stop) >= 1.3,
+            "the rest tint is too light for the white line: {look:?}"
         );
     }
     assert!(
-        palette.glyph_rest.srgb.r > 0.999 && palette.glyph_rest.srgb.b > 0.999,
-        "the rest glyph is white"
+        palette.line_rest.srgb.r > 0.999 && palette.line_rest.srgb.b > 0.999,
+        "the rest line is white"
     );
-    let shadow = palette.glyph_shadow;
+    let shadow = palette.line_shadow;
     color_ok(shadow.color);
     assert!(
-        contrast(palette.glyph_rest, shadow.color) >= 7.0,
-        "the shadow sets the white glyph apart"
+        contrast(palette.line_rest, shadow.color) >= 7.0,
+        "the shadow sets the white line apart"
     );
     within(shadow.alpha, 0.2, 0.6, "the shadow alpha");
     for stop in palette.hover_stops {
         within(stop.oklch.l, 0.2, 0.95, "a hover lightness");
         within(stop.oklch.c, 0.0, 0.19, "a hover chroma");
         assert!(
-            contrast(palette.glyph_hover, stop) >= 3.0,
-            "hover glyph contrast: {look:?}"
+            contrast(palette.line_hover, stop) >= 3.0,
+            "hover line contrast: {look:?}"
         );
     }
     for sample in gradient_colors::<7>(&palette.hover_stops) {
         color_ok(sample);
         assert!(
-            contrast(palette.glyph_hover, sample) >= 3.0,
+            contrast(palette.line_hover, sample) >= 3.0,
             "hover gradient contrast: {look:?}"
         );
     }
-    color_ok(palette.glyph_rest);
-    color_ok(palette.glyph_hover);
+    color_ok(palette.line_rest);
+    color_ok(palette.line_hover);
     within(look.material.rest_tint_alpha, 0.18, 0.30, "the tint alpha");
     within(look.material.hover_scale, 1.04, 1.10, "the hover scale");
     motion_ok(look);
-    glyph_ok(look);
+    figure_ok(look);
     aurora_ok(look);
 }
 
@@ -114,8 +114,8 @@ fn aurora_ok(look: &ButtonLook) {
         color_ok(blob.rest);
         color_ok(blob.hover);
         assert!(
-            contrast(look.palette.glyph_hover, blob.hover) >= 3.0,
-            "a blob hides the hover glyph: {look:?}"
+            contrast(look.palette.line_hover, blob.hover) >= 3.0,
+            "a blob hides the hover line: {look:?}"
         );
         within(blob.opacity, 0.6, 0.95, "a blob opacity");
         within(blob.radius, 0.6, 1.0, "a blob radius");
@@ -154,8 +154,8 @@ fn motion_ok(look: &ButtonLook) {
             for stop in gradient_colors::<7>(&frame) {
                 color_ok(stop);
                 assert!(
-                    contrast(palette.glyph_hover, stop) >= 3.0,
-                    "a hue drift frame loses the glyph: {look:?}"
+                    contrast(palette.line_hover, stop) >= 3.0,
+                    "a hue drift frame loses the line: {look:?}"
                 );
             }
         }
@@ -169,28 +169,83 @@ fn motion_ok(look: &ButtonLook) {
     }
 }
 
-fn glyph_ok(look: &ButtonLook) {
-    if let Some(aura) = look.glyph.aura {
-        assert!(
-            (3..=8).contains(&aura.symmetry),
-            "aura symmetry {}",
-            aura.symmetry
-        );
-        within(aura.n1, 6.0, 12.0, "aura n1");
-        within(aura.n2, 2.0, 4.0, "aura n2");
+/// Tells if 2 small whole numbers share no factor.
+const fn coprime(a: u8, b: u8) -> bool {
+    let (mut a, mut b) = (a, b);
+    while b != 0 {
+        (a, b) = (b, a % b);
     }
-    assert!(
-        [".circle", ".square", ".rectangle", ".app"]
-            .iter()
-            .all(|shape| !look.glyph.symbol.contains(shape)),
-        "{} is an enclosed symbol",
-        look.glyph.symbol
-    );
-    assert_eq!(
-        look.glyph.filled,
-        look.glyph.symbol.strip_suffix(".fill").is_some(),
-        "the name follows the filled flag"
-    );
+    a == 1
+}
+
+fn figure_ok(look: &ButtonLook) {
+    let figure = look.figure;
+    within(figure.line_width, 0.05, 0.08, "the line width");
+    within(figure.morph_period_s, 3.0, 7.0, "the morph period");
+    within(figure.comet, 0.06, 0.15, "the comet");
+    within(figure.echo_lag, 0.04, 0.12, "the echo lag");
+    match figure.curve {
+        Curve::Superformula { lobes, n } => {
+            assert!((3..=10).contains(&lobes), "{lobes} lobes");
+            within(n.from, 2.5, 6.0, "the rest n");
+            within(n.to, 0.35, 0.9, "the far n");
+        }
+        Curve::Rose {
+            petals,
+            loops,
+            depth,
+        } => {
+            assert!((3..=8).contains(&petals) && (1..=3).contains(&loops));
+            assert!(coprime(petals, loops), "{petals}/{loops} is not reduced");
+            within(depth.from, 0.15, 0.5, "the rest depth");
+            within(depth.to, 0.7, 1.0, "the far depth");
+        }
+        Curve::Spirograph { ring, wheel, pen } => {
+            assert!((5..=9).contains(&ring) && (2..=5).contains(&wheel));
+            assert!(coprime(ring, wheel), "{ring}/{wheel} is not reduced");
+            within(pen.from, 0.3, 0.9, "the rest pen");
+            within(pen.to, 1.0, 1.6, "the far pen");
+        }
+        Curve::Lissajous {
+            x_turns,
+            y_turns,
+            phase_deg,
+        } => {
+            assert!((1..=5).contains(&x_turns) && (2..=6).contains(&y_turns));
+            assert!(coprime(x_turns, y_turns), "{x_turns}:{y_turns}");
+            within(phase_deg.from, 0.0, 78.75, "the rest phase");
+            within(
+                phase_deg.to - phase_deg.from,
+                45.0,
+                180.0,
+                "the phase sweep",
+            );
+        }
+    }
+}
+
+/// The points of every figure fit the circle and fill it, at
+/// each step of the morph.
+#[test]
+fn figures_fit_the_circle() {
+    let mut stream = Stream(8);
+    for _ in 0..400 {
+        let look = look_for(stream.key(), stream.next());
+        let curve = look.figure.curve;
+        let mut widest: f64 = 0.0;
+        let morphs = [0.0, 0.25, 0.5, 0.75, 1.0];
+        let frames = figure_frames(&curve, &morphs, 300);
+        assert_eq!(frames.len(), 5, "one frame for each morph");
+        for points in frames {
+            assert_eq!(points.len(), 300, "one point for each step");
+            for (x, y) in points {
+                assert!(x.is_finite() && y.is_finite(), "{curve:?}");
+                assert!(x.hypot(y) <= 1.0, "{curve:?} leaves the circle");
+                widest = widest.max(x.hypot(y));
+            }
+        }
+        assert!(widest > 0.96, "{curve:?} is too small: {widest}");
+    }
 }
 
 #[test]
@@ -257,12 +312,12 @@ fn fields_spread_evenly() {
             .count();
         near(hits, per_level, "a wobble period level");
     }
-    for weight in [SymbolWeight::Regular, SymbolWeight::Heavy] {
+    for name in ["superformula", "rose", "spirograph", "lissajous"] {
         let hits = looks
             .iter()
-            .filter(|look| look.glyph.weight == weight)
+            .filter(|look| look.figure.curve.name() == name)
             .count();
-        near(hits, 6_000.0, "a weight");
+        near(hits, 7_500.0, name);
     }
     let seconds: Vec<Loop> = looks
         .iter()

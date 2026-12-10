@@ -92,6 +92,7 @@ objc2-quartz-core = {
   default-features = false,
   features = [
     "CAAnimation",
+    "CABase",
     "CAFrameRateRange",
     "CAGradientLayer",
     "CALayer",
@@ -106,7 +107,6 @@ objc2-quartz-core = {
     "std",
   ]
 }
-objc2-symbols = { version = "0.3.2", default-features = false, features = ["NSSymbolEffect", "std"] }
 
 [dev-dependencies]
 libtest-mimic = "0.8.2"

@@ -6,20 +6,20 @@
 //! A look comes only from the installation key and the look
 //! serial. No clock and no random source take part, so the same key and
 //! serial always give the same look. No 2 serials below `LOOK_COUNT` give
-//! the same look, and 2 neighbours always differ in hue, symbol and loop
-//! kind.
+//! the same look, and 2 neighbours always differ in hue, figure family and
+//! loop kind.
 
 #![forbid(unsafe_code)]
 
 mod aurora;
 mod color;
 mod drift;
+mod figure;
 mod gradient;
 mod look;
 mod permute;
-mod symbols;
 
-use button_look_contract::{ButtonLook, Color, LedgerError, LookKey, LookLedger};
+use button_look_contract::{ButtonLook, Color, Curve, LedgerError, LookKey, LookLedger};
 
 /// How many serials have a unique look: about 1.1e17. A serial at or
 /// above it repeats an earlier look, so `next_look` refuses it.
@@ -32,6 +32,18 @@ pub fn look_for(key: LookKey, serial: u64) -> ButtonLook {
     look::look_for(key, serial)
 }
 
+/// `count` points of `curve` at each of `morphs`: 0 is the rest shape
+/// (`Span::from`) and 1 the far shape (`Span::to`). The curve is closed,
+/// so the point after the last one is the first one.
+///
+/// Every point is inside the unit circle, with y up, and the widest point
+/// of each frame is at 0.97. Every frame has the same number of points,
+/// so Core Animation can morph from any frame to any other.
+#[must_use]
+pub fn figure_frames(curve: &Curve, morphs: &[f64], count: usize) -> Vec<Vec<(f64, f64)>> {
+    figure::frames(curve, morphs, count)
+}
+
 /// `color` with its `OKLCH` hue turned by `degrees`. The lightness stays,
 /// and the chroma shrinks only if the new hue has less sRGB gamut.
 #[must_use]
@@ -42,7 +54,7 @@ pub fn rotated(color: Color, degrees: f64) -> Color {
 /// The 9 frames of one `LoopKind::HueDrift` cycle.
 ///
 /// Frame `k` has the stops turned by `amplitude` times `sin(k * 45°)`. For
-/// the hover stops and the amplitude of a look, the hover glyph keeps a
+/// the hover stops and the amplitude of a look, the hover line keeps a
 /// contrast of at least 3:1 to each stop in every frame.
 #[must_use]
 pub fn hue_drift_frames(stops: &[Color; 3], amplitude: f64) -> [[Color; 3]; 9] {
