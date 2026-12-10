@@ -99,7 +99,10 @@ fn panel(reduce: bool) -> Result<FeedPanel, String> {
     panel.set_now(NOW);
     panel.set_reduce_motion(Some(reduce));
     // A fixed screen, so the places are the same with no window server.
-    panel.set_screen(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1440.0, 875.0)));
+    panel.set_screen(NSRect::new(
+        NSPoint::new(0.0, 0.0),
+        NSSize::new(1440.0, 875.0),
+    ));
     panel.set_button(button());
     panel.set_moon(figure());
     Ok(panel)
