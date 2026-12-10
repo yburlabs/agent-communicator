@@ -6,7 +6,7 @@
 // A pure crate never needs unsafe code, so no #[expect] can let it in.
 #![forbid(unsafe_code)]
 
-use dictation_contract::{ListeningState, TranscriptEvent, Turn, Word};
+use dictation_contract::{Channel, ListeningState, TranscriptEvent, Turn, Word};
 
 /// A probability above this value means that the sentence ended.
 const SENTENCE_END: f32 = 0.5;
@@ -88,8 +88,9 @@ impl Listener {
 }
 
 /// Builds [`Turn`]s from the events of one session.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct TurnAssembler {
+    channel: Channel,
     committed: Vec<Word>,
     partial: String,
     language: Option<String>,
@@ -97,10 +98,16 @@ pub struct TurnAssembler {
 }
 
 impl TurnAssembler {
-    /// An assembler with no text.
+    /// An assembler with no text, for the turns of one channel.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub const fn new(channel: Channel) -> Self {
+        Self {
+            channel,
+            committed: Vec::new(),
+            partial: String::new(),
+            language: None,
+            last_at: 0.0,
+        }
     }
 
     /// The text that is not final yet, for a live view.
@@ -174,6 +181,7 @@ impl TurnAssembler {
             return None;
         }
         Some(Turn {
+            channel: self.channel.clone(),
             text,
             language: self.language.clone(),
             started_at,
@@ -197,6 +205,12 @@ pub fn level(frames: &[f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mic() -> Channel {
+        Channel::Input {
+            device: "mic".to_owned(),
+        }
+    }
 
     fn word(text: &str, start: f64, end: f64) -> Word {
         Word {
@@ -253,7 +267,7 @@ mod tests {
 
     #[test]
     fn a_sentence_end_closes_a_turn() {
-        let mut a = TurnAssembler::new();
+        let mut a = TurnAssembler::new(mic());
         a.push(TranscriptEvent::Language {
             code: "ru".to_owned(),
         });
@@ -270,6 +284,7 @@ mod tests {
         assert_eq!(
             turn,
             Some(Turn {
+                channel: mic(),
                 text: "Привет, мир.".to_owned(),
                 language: Some("ru".to_owned()),
                 started_at: 0.5,
@@ -282,7 +297,7 @@ mod tests {
 
     #[test]
     fn a_pause_that_goes_on_keeps_the_words() {
-        let mut a = TurnAssembler::new();
+        let mut a = TurnAssembler::new(mic());
         a.push(commit(vec![word("so", 0.0, 0.2)]));
         assert_eq!(a.push(end_of_turn(0.8, 0.2)), None, "speaker goes on");
         a.push(commit(vec![word("then", 1.0, 1.3)]));
@@ -292,7 +307,7 @@ mod tests {
 
     #[test]
     fn replace_swaps_the_open_words() {
-        let mut a = TurnAssembler::new();
+        let mut a = TurnAssembler::new(mic());
         a.push(commit(vec![word("hello", 0.0, 0.3)]));
         a.push(TranscriptEvent::Replace {
             words: vec![word("Hello.", 0.0, 0.4)],
@@ -306,7 +321,7 @@ mod tests {
 
     #[test]
     fn finish_keeps_a_partial_when_nothing_is_final() {
-        let mut a = TurnAssembler::new();
+        let mut a = TurnAssembler::new(mic());
         a.push(TranscriptEvent::Partial {
             text: " maybe ".to_owned(),
         });
@@ -315,6 +330,7 @@ mod tests {
         assert_eq!(
             turn,
             Some(Turn {
+                channel: mic(),
                 text: "maybe".to_owned(),
                 language: None,
                 started_at: 2.0,
@@ -326,7 +342,7 @@ mod tests {
 
     #[test]
     fn an_empty_session_gives_no_turn() {
-        assert_eq!(TurnAssembler::new().finish(), None, "no turn");
+        assert_eq!(TurnAssembler::new(mic()).finish(), None, "no turn");
     }
 
     #[test]

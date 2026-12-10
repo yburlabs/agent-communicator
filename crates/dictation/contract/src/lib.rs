@@ -72,9 +72,48 @@ pub enum TranscriptEvent {
     },
 }
 
+/// Where a sound comes from. Each channel has its own audio and its own
+/// recognizer session, so an agent can tell the user from the other side of a call.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Channel {
+    /// An input device, such as a microphone. `device` is its stable uid.
+    Input {
+        /// The uid of the device.
+        device: String,
+    },
+    /// Everything that the Mac plays, such as a call or a video.
+    SystemOutput,
+}
+
+impl Channel {
+    /// The text form that the journal stores: `input:<device uid>` or `output:system`.
+    #[must_use]
+    pub fn id(&self) -> String {
+        match self {
+            Self::Input { device } => format!("input:{device}"),
+            Self::SystemOutput => "output:system".to_owned(),
+        }
+    }
+
+    /// Read the text form of [`Channel::id`]. Returns `None` for any other text.
+    #[must_use]
+    pub fn parse(id: &str) -> Option<Self> {
+        if id == "output:system" {
+            return Some(Self::SystemOutput);
+        }
+        id.strip_prefix("input:")
+            .filter(|device| !device.is_empty())
+            .map(|device| Self::Input {
+                device: device.to_owned(),
+            })
+    }
+}
+
 /// A finished piece of speech: one sentence or one thought.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Turn {
+    /// The channel that the speech came from.
+    pub channel: Channel,
     /// The text of the turn.
     pub text: String,
     /// The language code, if the recognizer reported one.
@@ -168,6 +207,20 @@ pub trait RecognitionSession: Send {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_channel_id_round_trips() {
+        let mic = Channel::Input {
+            device: "BuiltInMicrophoneDevice".to_owned(),
+        };
+        assert_eq!(mic.id(), "input:BuiltInMicrophoneDevice", "input id");
+        assert_eq!(Channel::SystemOutput.id(), "output:system", "output id");
+        for channel in [mic, Channel::SystemOutput] {
+            assert_eq!(Channel::parse(&channel.id()), Some(channel), "round trip");
+        }
+        assert_eq!(Channel::parse("input:"), None, "no device");
+        assert_eq!(Channel::parse("other"), None, "unknown");
+    }
 
     #[test]
     fn errors_say_what_failed() {
