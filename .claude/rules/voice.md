@@ -184,6 +184,25 @@ login of the user and never handles a login or a token.
   updates that note instead (`duplicate.rs` in `voice-notes` core).
 - Tests use stub scripts. Never run the real `claude` in a test.
 
+## Stalls and the dev log
+
+- The engine sends the end of a sentence 0.24 s into the pause and the last
+  words 0.24 s later. `TurnAssembler` closes the turn with those words. If
+  they never come, `settle` closes it from the live text after 0.8 s of audio.
+- The controller reopens a channel if the device stopped its stream
+  (`AudioSource::failed`, set by the cpal error callback) or gave no audio for
+  3 s. It tries a failed open again after 10 s, but never after a denied
+  permission. A slow recognizer does not count as silence.
+- The dev app writes `voice.log` in its data folder (128 KiB, then
+  `voice.log.1`): channels opening and closing, sick channels, slow recognizer
+  pushes, events, turns, the spoken text and each stop. Times are
+  milliseconds since the epoch: `date -r <seconds>`.
+- To test with no microphone, make the folder `dev-audio` in the data folder
+  of the dev app and restart it. The app then listens to one fake channel,
+  `input:dev-mic`, and plays each `.wav` file (16 kHz mono) that you copy in.
+  The file `dev-no-browser` makes the weather command log the address
+  instead of opening Chrome. Remove both, and restart, to use the real mic.
+
 ## Tests
 
 - `mise run check:test` uses fake audio and a fake engine.

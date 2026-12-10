@@ -8,17 +8,17 @@
 //! closes its own channel and the others keep running.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dictation::{MusicSpell, MusicTracker, TurnAssembler, is_music, level, wanted};
 use dictation_adapters::{CpalAudioSource, ProcessRecognizer, available_channels};
 use dictation_contract::{
     AudioSource, Channel, ChannelInfo, DictationError, EngineInfo, RecognitionSession, Recognizer,
+    SAMPLE_RATE_HZ,
 };
 use transcript_journal::{SessionInfo, music_event, record};
 use transcript_journal_adapters::SqliteJournal;
@@ -27,6 +27,14 @@ use voice_commands_contract::Listener;
 
 /// How often the product reads the list of channels.
 const POLL: Duration = Duration::from_secs(2);
+/// A microphone that gives no audio for this long has stalled. A working one gives frames even in silence.
+const SILENT_AFTER: Duration = Duration::from_secs(3);
+/// How long a channel waits after a failure before the next try.
+const RETRY_AFTER: Duration = Duration::from_secs(10);
+/// A push to the recognizer that takes longer than this is logged.
+const SLOW_PUSH: Duration = Duration::from_secs(2);
+/// How often the controller logs each channel.
+const BEAT: Duration = Duration::from_secs(10);
 /// How often the controller checks for the stop signal while it waits.
 const STOP_STEP: Duration = Duration::from_millis(50);
 
@@ -49,6 +57,19 @@ pub struct Ports {
     pub poll: Duration,
     /// Hears the words as they come. The voice commands use it.
     pub listener: Option<Arc<dyn Listener>>,
+    /// When to give up on a channel that went quiet or failed.
+    pub watch: Watch,
+}
+
+/// When the controller reopens a channel.
+#[derive(Debug, Clone, Copy)]
+pub struct Watch {
+    /// A channel that gives no audio for this long is closed and opened again.
+    /// `None` turns the check off, for a source that ends by itself.
+    pub silent_after: Option<Duration>,
+    /// A channel that failed to open, or was closed as quiet, waits this long
+    /// before the next try. A denied permission is never tried again.
+    pub retry_after: Duration,
 }
 
 impl std::fmt::Debug for Ports {
@@ -84,8 +105,74 @@ fn choose(
 }
 
 fn log(message: &str) {
-    // Nothing more can be done if stderr is closed.
-    let _ignored: std::io::Result<()> = writeln!(std::io::stderr(), "voice: {message}");
+    crate::voice_log::line(message);
+}
+
+/// What the controller knows of a running channel.
+struct Stats {
+    born: Instant,
+    /// The milliseconds from `born` to the last audio frame.
+    last_frame_ms: AtomicU64,
+    frames: AtomicU64,
+    turns: AtomicU64,
+    /// The recognizer failed, so the session can give no more turns.
+    broken: AtomicBool,
+    /// The recognizer is working on a push. A busy recognizer is slow, and the microphone is fine.
+    pushing: AtomicBool,
+}
+
+impl Stats {
+    fn new() -> Self {
+        Self {
+            born: Instant::now(),
+            last_frame_ms: AtomicU64::new(0),
+            frames: AtomicU64::new(0),
+            turns: AtomicU64::new(0),
+            broken: AtomicBool::new(false),
+            pushing: AtomicBool::new(false),
+        }
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        u64::try_from(self.born.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn frame(&self) {
+        self.frames.fetch_add(1, Ordering::Relaxed);
+        self.touch();
+    }
+
+    /// The audio was handled just now. A slow recognizer must not look like a dead microphone.
+    fn touch(&self) {
+        self.last_frame_ms
+            .store(self.elapsed_ms(), Ordering::Relaxed);
+    }
+
+    fn quiet_for(&self) -> Duration {
+        Duration::from_millis(
+            self.elapsed_ms()
+                .saturating_sub(self.last_frame_ms.load(Ordering::Relaxed)),
+        )
+    }
+
+    /// Why the channel must be opened again, if it must.
+    fn sick(&self, silent_after: Option<Duration>) -> Option<String> {
+        if self.broken.load(Ordering::Relaxed) {
+            return Some("the recognizer failed".to_owned());
+        }
+        silent_after
+            .filter(|limit| !self.pushing.load(Ordering::Relaxed) && self.quiet_for() > *limit)
+            .map(|_| format!("no audio for {} s", self.quiet_for().as_secs()))
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "frames={} turns={} quiet={}s",
+            self.frames.load(Ordering::Relaxed),
+            self.turns.load(Ordering::Relaxed),
+            self.quiet_for().as_secs()
+        )
+    }
 }
 
 /// The state of one channel's session: the recognizer, the assembler and the journal.
@@ -98,6 +185,9 @@ struct Recorder {
     listener: Option<Arc<dyn Listener>>,
     /// The id of the channel, such as `input:<uid>`.
     channel: String,
+    stats: Arc<Stats>,
+    /// The samples given to the recognizer, to tell the time of the audio.
+    audio_samples: usize,
 }
 
 /// The time now, in milliseconds since the Unix epoch.
@@ -119,6 +209,9 @@ impl Recorder {
     ) {
         let mut turns = Vec::new();
         for event in events {
+            if !matches!(event, dictation_contract::TranscriptEvent::Partial { .. }) {
+                crate::voice_log::trace(&format!("{} event {event:?}", self.channel));
+            }
             if let (Some(listener), dictation_contract::TranscriptEvent::Partial { text }) =
                 (&self.listener, &event)
             {
@@ -131,26 +224,54 @@ impl Recorder {
             turns.extend(self.assembler.finish());
         }
         for turn in turns {
-            if let Some(listener) = &self.listener {
-                listener.turn(&self.channel, &turn.text, clock_ms());
-            }
-            if let Some(utterance) = record(&self.info, &turn)
-                && let Err(error) = self.journal.append(utterance)
-            {
-                log(&error.to_string());
-            }
+            self.emit(&turn);
+        }
+    }
+
+    /// Give a finished turn to the commands and the journal.
+    fn emit(&self, turn: &dictation_contract::Turn) {
+        self.stats.turns.fetch_add(1, Ordering::Relaxed);
+        crate::voice_log::trace(&format!("{} commits: {}", self.channel, turn.text));
+        if let Some(listener) = &self.listener {
+            listener.turn(&self.channel, &turn.text, clock_ms());
+        }
+        if let Some(utterance) = record(&self.info, turn)
+            && let Err(error) = self.journal.append(utterance)
+        {
+            log(&error.to_string());
         }
     }
 
     fn push(&mut self, frames: &[f32]) {
+        let began = Instant::now();
+        self.audio_samples = self.audio_samples.saturating_add(frames.len());
+        self.stats.pushing.store(true, Ordering::Relaxed);
         match self.session.push(frames) {
             Ok(events) => {
                 // A block is far below 2^53 samples, so the conversion is exact.
                 let seconds = f64::from(u32::try_from(frames.len()).unwrap_or(u32::MAX))
-                    / f64::from(dictation_contract::SAMPLE_RATE_HZ);
+                    / f64::from(SAMPLE_RATE_HZ);
                 self.handle(events, false, seconds);
             }
-            Err(error) => log(&error.to_string()),
+            Err(error) => {
+                log(&format!("{}: the recognizer failed: {error}", self.channel));
+                self.stats.broken.store(true, Ordering::Relaxed);
+            }
+        }
+        // The engine ends a sentence before it sends the last words. If they never come, the live text is the turn.
+        let heard_s = f64::from(u32::try_from(self.audio_samples).unwrap_or(u32::MAX))
+            / f64::from(SAMPLE_RATE_HZ);
+        if let Some(turn) = self.assembler.settle(heard_s) {
+            self.emit(&turn);
+        }
+        self.stats.pushing.store(false, Ordering::Relaxed);
+        self.stats.touch();
+        if began.elapsed() > SLOW_PUSH {
+            log(&format!(
+                "{}: the recognizer took {} ms for one push",
+                self.channel,
+                began.elapsed().as_millis()
+            ));
         }
     }
 
@@ -169,11 +290,13 @@ impl Recorder {
 struct Open {
     source: Box<dyn AudioSource>,
     recorder: Arc<Mutex<Recorder>>,
+    stats: Arc<Stats>,
 }
 
 impl Open {
-    fn close(mut self) {
+    fn close(mut self, channel: &Channel) {
         self.source.stop();
+        log(&format!("close {}: {}", channel.id(), self.stats.summary()));
         self.recorder
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -315,6 +438,9 @@ impl Voice {
             .map_err(|e| format!("{}: {e}", places.data_dir.display()))?;
         let journal = SqliteJournal::open(places.data_dir.join("transcripts.sqlite"))
             .map_err(|e| e.to_string())?;
+        crate::voice_log::install(&places.data_dir);
+        let dev_mic = crate::dev_mic::folder(&places.data_dir);
+        let data_dir = places.data_dir.clone();
         let places = places.clone();
         let logged: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
         Ok(Self::new(Ports {
@@ -331,8 +457,17 @@ impl Voice {
                     info,
                 ))
             }),
-            source: Box::new(|channel| Box::new(CpalAudioSource::new(channel.clone()))),
+            source: Box::new(move |channel| match &dev_mic {
+                Some(dir) if *channel == crate::dev_mic::channel() => {
+                    Box::new(crate::dev_mic::DevMic::new(dir.clone()))
+                }
+                _ => Box::new(CpalAudioSource::new(channel.clone())),
+            }),
             channels: Box::new(move || {
+                // The dev app can listen to a folder of files in place of every device.
+                if crate::dev_mic::folder(&data_dir).is_some() {
+                    return vec![crate::dev_mic::channel()];
+                }
                 choose(
                     &available_channels(),
                     bluetooth_inputs.load(Ordering::Acquire),
@@ -343,6 +478,10 @@ impl Voice {
             now_ms: Box::new(clock_ms),
             poll: POLL,
             listener,
+            watch: Watch {
+                silent_after: Some(SILENT_AFTER),
+                retry_after: RETRY_AFTER,
+            },
         }))
     }
 }
@@ -398,6 +537,7 @@ fn open(
     let mut recognizer = (ports.recognizer)();
     let info = recognizer.info();
     let session = recognizer.start_session()?;
+    let stats = Arc::new(Stats::new());
     let recorder = Arc::new(Mutex::new(Recorder {
         session,
         assembler: TurnAssembler::new(channel.clone()),
@@ -409,11 +549,16 @@ fn open(
         },
         listener: ports.listener.clone(),
         channel: channel.id(),
+        stats: Arc::clone(&stats),
+        audio_samples: 0,
     }));
     let mut source = (ports.source)(channel);
     let sink_recorder = Arc::clone(&recorder);
     let sink_shared = Arc::clone(shared);
+    let sink_stats = Arc::clone(&stats);
+    log(&format!("open {}", channel.id()));
     source.start(Box::new(move |frames| {
+        sink_stats.frame();
         sink_shared
             .peak
             .fetch_max(level(frames).to_bits(), Ordering::Relaxed);
@@ -422,7 +567,11 @@ fn open(
             .unwrap_or_else(PoisonError::into_inner)
             .push(frames);
     }))?;
-    Ok(Open { source, recorder })
+    Ok(Open {
+        source,
+        recorder,
+        stats,
+    })
 }
 
 fn remember(shared: &Shared, channel: &Channel, error: &DictationError) {
@@ -434,13 +583,42 @@ fn remember(shared: &Shared, channel: &Channel, error: &DictationError) {
         .unwrap_or_else(PoisonError::into_inner) = Some(message);
 }
 
+/// Close each channel that the device stopped or that went quiet. It opens again after its pause.
+fn close_sick(
+    watch: &Watch,
+    channels: &mut HashMap<Channel, Open>,
+    retry: &mut HashMap<Channel, Instant>,
+) {
+    let sick: Vec<(Channel, String)> = channels
+        .iter()
+        .filter_map(|(channel, open)| {
+            let why = if open.source.failed() {
+                Some("the device stopped the stream".to_owned())
+            } else {
+                open.stats.sick(watch.silent_after)
+            };
+            why.map(|why| (channel.clone(), why))
+        })
+        .collect();
+    for (channel, why) in sick {
+        log(&format!("{} is sick: {why}", channel.id()));
+        if let Some(open) = channels.remove(&channel) {
+            open.close(&channel);
+        }
+        retry.insert(channel, Instant::now());
+    }
+}
+
 /// The controller thread: open and close channels until `stopped`.
 fn control(shared: &Arc<Shared>, stopped: &AtomicBool) {
     let started_at_ms = (shared.ports.now_ms)();
     let session_id = format!("{started_at_ms}-{}", std::process::id());
     let mut channels: HashMap<Channel, Open> = HashMap::new();
-    // A channel that failed to open is not tried again until it leaves the list and comes back.
+    // A channel with a denied permission is not tried again until it leaves the list and comes back.
     let mut failed: HashSet<Channel> = HashSet::new();
+    // Any other channel that failed, or went quiet, waits for its turn.
+    let mut retry: HashMap<Channel, Instant> = HashMap::new();
+    let mut last_beat = Instant::now();
     // A music app is never recognized: the journal gets only the fact of listening.
     let mut music = MusicTracker::default();
     let info = SessionInfo {
@@ -454,6 +632,7 @@ fn control(shared: &Arc<Shared>, stopped: &AtomicBool) {
         record_music(&shared.ports, &info, &spells);
         let wanted: HashSet<Channel> = listed.into_iter().filter(|c| !is_music(c)).collect();
         failed.retain(|c| wanted.contains(c));
+        retry.retain(|c, _| wanted.contains(c));
         let gone: Vec<Channel> = channels
             .keys()
             .filter(|c| !wanted.contains(*c))
@@ -461,21 +640,36 @@ fn control(shared: &Arc<Shared>, stopped: &AtomicBool) {
             .collect();
         for channel in gone {
             if let Some(open) = channels.remove(&channel) {
-                open.close();
+                open.close(&channel);
             }
         }
+        close_sick(&shared.ports.watch, &mut channels, &mut retry);
         for channel in wanted {
-            if channels.contains_key(&channel) || failed.contains(&channel) {
+            if channels.contains_key(&channel)
+                || failed.contains(&channel)
+                || retry.get(&channel).is_some_and(|at| Instant::now() < *at)
+            {
                 continue;
             }
             match open(shared, &channel, &session_id, started_at_ms) {
                 Ok(opened) => {
+                    retry.remove(&channel);
                     channels.insert(channel, opened);
                 }
                 Err(error) => {
                     remember(shared, &channel, &error);
-                    failed.insert(channel);
+                    if error == DictationError::PermissionDenied {
+                        failed.insert(channel);
+                    } else {
+                        retry.insert(channel, Instant::now() + shared.ports.watch.retry_after);
+                    }
                 }
+            }
+        }
+        if last_beat.elapsed() >= BEAT {
+            last_beat = Instant::now();
+            for (channel, open) in &channels {
+                log(&format!("beat {}: {}", channel.id(), open.stats.summary()));
             }
         }
         let mut slept = Duration::ZERO;
@@ -484,8 +678,8 @@ fn control(shared: &Arc<Shared>, stopped: &AtomicBool) {
             slept += STOP_STEP;
         }
     }
-    for (_, open) in channels {
-        open.close();
+    for (channel, open) in channels {
+        open.close(&channel);
     }
     record_music(&shared.ports, &info, &music.finish((shared.ports.now_ms)()));
 }
@@ -541,12 +735,13 @@ mod tests {
                 start: 0.0,
                 end: 0.5,
             };
+            // The engine sends the end of the sentence before its last words.
             Ok(vec![
-                TranscriptEvent::Commit { words: vec![word] },
                 TranscriptEvent::EndOfTurn {
                     at: 0.6,
                     probability: 0.9,
                 },
+                TranscriptEvent::Commit { words: vec![word] },
             ])
         }
 
@@ -579,6 +774,14 @@ mod tests {
         fn stop(&mut self) {}
     }
 
+    /// No watchdog: the fake sources end by themselves, and a failure waits for ever.
+    fn idle() -> Watch {
+        Watch {
+            silent_after: None,
+            retry_after: Duration::from_secs(3600),
+        }
+    }
+
     fn mic(name: &str) -> Channel {
         Channel::Input {
             device: name.to_owned(),
@@ -609,6 +812,7 @@ mod tests {
             now_ms: Box::new(|| 1_000_000),
             poll: Duration::from_millis(10),
             listener,
+            watch: idle(),
         })
     }
 
@@ -733,6 +937,7 @@ mod tests {
             }),
             poll: Duration::from_millis(10),
             listener: None,
+            watch: idle(),
         });
         voice.start();
         let all = wait_for(journal.as_ref(), 1);
@@ -784,6 +989,7 @@ mod tests {
             now_ms: Box::new(|| 0),
             poll: Duration::from_millis(10),
             listener: None,
+            watch: idle(),
         });
         voice.start();
         let all = wait_for(journal.as_ref(), 2);
@@ -828,5 +1034,353 @@ mod tests {
             3,
             "each decision is logged once"
         );
+    }
+    /// Runs `ports` on one channel `a` and waits for `count` rows.
+    fn run_one(
+        source: SourceFactory,
+        recognizer: Box<dyn Fn() -> Box<dyn Recognizer> + Send + Sync>,
+        listener: Option<Arc<dyn Listener>>,
+        watch: Watch,
+        count: usize,
+    ) -> Vec<transcript_journal_contract::Utterance> {
+        let journal: Arc<dyn Journal> = Arc::new(SqliteJournal::open_in_memory().unwrap());
+        let voice = Voice::new(Ports {
+            recognizer,
+            source,
+            channels: Box::new(|| vec![mic("a")]),
+            journal: Arc::clone(&journal),
+            now_ms: Box::new(|| 0),
+            poll: Duration::from_millis(10),
+            listener,
+            watch,
+        });
+        voice.start();
+        let all = wait_for(journal.as_ref(), count);
+        voice.shutdown();
+        all
+    }
+
+    /// Gives one batch when it starts, then no more audio at all.
+    struct Stalls;
+
+    impl AudioSource for Stalls {
+        fn start(&mut self, mut sink: AudioSink) -> Result<(), DictationError> {
+            sink(&[0.5; 160]);
+            Ok(())
+        }
+
+        fn stop(&mut self) {}
+    }
+
+    #[test]
+    fn a_channel_that_goes_quiet_is_opened_again() {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&starts);
+        let all = run_one(
+            Box::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Box::new(Stalls)
+            }),
+            Box::new(|| Box::new(Scripted)),
+            None,
+            Watch {
+                silent_after: Some(Duration::from_millis(100)),
+                retry_after: Duration::ZERO,
+            },
+            3,
+        );
+        assert!(all.len() >= 3, "each reopening commits again: {all:?}");
+        assert!(starts.load(Ordering::SeqCst) >= 3, "the source reopened");
+    }
+
+    /// Fails to start the first time, with an error that is not a denied permission.
+    struct FlakySource(Arc<AtomicUsize>);
+
+    impl AudioSource for FlakySource {
+        fn start(&mut self, mut sink: AudioSink) -> Result<(), DictationError> {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(DictationError::Unavailable("device busy".to_owned()));
+            }
+            sink(&[0.5; 160]);
+            Ok(())
+        }
+
+        fn stop(&mut self) {}
+    }
+
+    #[test]
+    fn a_channel_that_failed_to_open_is_tried_again() {
+        let tries = Arc::new(AtomicUsize::new(0));
+        let shared = Arc::clone(&tries);
+        let all = run_one(
+            Box::new(move |_| Box::new(FlakySource(Arc::clone(&shared)))),
+            Box::new(|| Box::new(Scripted)),
+            None,
+            Watch {
+                silent_after: None,
+                retry_after: Duration::from_millis(20),
+            },
+            1,
+        );
+        assert_eq!(all.len(), 1, "the second try works: {all:?}");
+        assert_eq!(tries.load(Ordering::SeqCst), 2, "two tries");
+    }
+
+    #[test]
+    fn a_denied_permission_is_not_tried_again() {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&starts);
+        let all = run_one(
+            Box::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Box::new(Broken)
+            }),
+            Box::new(|| Box::new(Scripted)),
+            None,
+            Watch {
+                silent_after: None,
+                retry_after: Duration::ZERO,
+            },
+            1,
+        );
+        assert!(all.is_empty(), "nothing is heard");
+        assert_eq!(starts.load(Ordering::SeqCst), 1, "one try");
+    }
+
+    /// A recognizer whose first session fails on its second push.
+    struct Crashes(Arc<AtomicUsize>);
+
+    struct CrashingSession(usize, bool);
+
+    impl Recognizer for Crashes {
+        fn info(&self) -> EngineInfo {
+            Scripted.info()
+        }
+
+        fn start_session(&mut self) -> Result<Box<dyn RecognitionSession>, DictationError> {
+            let first = self.0.fetch_add(1, Ordering::SeqCst) == 0;
+            Ok(Box::new(CrashingSession(0, first)))
+        }
+    }
+
+    impl RecognitionSession for CrashingSession {
+        fn push(&mut self, frames: &[f32]) -> Result<Vec<TranscriptEvent>, DictationError> {
+            self.0 += 1;
+            if self.1 && self.0 == 2 {
+                return Err(DictationError::Failed("the worker died".to_owned()));
+            }
+            ScriptedSession(self.0).push(frames)
+        }
+
+        fn finish(&mut self) -> Result<Vec<TranscriptEvent>, DictationError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn a_dead_recognizer_session_is_replaced() {
+        let sessions = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&sessions);
+        let all = run_one(
+            Box::new(|_| Box::new(Burst(2))),
+            Box::new(move || Box::new(Crashes(Arc::clone(&counted)))),
+            None,
+            Watch {
+                silent_after: None,
+                retry_after: Duration::ZERO,
+            },
+            3,
+        );
+        assert!(all.len() >= 3, "turns keep coming after the crash: {all:?}");
+        assert!(sessions.load(Ordering::SeqCst) >= 2, "a new session");
+    }
+
+    /// Takes a while to handle a turn, as a speaker does while it talks.
+    struct Slow;
+
+    impl Listener for Slow {
+        fn partial(&self, _channel: &str, _text: &str, _now_ms: i64) {}
+
+        fn turn(&self, _channel: &str, _text: &str, _now_ms: i64) {
+            thread::sleep(Duration::from_millis(150));
+        }
+    }
+
+    /// Plays batches with a pause between them, like speech with a pause.
+    struct Paused;
+
+    impl AudioSource for Paused {
+        fn start(&mut self, mut sink: AudioSink) -> Result<(), DictationError> {
+            for _ in 0..3 {
+                sink(&[0.5; 160]);
+                thread::sleep(Duration::from_millis(60));
+            }
+            Ok(())
+        }
+
+        fn stop(&mut self) {}
+    }
+
+    #[test]
+    fn speech_after_a_slow_turn_is_still_written() {
+        let all = run_one(
+            Box::new(|_| Box::new(Paused)),
+            Box::new(|| Box::new(Scripted)),
+            Some(Arc::new(Slow)),
+            idle(),
+            3,
+        );
+        assert_eq!(all.len(), 3, "every batch commits: {all:?}");
+    }
+
+    /// Says the end of a sentence at once, and the last words never.
+    struct EndsEarly(bool);
+
+    impl RecognitionSession for EndsEarly {
+        fn push(&mut self, _frames: &[f32]) -> Result<Vec<TranscriptEvent>, DictationError> {
+            if self.0 {
+                return Ok(Vec::new());
+            }
+            self.0 = true;
+            Ok(vec![
+                TranscriptEvent::Partial {
+                    text: "Стоп".to_owned(),
+                },
+                TranscriptEvent::EndOfTurn {
+                    at: 0.1,
+                    probability: 0.9,
+                },
+            ])
+        }
+
+        fn finish(&mut self) -> Result<Vec<TranscriptEvent>, DictationError> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct EndsEarlyEngine;
+
+    impl Recognizer for EndsEarlyEngine {
+        fn info(&self) -> EngineInfo {
+            Scripted.info()
+        }
+
+        fn start_session(&mut self) -> Result<Box<dyn RecognitionSession>, DictationError> {
+            Ok(Box::new(EndsEarly(false)))
+        }
+    }
+
+    /// One short batch, then two seconds of silence.
+    struct SpeechThenSilence;
+
+    impl AudioSource for SpeechThenSilence {
+        fn start(&mut self, mut sink: AudioSink) -> Result<(), DictationError> {
+            sink(&[0.5; 160]);
+            sink(&vec![0.0; 32_000]);
+            Ok(())
+        }
+
+        fn stop(&mut self) {}
+    }
+
+    #[test]
+    fn a_sentence_end_with_no_last_words_still_gives_its_turn_before_the_next_speech() {
+        let all = run_one(
+            Box::new(|_| Box::new(SpeechThenSilence)),
+            Box::new(|| Box::new(EndsEarlyEngine)),
+            None,
+            idle(),
+            1,
+        );
+        assert_eq!(
+            all.iter().map(|u| u.text.as_str()).collect::<Vec<_>>(),
+            ["Стоп"],
+            "the turn does not wait for later speech"
+        );
+    }
+
+    /// Gives audio at first, then the device pauses it and says so, as cpal does.
+    struct Paused2(bool);
+
+    impl AudioSource for Paused2 {
+        fn start(&mut self, mut sink: AudioSink) -> Result<(), DictationError> {
+            sink(&[0.5; 160]);
+            self.0 = true;
+            Ok(())
+        }
+
+        fn stop(&mut self) {}
+
+        fn failed(&self) -> bool {
+            self.0
+        }
+    }
+
+    #[test]
+    fn a_stream_that_the_device_stopped_is_opened_again() {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&starts);
+        let all = run_one(
+            Box::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Box::new(Paused2(false))
+            }),
+            Box::new(|| Box::new(Scripted)),
+            None,
+            Watch {
+                silent_after: None,
+                retry_after: Duration::ZERO,
+            },
+            3,
+        );
+        assert!(all.len() >= 3, "each new stream commits: {all:?}");
+        assert!(starts.load(Ordering::SeqCst) >= 3, "reopened");
+    }
+
+    /// A recognizer that needs a while for each push, as one on a busy Mac does.
+    struct Sluggish;
+
+    struct SluggishSession;
+
+    impl Recognizer for Sluggish {
+        fn info(&self) -> EngineInfo {
+            Scripted.info()
+        }
+
+        fn start_session(&mut self) -> Result<Box<dyn RecognitionSession>, DictationError> {
+            Ok(Box::new(SluggishSession))
+        }
+    }
+
+    impl RecognitionSession for SluggishSession {
+        fn push(&mut self, frames: &[f32]) -> Result<Vec<TranscriptEvent>, DictationError> {
+            thread::sleep(Duration::from_millis(400));
+            ScriptedSession(0).push(frames)
+        }
+
+        fn finish(&mut self) -> Result<Vec<TranscriptEvent>, DictationError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn a_slow_recognizer_is_not_a_dead_microphone() {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&starts);
+        let all = run_one(
+            Box::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Box::new(Burst(1))
+            }),
+            Box::new(|| Box::new(Sluggish)),
+            None,
+            Watch {
+                silent_after: Some(Duration::from_millis(100)),
+                retry_after: Duration::ZERO,
+            },
+            1,
+        );
+        assert_eq!(all.len(), 1, "the turn comes: {all:?}");
+        assert_eq!(starts.load(Ordering::SeqCst), 1, "no reopening");
     }
 }

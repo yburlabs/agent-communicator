@@ -6,12 +6,14 @@
 
 mod commands;
 mod connect;
+mod dev_mic;
 mod feed;
 mod looks;
 mod mcp;
 mod notes_agent;
 mod speech;
 mod voice;
+mod voice_log;
 
 use agent_gateway_adapters::Mode;
 use std::io::Write as _;
@@ -26,7 +28,7 @@ use button_look_adapters::appkit;
 use button_look_adapters::{FileLedger, app_id};
 use button_look_contract::{LedgerError, LookKey};
 pub use looks::{LedgerLooks, PreviewLooks, fallback_look};
-pub use voice::{Locations, Ports, Voice};
+pub use voice::{Locations, Ports, Voice, Watch};
 
 /// The most serials that one snapshot run draws.
 const MAX_SNAPSHOT_SERIALS: u64 = 500;
@@ -263,11 +265,17 @@ fn open_voice(
     let bluetooth_file = places.data_dir.join("bluetooth-input");
     let bluetooth = Arc::new(AtomicBool::new(load_flag(&bluetooth_file)));
     match Voice::product(&places, Arc::clone(&bluetooth), listener) {
-        Ok(voice) => Some(VoiceParts {
-            voice: Rc::new(voice),
-            bluetooth,
-            bluetooth_file,
-        }),
+        Ok(voice) => {
+            // With the fake microphone of the dev app, listening starts at once: nobody clicks.
+            if dev_mic::folder(&places.data_dir).is_some() {
+                voice.start();
+            }
+            Some(VoiceParts {
+                voice: Rc::new(voice),
+                bluetooth,
+                bluetooth_file,
+            })
+        }
         Err(error) => {
             looks::log(&format!("voice input is off: {error}"));
             None
