@@ -94,8 +94,8 @@ pub fn self_test(source: Box<dyn LookSource>, seen: bool) -> Result<Report, Stri
         &format!("click: serial {} -> {}", before.serial, after.serial),
     );
     report.check(
-        after.figure != before.figure && after.drawn,
-        &format!("click: figure {} -> {}", before.figure, after.figure),
+        after.figure == before.figure && after.steps == before.steps && after.drawn,
+        &format!("click: the {} figure on screen freezes", after.figure),
     );
     report.check(
         (20..=40).contains(&particles),
@@ -103,9 +103,9 @@ pub fn self_test(source: Box<dyn LookSource>, seen: bool) -> Result<Report, Stri
     );
     report.check(after.mode == Mode::Listening, "click: the button listens");
     report.check(
-        after.loops == 0 && after.flows > 0 && after.figure_flows == 6,
+        after.loops == 0 && after.flows > 0 && after.figure_flows == 3,
         &format!(
-            "click: the aurora swirls ({} flows), the figure morphs, runs its comet and turns ({} flows), and no hover loop runs",
+            "click: the aurora swirls ({} flows), the still figure runs its comet and turns ({} flows), and no hover loop runs",
             after.flows, after.figure_flows
         ),
     );
@@ -256,10 +256,10 @@ fn check_hover(button: &FloatingButton, report: &mut Report) {
         &format!("hover in: figure alpha {:.2} is 1", state.figure_alpha),
     );
     report.check(
-        state.figure_flows == 5,
+        state.figure_flows == 2 && state.steps >= 1,
         &format!(
-            "hover in: the figure morphs and runs its comet ({} flows)",
-            state.figure_flows
+            "hover in: the comet runs ({} flows) and the figure melts into a {} ({} steps)",
+            state.figure_flows, state.figure, state.steps
         ),
     );
     report.check(

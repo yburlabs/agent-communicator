@@ -81,7 +81,9 @@ impl AuroraMotion {
 /// How the figure moves in one mode, relative to its hover morph.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct FigureMotion {
-    /// How far each morph goes, 0 to 1. It always starts at 0.
+    /// How far the loop morph goes from the curve, 0 to 1. Only idle
+    /// loops a morph: hover melts from figure to figure, and listening
+    /// holds its shape.
     pub(crate) reach: f64,
     /// The factor on the morph period: above 1 is slower.
     pub(crate) pace: f64,
@@ -93,24 +95,20 @@ pub(crate) struct FigureMotion {
     /// The factor on the morph period for one turn of the figure, or
     /// `None` for no turn.
     pub(crate) spin_pace: Option<f64>,
-    /// The morph that Reduce Motion holds still.
-    pub(crate) still: f64,
 }
 
 impl FigureMotion {
     /// The motion of idle, hover or listening. Idle breathes a little and
-    /// slowly. Hover morphs the whole way, with the comet. Listening is
-    /// quick and turns, so it reads as attention, and holds another shape
-    /// when it is still.
+    /// slowly. Hover runs the comet while the figure melts on. Listening
+    /// runs the comet fast and turns, so it reads as attention.
     pub(crate) const fn of(idle: bool, listening: bool) -> Self {
         if listening {
             Self {
-                reach: 1.0,
+                reach: 0.0,
                 pace: 0.45,
                 comet_pace: Some(0.35),
                 echo: 0.45,
                 spin_pace: Some(2.5),
-                still: 0.6,
             }
         } else if idle {
             Self {
@@ -119,16 +117,14 @@ impl FigureMotion {
                 comet_pace: None,
                 echo: 0.25,
                 spin_pace: None,
-                still: 0.0,
             }
         } else {
             Self {
-                reach: 1.0,
+                reach: 0.0,
                 pace: 1.0,
                 comet_pace: Some(0.8),
                 echo: 0.4,
                 spin_pace: None,
-                still: 0.0,
             }
         }
     }
@@ -195,13 +191,10 @@ mod tests {
         let hover = FigureMotion::of(false, false);
         let listening = FigureMotion::of(false, true);
         assert!(idle.pace > hover.pace && hover.pace > listening.pace);
-        assert!(idle.reach < hover.reach, "idle morphs less");
+        assert!(idle.reach > 0.0, "only idle loops a morph");
+        assert!(close(hover.reach, 0.0) && close(listening.reach, 0.0));
         assert!(idle.comet_pace.is_none(), "idle has no comet");
         assert!(listening.spin_pace.is_some() && hover.spin_pace.is_none());
-        assert!(
-            !close(listening.still, hover.still),
-            "a still listening shape"
-        );
     }
 
     #[test]

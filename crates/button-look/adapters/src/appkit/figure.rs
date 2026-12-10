@@ -5,18 +5,27 @@
 //! it. The spin layer turns the figure, and the swell layer inside it
 //! scales it with the sound level.
 //!
-//! Core Animation morphs the paths: each mode builds its keyframe paths
-//! once, and the render server blends them on every frame. No path is
-//! built again while a mode lasts.
+//! The modes:
+//!
+//! - Idle: the figure morphs a little around its curve, slowly.
+//! - Hover: it melts from one figure into the next, of another family,
+//!   one morph per call to [`FigureLayers::wander`].
+//! - Listening: the shape on screen at the click freezes. The comet runs
+//!   on it, the figure turns, and the sound level swells it.
+//!
+//! Core Animation morphs the paths: each mode or step builds its paths
+//! once, and the render server blends them on every frame. Every path has
+//! the same number of points, so any figure can melt into any other.
 #![expect(
     unsafe_code,
     reason = "Core Animation takes untyped values and reads the presentation layer"
 )]
 
+use core::cell::Cell;
 use core::f64::consts::TAU;
 
-use button_look::figure_frames;
-use button_look_contract::{Figure, Srgb};
+use button_look::{figure_frames, next_figure};
+use button_look_contract::{Curve, Figure, Srgb};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_core_foundation::{CFRetained, CFType, CGPoint, CGRect, CGSize};
@@ -25,8 +34,8 @@ use objc2_foundation::{NSArray, NSNumber, NSString, ns_string};
 use objc2_quartz_core::{
     CAAnimation, CABasicAnimation, CACurrentMediaTime, CAFrameRateRange, CAKeyframeAnimation,
     CALayer, CAMediaTiming, CAMediaTimingFunction, CAShapeLayer, CATransaction, CATransform3D,
-    CATransition, NSValueCATransform3DAdditions, kCALineCapRound, kCALineJoinRound,
-    kCAMediaTimingFunctionEaseInEaseOut, kCATransitionFade,
+    CATransition, NSValueCATransform3DAdditions, kCAFillModeBackwards, kCALineCapRound,
+    kCALineJoinRound, kCAMediaTimingFunctionEaseInEaseOut, kCATransitionFade,
 };
 
 use super::aurora::Mode;
@@ -48,6 +57,11 @@ const BLEND_SECONDS: f64 = 0.45;
 const SWELL_SECONDS: f64 = 0.12;
 /// The highest frame rate of the idle morph, as for the aurora.
 const IDLE_FRAME_RATE: f32 = 15.0;
+/// The time of one hover step, as a share of the morph period: a melt
+/// into the next figure, then a short hold.
+const HOP_SHARE: f64 = 0.75;
+/// The share of a hover step that the melt takes.
+const MELT_SHARE: f64 = 0.8;
 
 /// The key of the morph of the line and the echo.
 const MORPH_KEY: &str = "figure-morph";
@@ -57,6 +71,8 @@ const COMET_END_KEY: &str = "figure-comet-end";
 const COMET_START_KEY: &str = "figure-comet-start";
 /// The key of the turn of the figure.
 const SPIN_KEY: &str = "figure-spin";
+/// The key of one melt into the next figure on hover. It ends on its own.
+const WANDER_KEY: &str = "figure-wander";
 /// The keys of the animations that loop while a mode lasts.
 const FLOW_KEYS: [&str; 4] = [MORPH_KEY, COMET_END_KEY, COMET_START_KEY, SPIN_KEY];
 
@@ -68,6 +84,11 @@ pub(crate) struct FigureLayers {
     echo: Retained<CAShapeLayer>,
     line: Retained<CAShapeLayer>,
     comet: Retained<CAShapeLayer>,
+    /// The curve that the figure is on, or `None` before the first show.
+    /// A melt on hover moves it to the next curve.
+    current: Cell<Option<Curve>>,
+    /// The number of melts so far.
+    steps: Cell<u64>,
 }
 
 fn object<T: objc2::Message>(value: Retained<T>) -> Retained<AnyObject> {
@@ -201,6 +222,8 @@ impl FigureLayers {
             echo,
             line,
             comet,
+            current: Cell::new(None),
+            steps: Cell::new(0),
         }
     }
 
@@ -238,24 +261,46 @@ impl FigureLayers {
         });
     }
 
+    /// The curve that the figure is on: the last one that it melted into,
+    /// or the curve of `figure`.
+    pub(crate) fn curve(&self, figure: &Figure) -> Curve {
+        self.current.get().unwrap_or(figure.curve)
+    }
+
+    /// The time of one hover step, in seconds.
+    pub(crate) fn hop_seconds(figure: &Figure) -> f64 {
+        figure.morph_period_s * HOP_SHARE
+    }
+
     /// Shows `figure` in `mode`. It stops the loops of the last mode and
-    /// blends every path from what is on screen, so nothing jumps. With
-    /// `reduce`, the figure holds one still shape and changes with a
-    /// crossfade of `fade` seconds.
+    /// starts from what is on screen, so nothing jumps.
+    ///
+    /// - Idle morphs a little around the current curve.
+    /// - Hover holds the shape on screen; [`Self::wander`] moves it on.
+    /// - Listening freezes the shape on screen.
+    ///
+    /// With `reduce`, the figure holds still and changes with a crossfade
+    /// of `fade` seconds.
     pub(crate) fn show(&self, figure: &Figure, mode: Mode, reduce: bool, fade: f64) {
         let motion = FigureMotion::of(mode == Mode::Idle, mode == Mode::Listening);
         let size = self.spin.bounds().size;
+        let curve = self.curve(figure);
+        self.current.set(Some(curve));
         let on_screen = [&self.echo, &self.line].map(|layer| shown_path(layer));
         let comet_shown = {
             // SAFETY: the presentation layer is a read-only copy of what is on screen.
             let shown = unsafe { self.comet.presentationLayer() };
             shown.map_or_else(|| self.comet.opacity(), |shown| shown.opacity())
         };
+        let [echo_shown, line_shown] = on_screen;
         quietly(|| {
             self.remove_flow();
             if reduce {
-                let still = figure_frames(&figure.curve, &[motion.still], POINTS);
-                let path = still.first().map(|points| build_path(points, size));
+                let built = figure_frames(&curve, &[0.0], POINTS)
+                    .first()
+                    .map(|points| build_path(points, size));
+                let frozen = line_shown.as_deref().filter(|_| mode == Mode::Listening);
+                let path: Option<&CGPath> = frozen.or_else(|| built.as_deref().map(|p| &**p));
                 let crossfade = CATransition::animation();
                 // SAFETY: kCATransitionFade is a constant that Core Animation sets at load time.
                 crossfade.setType(unsafe { kCATransitionFade });
@@ -263,7 +308,7 @@ impl FigureLayers {
                 self.swell
                     .addAnimation_forKey(&crossfade, Some(ns_string!("figure-crossfade")));
                 for layer in [&self.echo, &self.line, &self.comet] {
-                    layer.setPath(path.as_deref().map(|path| &**path));
+                    layer.setPath(path);
                 }
                 self.echo.setOpacity(0.0);
                 self.comet.setOpacity(0.0);
@@ -271,34 +316,13 @@ impl FigureLayers {
                     .setTransform(CATransform3D::new_scale(1.0, 1.0, 1.0));
                 return;
             }
-            let steps = morph_steps(motion.reach, MORPH_STEPS);
-            let paths: Vec<_> = figure_frames(&figure.curve, &steps, POINTS)
-                .iter()
-                .map(|points| build_path(points, size))
-                .collect();
-            let first = paths.first().cloned();
             let period = figure.morph_period_s * motion.pace;
             let now = self.spin.convertTime_fromLayer(CACurrentMediaTime(), None);
-            for ((layer, lag), from) in [(&self.echo, figure.echo_lag), (&self.line, 0.0)]
-                .into_iter()
-                .zip(&on_screen)
-            {
-                layer.setPath(first.as_deref().map(|path| &**path));
-                let delay = lag.mul_add(period, BLEND_SECONDS);
-                if let Some(from) = from {
-                    blend_from(layer, from, delay);
-                }
-                let values: Vec<&AnyObject> = paths.iter().map(|path| path_object(path)).collect();
-                let morph = CAKeyframeAnimation::animationWithKeyPath(Some(ns_string!("path")));
-                // SAFETY: a shape layer path takes CGPath values.
-                unsafe { morph.setValues(Some(&NSArray::from_slice(&values))) };
-                morph.setDuration(period.max(1.0));
-                morph.setBeginTime(now + delay);
-                forever(&morph);
-                cap_rate(&morph, mode);
-                layer.addAnimation_forKey(&morph, Some(&NSString::from_str(MORPH_KEY)));
+            if mode == Mode::Idle {
+                self.morph_around(&curve, figure, period, now, &[echo_shown, line_shown]);
+            } else {
+                self.hold(echo_shown.as_deref(), line_shown.as_deref());
             }
-            self.comet.setPath(first.as_deref().map(|path| &**path));
             fade_to(
                 &self.echo,
                 opacity(motion.echo),
@@ -326,6 +350,112 @@ impl FigureLayers {
                     .addAnimation_forKey(&spin, Some(&NSString::from_str(SPIN_KEY)));
             }
         });
+    }
+
+    /// Loops a small morph around `curve` on the line and the echo, after a
+    /// blend from what is on screen.
+    fn morph_around(
+        &self,
+        curve: &Curve,
+        figure: &Figure,
+        period: f64,
+        now: f64,
+        on_screen: &[Option<Retained<CGPath>>; 2],
+    ) {
+        let motion = FigureMotion::of(true, false);
+        let size = self.spin.bounds().size;
+        let steps = morph_steps(motion.reach, MORPH_STEPS);
+        let paths: Vec<_> = figure_frames(curve, &steps, POINTS)
+            .iter()
+            .map(|points| build_path(points, size))
+            .collect();
+        let first = paths.first().cloned();
+        for ((layer, lag), from) in [(&self.echo, figure.echo_lag), (&self.line, 0.0)]
+            .into_iter()
+            .zip(on_screen)
+        {
+            layer.setPath(first.as_deref().map(|path| &**path));
+            let delay = lag.mul_add(period, BLEND_SECONDS);
+            if let Some(from) = from {
+                blend_from(layer, from, delay);
+            }
+            let values: Vec<&AnyObject> = paths.iter().map(|path| path_object(path)).collect();
+            let morph = CAKeyframeAnimation::animationWithKeyPath(Some(ns_string!("path")));
+            // SAFETY: a shape layer path takes CGPath values.
+            unsafe { morph.setValues(Some(&NSArray::from_slice(&values))) };
+            morph.setDuration(period.max(1.0));
+            morph.setBeginTime(now + delay);
+            forever(&morph);
+            cap_rate(&morph, Mode::Idle);
+            layer.addAnimation_forKey(&morph, Some(&NSString::from_str(MORPH_KEY)));
+        }
+        self.comet.setPath(first.as_deref().map(|path| &**path));
+    }
+
+    /// Holds the shape on screen, as hover and listening start: the line
+    /// keeps `line_shown`, and the echo blends into it from `echo_shown`.
+    fn hold(&self, echo_shown: Option<&CGPath>, line_shown: Option<&CGPath>) {
+        let model = self.line.path();
+        let held = line_shown.or(model.as_deref());
+        for layer in [&self.echo, &self.line, &self.comet] {
+            layer.setPath(held);
+        }
+        if let Some(from) = echo_shown {
+            blend_from(&self.echo, from, BLEND_SECONDS);
+        }
+    }
+
+    /// Melts the figure from the shape on screen into the next figure, of
+    /// another family, at the next step of the look `serial`. It builds
+    /// one path, and Core Animation does the rest. The echo follows a
+    /// little later, and the comet runs on the line.
+    pub(crate) fn wander(&self, figure: &Figure, serial: u64) {
+        let step = self.steps.get() + 1;
+        self.steps.set(step);
+        let (curve, morph) = next_figure(&self.curve(figure), serial, step);
+        self.current.set(Some(curve));
+        let size = self.spin.bounds().size;
+        let Some(built) = figure_frames(&curve, &[morph], POINTS)
+            .first()
+            .map(|points| build_path(points, size))
+        else {
+            return;
+        };
+        let target: &CGPath = &built;
+        let melt = Self::hop_seconds(figure) * MELT_SHARE;
+        let on_screen = [&self.echo, &self.line, &self.comet].map(|layer| shown_path(layer));
+        let now = self.spin.convertTime_fromLayer(CACurrentMediaTime(), None);
+        quietly(|| {
+            for ((layer, lag), from) in [
+                (&self.echo, figure.echo_lag),
+                (&self.line, 0.0),
+                (&self.comet, 0.0),
+            ]
+            .into_iter()
+            .zip(on_screen)
+            {
+                layer.removeAnimationForKey(&NSString::from_str(MORPH_KEY));
+                layer.setPath(Some(target));
+                let Some(from) = from else {
+                    continue;
+                };
+                let animation = CABasicAnimation::animationWithKeyPath(Some(ns_string!("path")));
+                animation.setDuration(melt);
+                animation.setTimingFunction(Some(&ease()));
+                // SAFETY: a shape layer path takes a CGPath.
+                unsafe { animation.setFromValue(Some(path_object(&from))) };
+                // The echo shows its start shape until its delay ends.
+                animation.setBeginTime(lag.mul_add(melt, now));
+                // SAFETY: the fill mode is a constant that Core Animation sets at load time.
+                animation.setFillMode(unsafe { kCAFillModeBackwards });
+                layer.addAnimation_forKey(&animation, Some(&NSString::from_str(WANDER_KEY)));
+            }
+        });
+    }
+
+    /// Gives the number of melts into a next figure so far.
+    pub(crate) const fn steps(&self) -> u64 {
+        self.steps.get()
     }
 
     /// Runs the comet along the curve: one lap takes `pace` morph periods.
@@ -359,7 +489,7 @@ impl FigureLayers {
 
     fn remove_flow(&self) {
         for layer in [&self.echo, &self.line, &self.comet] {
-            for key in [MORPH_KEY, COMET_END_KEY, COMET_START_KEY] {
+            for key in [MORPH_KEY, COMET_END_KEY, COMET_START_KEY, WANDER_KEY] {
                 layer.removeAnimationForKey(&NSString::from_str(key));
             }
         }
