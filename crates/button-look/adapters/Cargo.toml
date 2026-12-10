@@ -24,6 +24,8 @@ objc2-app-kit = {
   default-features = false,
   features = [
     "NSAccessibility",
+    "NSAccessibilityConstants",
+    "NSAccessibilityProtocols",
     "NSAnimation",
     "NSAnimationContext",
     "NSApplication",

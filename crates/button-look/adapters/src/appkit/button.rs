@@ -21,6 +21,7 @@ use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
 };
 use objc2_app_kit::{
+    NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityWindowRole,
     NSAnimatablePropertyContainer, NSAnimationContext, NSBackingStoreType, NSBitmapImageFileType,
     NSBox, NSBoxType, NSColor, NSEvent, NSEventModifierFlags, NSFloatingWindowLevel, NSFontWeight,
     NSFontWeightBlack, NSFontWeightBold, NSFontWeightHeavy, NSFontWeightLight, NSFontWeightMedium,
@@ -51,6 +52,11 @@ use super::render::{
 };
 use super::style::{SYMBOL_POINT_SIZE, burst_shape};
 use super::trace;
+
+/// The panel title, for assistive apps and window lists. It stays hidden.
+const PANEL_TITLE: &str = "AgentCommunicator";
+/// What assistive apps call the button, before the symbol name.
+const ACCESSIBILITY_LABEL: &str = "Magic button";
 
 /// The glass alpha at rest: the screen behind shows through.
 const REST_ALPHA: f64 = 0.6;
@@ -149,6 +155,13 @@ define_class!(
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
             self.drag_to(screen_location(event));
+        }
+
+        /// `VoiceOver` and other assistive apps press the button as a click.
+        #[unsafe(method(accessibilityPerformPress))]
+        fn accessibility_perform_press(&self) -> bool {
+            self.click();
+            true
         }
 
         #[unsafe(method(mouseUp:))]
@@ -275,6 +288,11 @@ impl ButtonView {
         // SAFETY: initWithFrame: is the designated initializer of NSView.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: bounds] };
         this.setWantsLayer(true);
+        // One button for assistive apps, such as VoiceOver; its label names
+        // the current symbol, see `apply_look`.
+        this.setAccessibilityElement(true);
+        // SAFETY: the role constants are strings that AppKit sets at load time.
+        this.setAccessibilityRole(Some(unsafe { NSAccessibilityButtonRole }));
         this.addSubview(&this.ivars().stage);
         this.add_layers(bounds);
         this.add_tracking_area();
@@ -536,6 +554,16 @@ impl ButtonView {
         ivars.look.set(*look);
         self.paint_state(if animated { FADE_SECONDS } else { 0.0 });
         let image = symbol_image(look.glyph.symbol);
+        let symbol = image
+            .as_ref()
+            .and_then(|image| image.accessibilityDescription())
+            .map_or_else(
+                || look.glyph.symbol.replace('.', " "),
+                |text| text.to_string(),
+            );
+        self.setAccessibilityLabel(Some(&NSString::from_str(&format!(
+            "{ACCESSIBILITY_LABEL}, {symbol}"
+        ))));
         if let Some(image) = image {
             if animated {
                 replace_symbol(&ivars.symbol, &image, self.reduce_motion());
@@ -789,6 +817,11 @@ impl FloatingButton {
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setHasShadow(false);
+        // A borderless panel shows no title, but assistive apps and window
+        // lists need one to list the panel.
+        panel.setTitle(&NSString::from_str(PANEL_TITLE));
+        // SAFETY: as above, for the window role.
+        panel.setAccessibilityRole(Some(unsafe { NSAccessibilityWindowRole }));
         panel.setLevel(NSFloatingWindowLevel);
         panel.setFloatingPanel(true);
         panel.setBecomesKeyOnlyIfNeeded(true);
@@ -928,6 +961,25 @@ impl FloatingButton {
     /// Gives the view that takes the mouse events.
     pub(crate) fn responder(&self) -> &NSView {
         &self.view
+    }
+
+    /// Gives the accessibility role and label of the button, and the panel
+    /// title.
+    #[must_use]
+    pub fn accessibility(&self) -> (String, String, String) {
+        let text =
+            |value: Option<Retained<NSString>>| value.map_or_default(|value| value.to_string());
+        (
+            text(self.view.accessibilityRole()),
+            text(self.view.accessibilityLabel()),
+            self.panel.title().to_string(),
+        )
+    }
+
+    /// Presses the button as an assistive app does.
+    #[must_use]
+    pub fn accessibility_press(&self) -> bool {
+        self.view.accessibilityPerformPress()
     }
 
     /// Closes the menu as `AppKit` does: through the menu delegate.

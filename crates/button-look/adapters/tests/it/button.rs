@@ -35,6 +35,10 @@ pub(crate) fn trials() -> Vec<Trial> {
         ),
         trial("button::right_click_has_a_menu", right_click_has_a_menu),
         trial(
+            "button::assistive_apps_see_a_button",
+            assistive_apps_see_a_button,
+        ),
+        trial(
             "button::closing_the_menu_rechecks_the_hover",
             closing_the_menu_rechecks_the_hover,
         ),
@@ -253,5 +257,36 @@ fn closing_the_menu_rechecks_the_hover() -> Result<(), String> {
     check(
         button.is_hovered() || button.running_loops() == 0,
         "no loop runs without a hover",
+    )
+}
+
+fn assistive_apps_see_a_button() -> Result<(), String> {
+    let button = button()?;
+    let (role, label, title) = button.accessibility();
+    check(
+        role == "AXButton",
+        &format!("the role is AXButton, not {role}"),
+    )?;
+    check(
+        label.starts_with("Magic button, ") && label.len() > "Magic button, ".len(),
+        &format!("the label names the button and its symbol: {label}"),
+    )?;
+    check(
+        title == "AgentCommunicator",
+        &format!("the panel title is {title}"),
+    )?;
+    let before = button.look().serial;
+    check(
+        button.accessibility_press(),
+        "an accessibility press is handled",
+    )?;
+    check(
+        button.look().serial != before,
+        "an accessibility press is a click",
+    )?;
+    let (_, after, _) = button.accessibility();
+    check(
+        after.starts_with("Magic button, "),
+        "the label follows the new look",
     )
 }
