@@ -107,14 +107,16 @@ pub struct Drift {
 }
 
 /// The abstract figure in the middle of the button: one curve from a
-/// small formula, drawn as a line. It morphs back and forth between 2
-/// shapes of its curve, and a short bright comet runs along it.
+/// small formula, drawn as a line, with a faint echo.
 ///
-/// - Idle: the figure morphs a small part of the way, very slowly, at a
-///   low frame rate.
-/// - Hover: it morphs the whole way, an echo follows it, and the comet
-///   runs.
-/// - Listening: it morphs fast, turns, and the sound level makes it swell.
+/// - Idle: the figure morphs a small part of the way between the 2 shapes
+///   of its curve, very slowly, at a low frame rate.
+/// - Hover: it melts again and again into a new figure of another family,
+///   from `button_look::next_figure`, and a short bright comet runs along
+///   it.
+/// - Listening: the shape on screen at the click freezes for the whole
+///   session. The comet runs on it, it turns, and the sound level makes it
+///   swell. When listening ends, the figure goes back to idle.
 ///
 /// If the user turns on Reduce Motion, the figure holds still in every
 /// mode, and the sound level does not move it.
@@ -124,7 +126,8 @@ pub struct Figure {
     pub curve: Curve,
     /// The line width as a share of the circle radius, 0.05 to 0.08.
     pub line_width: f64,
-    /// The time of one morph there and back on hover, 3 to 7 seconds.
+    /// The time of one idle morph there and back, before the idle pace,
+    /// 3 to 7 seconds. One hover step takes 0.75 of it.
     pub morph_period_s: f64,
     /// The share of the curve that the comet covers, 0.06 to 0.15.
     pub comet: f64,

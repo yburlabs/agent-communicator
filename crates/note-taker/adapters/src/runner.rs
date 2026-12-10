@@ -19,10 +19,12 @@ use crate::workspace::{SERVER_NAME, Workspace};
 
 /// The tools that the agent may call: read turns, write notes, report. It
 /// may not call `ack` or `wait_for_transcripts`: the app owns the cursor.
-const TOOLS: [&str; 7] = [
+const TOOLS: [&str; 9] = [
     "transcripts_since",
     "search_transcripts",
     "write_note",
+    "update_note",
+    "link_notes",
     "list_notes",
     "read_note",
     "search_notes",
@@ -329,6 +331,12 @@ mod tests {
                 .all(|t| t.starts_with("mcp__agent-communicator__")),
             "only ours"
         );
+        for tool in ["update_note", "link_notes", "search_notes"] {
+            assert!(
+                allowed.contains(&format!("mcp__agent-communicator__{tool}")),
+                "{tool}"
+            );
+        }
         assert!(
             !allowed.iter().any(|t| t.ends_with("__ack")),
             "the app owns the cursor"

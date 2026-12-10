@@ -19,7 +19,7 @@ use rmcp::{
 };
 use serde::{Deserialize, Serialize};
 use transcript_journal_contract::Utterance;
-use voice_notes_contract::{NewNote, Note, Notes};
+use voice_notes_contract::{Link, NewLink, NewNote, Note, Notes};
 
 /// How often a waiting call looks at the journal again.
 const WAIT_STEP: Duration = Duration::from_millis(300);
@@ -76,6 +76,37 @@ impl From<Note> for NoteView {
     }
 }
 
+/// A link of a note as the agent sees it, from the side of that note.
+#[derive(Serialize)]
+struct LinkView {
+    /// `out` if the note links to the other note, `in` if the other note links to it.
+    direction: &'static str,
+    /// The other note.
+    note_id: i64,
+    relation: Option<String>,
+}
+
+fn link_view(of: i64, link: Link) -> LinkView {
+    let (direction, note_id) = if link.content.from_id == of {
+        ("out", link.content.to_id)
+    } else {
+        ("in", link.content.from_id)
+    };
+    LinkView {
+        direction,
+        note_id,
+        relation: link.content.relation,
+    }
+}
+
+/// A note with its links, as `read_note` shows it.
+#[derive(Serialize)]
+struct NoteWithLinks {
+    #[serde(flatten)]
+    note: NoteView,
+    links: Vec<LinkView>,
+}
+
 #[derive(Deserialize, schemars::JsonSchema)]
 struct SinceArgs {
     /// Your name, such as `claude-code`. Each name has its own cursor.
@@ -124,6 +155,38 @@ struct WriteArgs {
     from_seq: i64,
     /// The last turn (`seq`) that the note comes from.
     to_seq: i64,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct UpdateArgs {
+    /// The number of the note to replace.
+    id: i64,
+    /// The new content. It replaces every field of the note.
+    #[serde(flatten)]
+    note: WriteArgs,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct LinkArgs {
+    /// The note that the link starts at.
+    from_id: i64,
+    /// The note that the link points to.
+    to_id: i64,
+    /// What the first note is to the second, one short line such as `from`. Optional.
+    relation: Option<String>,
+}
+
+impl From<WriteArgs> for NewNote {
+    fn from(args: WriteArgs) -> Self {
+        Self {
+            category: args.category,
+            tags: args.tags,
+            title: args.title,
+            body: args.body,
+            from_seq: args.from_seq,
+            to_seq: args.to_seq,
+        }
+    }
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -233,8 +296,9 @@ const NOT_FOR_NOTE_TAKER: [&str; 2] = ["ack", "wait_for_transcripts"];
 /// The instructions that the server gives to an agent of any kind.
 const INSTRUCTIONS: &str = "Voice transcripts and notes of the user. Read new turns with \
 transcripts_since or wait_for_transcripts, then call ack with the last seq you handled. \
-Turns with channel input:* are what the user said. Turns with output:system are what the Mac \
-played, such as the other side of a call. Keep what matters with write_note.";
+Turns with channel input:* are what the user said. Turns with channel output:* are what the Mac \
+played, such as the other side of a call. Keep what matters with write_note. Search the notes \
+first, change a note with update_note, and join related notes with link_notes.";
 
 /// The MCP server of the app.
 #[derive(Clone)]
@@ -348,19 +412,40 @@ impl Server {
         description = "Write a note to the user's catalog. It must follow the template: category and tags in lowercase words with hyphens (at most 5 tags), a one-line title up to 80 characters, a body of 1 to 5 sentences, and the range of turns it comes from."
     )]
     fn write_note(&self, Parameters(args): Parameters<WriteArgs>) -> Result<String, String> {
-        let note = NewNote {
-            category: args.category,
-            tags: args.tags,
-            title: args.title,
-            body: args.body,
-            from_seq: args.from_seq,
-            to_seq: args.to_seq,
-        };
         let stored = self
             .notes
-            .write(note, (self.now_ms)())
+            .write(args.into(), (self.now_ms)())
             .map_err(|e| e.to_string())?;
         json(&NoteView::from(stored))
+    }
+
+    #[tool(
+        description = "Replace the content of an existing note by its id. Give every field again, under the same template as write_note. Use it to add to a note instead of writing a duplicate."
+    )]
+    fn update_note(&self, Parameters(args): Parameters<UpdateArgs>) -> Result<String, String> {
+        let stored = self
+            .notes
+            .update(args.id, args.note.into())
+            .map_err(|e| e.to_string())?;
+        json(&NoteView::from(stored))
+    }
+
+    #[tool(
+        description = "Link note from_id to note to_id, with an optional short relation such as `from` or `contradicts`. A repeat call changes the relation. read_note shows the links of a note in both directions."
+    )]
+    fn link_notes(&self, Parameters(args): Parameters<LinkArgs>) -> Result<String, String> {
+        let made = self
+            .notes
+            .link(
+                NewLink {
+                    from_id: args.from_id,
+                    to_id: args.to_id,
+                    relation: args.relation,
+                },
+                (self.now_ms)(),
+            )
+            .map_err(|e| e.to_string())?;
+        json(&link_view(args.from_id, made))
     }
 
     #[tool(description = "The newest notes, optionally of one category.")]
@@ -372,13 +457,19 @@ impl Server {
         )
     }
 
-    #[tool(description = "One note by its number.")]
+    #[tool(
+        description = "One note by its number, with its links to other notes in both directions."
+    )]
     fn read_note(&self, Parameters(args): Parameters<ReadArgs>) -> Result<String, String> {
         let found = self.notes.read(args.id).map_err(|e| e.to_string())?;
-        found.map_or_else(
-            || Err(format!("there is no note {}", args.id)),
-            |note| json(&NoteView::from(note)),
-        )
+        let Some(note) = found else {
+            return Err(format!("there is no note {}", args.id));
+        };
+        let links = self.notes.links_of(args.id).map_err(|e| e.to_string())?;
+        json(&NoteWithLinks {
+            note: NoteView::from(note),
+            links: links.into_iter().map(|l| link_view(args.id, l)).collect(),
+        })
     }
 
     #[tool(
@@ -496,7 +587,10 @@ mod tests {
             !tools.contains(&"wait_for_transcripts".to_owned()),
             "no idle polling"
         );
-        assert_eq!(tools.len(), 8, "{tools:?}");
+        for tool in ["update_note", "link_notes", "search_notes", "read_note"] {
+            assert!(tools.contains(&tool.to_owned()), "{tool}");
+        }
+        assert_eq!(tools.len(), 10, "{tools:?}");
     }
 
     #[test]
@@ -505,7 +599,10 @@ mod tests {
         assert!(tools.contains(&"ack".to_owned()), "ack");
         assert!(tools.contains(&"wait_for_transcripts".to_owned()), "wait");
         assert!(!tools.contains(&"report_batch".to_owned()), "no report");
-        assert_eq!(tools.len(), 9, "{tools:?}");
+        for tool in ["update_note", "link_notes"] {
+            assert!(tools.contains(&tool.to_owned()), "{tool}");
+        }
+        assert_eq!(tools.len(), 11, "{tools:?}");
     }
 
     #[test]
@@ -546,5 +643,35 @@ mod tests {
                 .is_err(),
             "unknown"
         );
+    }
+
+    #[test]
+    fn a_link_shows_from_the_side_of_the_note_that_is_read() {
+        let link = || Link {
+            content: NewLink {
+                from_id: 1,
+                to_id: 2,
+                relation: Some("from".to_owned()),
+            },
+            created_at_ms: 0,
+        };
+        let out = link_view(1, link());
+        assert_eq!((out.direction, out.note_id), ("out", 2), "starts here");
+        let incoming = link_view(2, link());
+        assert_eq!(
+            (incoming.direction, incoming.note_id),
+            ("in", 1),
+            "ends here"
+        );
+        assert_eq!(incoming.relation.as_deref(), Some("from"), "relation");
+    }
+
+    #[test]
+    fn an_update_takes_the_id_and_the_fields_of_a_note() {
+        let args: UpdateArgs = serde_json::from_str(
+            r#"{"id":4,"category":"fact","tags":[],"title":"t","body":"b.","from_seq":1,"to_seq":2}"#,
+        )
+        .unwrap();
+        assert_eq!((args.id, args.note.to_seq), (4, 2), "flat fields");
     }
 }
