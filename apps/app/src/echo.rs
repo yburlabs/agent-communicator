@@ -1,5 +1,9 @@
 //! The self-echo guard: while the app speaks, the microphone hears its own voice.
 //!
+//! Apple's voice processing (echo cancellation) is not an option. We measured
+//! it on 2026-12-10: it cut off the mic input of another process, which never
+//! recovered (Apple forum thread 751100), and it used about 40 times the CPU.
+//!
 //! [`EchoSpeaker`] wraps the speaker and tells [`Echo`] when the speech plays.
 //! The voice input drops each turn of an input channel that overlaps that time.
 
