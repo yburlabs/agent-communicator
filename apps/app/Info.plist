@@ -27,7 +27,7 @@
 	<string>https://github.com/yburlabs/agent-communicator/releases/latest/download/appcast.xml</string>
 	<!-- The public half of the Sparkle EdDSA key. The release workflow fails while it holds the placeholder. -->
 	<key>SUPublicEDKey</key>
-	<string>SPARKLE_PUBLIC_ED_KEY_PLACEHOLDER</string>
+	<string>KHBrV9ci4M+BOagdFkcN5UgqPw5p4v2ujCQc40rNVus=</string>
 	<key>SUScheduledCheckInterval</key>
 	<integer>86400</integer>
 </dict>
