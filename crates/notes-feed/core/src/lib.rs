@@ -11,10 +11,12 @@
 // A pure crate never needs unsafe code, so no #[expect] can let it in.
 #![forbid(unsafe_code)]
 
+mod orbit;
 mod place;
 mod reveal;
 mod store;
 
+pub use orbit::{ORBIT_SECONDS, Orbit, badge, on_orb};
 pub use place::{GAP, Rect, place};
 pub use reveal::{DWELL_SECONDS, Event, GRACE_SECONDS, Reveal, Stage, Step};
 pub use store::NotesFeed;
@@ -400,7 +402,7 @@ pub const fn taker_off_line(taker_on: bool) -> Option<&'static str> {
     }
 }
 
-/// What the mini card says: the count of today's notes and the title of
+/// What the satellite tells: the count of today's notes and the title of
 /// the newest note.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MiniText {
@@ -408,6 +410,8 @@ pub struct MiniText {
     pub count: String,
     /// The title of the newest note, or a hint if there is none.
     pub newest: String,
+    /// The number of today's notes.
+    pub today: usize,
 }
 
 /// The word «заметка» in the form that `count` needs.
@@ -426,15 +430,16 @@ pub const fn notes_word(count: usize) -> &'static str {
     }
 }
 
-/// The text of the mini card for `notes`, newest first. `taker_on` tells if
+/// The text of the satellite for `notes`, newest first. `taker_on` tells if
 /// the note taker runs.
 #[must_use]
 pub fn mini_text(notes: &[FeedNote], now_ms: i64, offset_s: i32, taker_on: bool) -> MiniText {
-    let today = local_day(now_ms, offset_s);
+    let this_day = local_day(now_ms, offset_s);
     let count = notes
         .iter()
-        .filter(|note| local_day(note.created_at_ms, offset_s) == today)
+        .filter(|note| local_day(note.created_at_ms, offset_s) == this_day)
         .count();
+    let today = count;
     let count = if count == 0 {
         "Сегодня заметок нет".to_owned()
     } else {
@@ -450,7 +455,11 @@ pub fn mini_text(notes: &[FeedNote], now_ms: i64, offset_s: i32, taker_on: bool)
         },
         |note| note.title.clone(),
     );
-    MiniText { count, newest }
+    MiniText {
+        count,
+        newest,
+        today,
+    }
 }
 
 #[cfg(test)]

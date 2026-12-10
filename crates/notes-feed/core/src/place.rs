@@ -1,5 +1,5 @@
-//! Where the mini card and the full panel go: beside the button, on the
-//! side with more free screen space, and always inside the visible frame.
+//! Where the full panel goes: beside the button, on the side with more free
+//! screen space, and always inside the visible frame.
 //!
 //! All rectangles use screen points with the origin at the bottom left, as
 //! `AppKit` does.

@@ -38,6 +38,7 @@ objc2-app-kit = {
     "NSClipView",
     "NSColor",
     "NSControl",
+    "NSCursor",
     "NSEvent",
     "NSFont",
     "NSFontDescriptor",
@@ -64,6 +65,7 @@ objc2-app-kit = {
     "NSView",
     "NSWindow",
     "NSWorkspace",
+    "block2",
     "objc2-core-foundation",
     "objc2-core-graphics",
     "objc2-quartz-core",
@@ -92,7 +94,7 @@ objc2-foundation = {
     "std",
   ]
 }
-objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CALayer", "CAShapeLayer", "objc2-core-foundation", "objc2-core-graphics", "std"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CAAnimation", "CALayer", "CAMediaTiming", "CAShapeLayer", "objc2-core-foundation", "objc2-core-graphics", "std"] }
 speech-out-contract = { path = "../../speech-out/contract", version = "0.1.0" }
 
 [dev-dependencies]

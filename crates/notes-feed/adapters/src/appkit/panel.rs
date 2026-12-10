@@ -1,9 +1,9 @@
-//! The feed panel: one glass window that is hidden, a mini card beside the
-//! button, or the full feed. `notes_feed::Reveal` decides the stage; this
+//! The feed panel: hidden, a small satellite that circles the button, or
+//! the full feed in a glass window. `notes_feed::Reveal` decides the stage; this
 //! module draws it, runs the timers and reads the store.
 #![expect(
     unsafe_code,
-    reason = "NSTimer blocks, the pasteboard type and appearance names are bound as unsafe"
+    reason = "NSTimer blocks, event monitors, the pasteboard type and appearance names are bound as unsafe"
 )]
 
 use std::cell::{Cell, RefCell};
@@ -13,28 +13,34 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAccessibility, NSAnimatablePropertyContainer, NSAnimationContext, NSAppearance,
     NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSAutoresizingMaskOptions, NSBitmapImageFileType, NSBox, NSBoxType, NSButton, NSColor,
-    NSFloatingWindowLevel, NSGlassEffectView, NSImageView, NSLayoutAttribute, NSPasteboard,
-    NSPasteboardTypeString, NSScrollView, NSSearchField, NSStackView, NSTextField, NSTitlePosition,
-    NSUserInterfaceLayoutOrientation, NSView, NSWindowButton, NSWindowCollectionBehavior,
+    NSAutoresizingMaskOptions, NSBitmapImageFileType, NSBox, NSBoxType, NSButton, NSColor, NSEvent,
+    NSEventMask, NSEventType, NSFloatingWindowLevel, NSFontWeightBold, NSGlassEffectView,
+    NSImageSymbolConfiguration, NSLayoutAttribute, NSPasteboard, NSPasteboardTypeString,
+    NSScrollView, NSSearchField, NSStackView, NSTextField, NSTitlePosition,
+    NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowButton, NSWindowCollectionBehavior,
     NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSTimer, NSUserDefaults};
 
 use notes_feed::{
-    DWELL_SECONDS, Event, GRACE_SECONDS, KINDS, Rect, Reveal, SOURCE_CHIPS, Stage, copy_text, days,
-    empty_state, kind_style, mini_text, place, speech_text, spoken_share, taker_off_line,
+    DWELL_SECONDS, Event, GRACE_SECONDS, KINDS, Orbit, Rect, Reveal, SOURCE_CHIPS, Stage, badge,
+    copy_text, days, empty_state, mini_text, on_orb, place, speech_text, spoken_share,
+    taker_off_line,
 };
 use notes_feed_contract::{FeedNote, FeedStore, Filter};
 use speech_out_contract::{Speaker, SpeechError, SpeechEvent};
 
 use super::card::{self, Card};
-use super::views::{ActionTarget, Command, FeedWindow, FlippedView, RootView, SearchDelegate};
-use super::widgets::{Text, chip, fill, icon_button, label, ns, set_chip, stack, symbol};
+use super::satellite::Satellite;
+use super::views::{
+    ActionTarget, Command, DashButton, FeedWindow, FlippedView, RootView, SearchDelegate,
+};
+use super::widgets::{Text, chip, fill, label, ns, set_chip, stack, symbol};
 
 /// What the feed needs from the app.
 pub struct FeedParts {
@@ -56,14 +62,13 @@ impl core::fmt::Debug for FeedParts {
     }
 }
 
-/// The size of the mini card.
-const MINI: NSSize = NSSize::new(264.0, 64.0);
 /// The size of the full panel before the user resizes it.
 const FULL: NSSize = NSSize::new(380.0, 560.0);
 /// The smallest size of the full panel.
 const MIN_FULL: NSSize = NSSize::new(320.0, 360.0);
-/// The corner radius of the mini card: a pill.
-const MINI_RADIUS: f64 = 32.0;
+/// The points around the orb that still count as on it, so the small orb
+/// is easy to hit.
+const ORB_SLOP: f64 = 6.0;
 /// The corner radius of the full panel.
 const FULL_RADIUS: f64 = 22.0;
 /// The points between the panel edge and its content.
@@ -80,15 +85,6 @@ const FADE_SECONDS: f64 = 0.18;
 const WIDTH_KEY: &str = "NotesFeedWidth";
 const HEIGHT_KEY: &str = "NotesFeedHeight";
 
-/// The views of the mini card.
-#[derive(Debug)]
-struct Mini {
-    view: Retained<NSView>,
-    icon: Retained<NSImageView>,
-    count: Retained<NSTextField>,
-    newest: Retained<NSTextField>,
-}
-
 /// The views of the full panel.
 #[derive(Debug)]
 struct Full {
@@ -96,8 +92,8 @@ struct Full {
     search: Retained<NSSearchField>,
     delegate: Retained<SearchDelegate>,
     banner: Retained<NSTextField>,
-    /// The dash and its target. The controls hold their targets weakly.
-    dash: Control,
+    /// The dash that collapses the panel.
+    dash_view: Retained<DashButton>,
     pinned: Control,
     sources: Vec<(&'static str, Control)>,
     kinds: Vec<(&'static str, Control)>,
@@ -107,21 +103,18 @@ struct Full {
     empty_detail: Retained<NSTextField>,
 }
 
-/// A button and the target that it runs.
+/// A filter chip: its button, the target that it runs and its capsule.
 #[derive(Debug)]
 struct Control {
     button: Retained<NSButton>,
     target: Retained<ActionTarget>,
-    /// The capsule of a chip; the dash has none.
-    capsule: Option<Retained<NSBox>>,
+    capsule: Retained<NSBox>,
     tint: Option<notes_feed::Tint>,
 }
 
 impl Control {
     fn show(&self, on: bool) {
-        if let Some(capsule) = &self.capsule {
-            set_chip(capsule, &self.button, self.tint, on);
-        }
+        set_chip(&self.capsule, &self.button, self.tint, on);
     }
 }
 
@@ -165,7 +158,15 @@ pub(crate) struct Feed {
     glass: Retained<NSGlassEffectView>,
     fill: Retained<NSBox>,
     stage: Retained<FlippedView>,
-    mini: Mini,
+    satellite: Satellite,
+    /// The event monitors: they run only while the satellite or the full
+    /// panel shows.
+    monitors: RefCell<Vec<Retained<AnyObject>>>,
+    /// The pointer is on the button, or on the orb.
+    on_button: Cell<bool>,
+    on_orb: Cell<bool>,
+    /// The count line and the newest title, as the satellite tells them.
+    mini_lines: RefCell<(String, String)>,
     full: Full,
     state: RefCell<State>,
     pub(crate) cards: RefCell<Vec<Card>>,
@@ -264,50 +265,6 @@ fn chip_strip(mtm: MainThreadMarker, chips: &[&NSView]) -> Retained<NSScrollView
     scroll
 }
 
-fn build_mini(mtm: MainThreadMarker) -> Mini {
-    let view = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, MINI));
-    let icon = symbol(
-        mtm,
-        "note.text",
-        "Заметки",
-        &NSColor::secondaryLabelColor(),
-        22.0,
-    );
-    let count = label(mtm, "", Text::Meta, 1);
-    count.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    let newest = label(mtm, "", Text::Title, 1);
-    let lines = stack(
-        mtm,
-        NSUserInterfaceLayoutOrientation::Vertical,
-        1.0,
-        &[&count, &newest],
-    );
-    lines.setAlignment(NSLayoutAttribute::Leading);
-    let row = stack(
-        mtm,
-        NSUserInterfaceLayoutOrientation::Horizontal,
-        10.0,
-        &[&icon, &lines],
-    );
-    view.addSubview(&row);
-    row.setTranslatesAutoresizingMaskIntoConstraints(false);
-    row.leadingAnchor()
-        .constraintEqualToAnchor_constant(&view.leadingAnchor(), 20.0)
-        .setActive(true);
-    row.trailingAnchor()
-        .constraintLessThanOrEqualToAnchor_constant(&view.trailingAnchor(), -20.0)
-        .setActive(true);
-    row.centerYAnchor()
-        .constraintEqualToAnchor(&view.centerYAnchor())
-        .setActive(true);
-    Mini {
-        view,
-        icon,
-        count,
-        newest,
-    }
-}
-
 /// The borderless floating panel of the feed.
 fn build_window(mtm: MainThreadMarker, frame: NSRect) -> Retained<FeedWindow> {
     let style = NSWindowStyleMask::Titled
@@ -353,7 +310,7 @@ fn build_solid(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSBox> {
     solid.setBorderWidth(0.0);
     solid.setFillColor(&NSColor::windowBackgroundColor());
     solid.setContentViewMargins(NSSize::ZERO);
-    solid.setCornerRadius(MINI_RADIUS);
+    solid.setCornerRadius(FULL_RADIUS);
     solid.setAutoresizingMask(
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
     );
@@ -364,7 +321,7 @@ fn build_solid(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSBox> {
 impl Feed {
     fn new(mtm: MainThreadMarker, parts: FeedParts) -> Rc<Self> {
         Rc::new_cyclic(|weak| {
-            let frame = NSRect::new(NSPoint::ZERO, MINI);
+            let frame = NSRect::new(NSPoint::ZERO, FULL);
             let window = build_window(mtm, frame);
             let root = RootView::new(mtm, frame);
             window.setContentView(Some(&root));
@@ -373,7 +330,7 @@ impl Feed {
                 NSAutoresizingMaskOptions::ViewWidthSizable
                     | NSAutoresizingMaskOptions::ViewHeightSizable,
             );
-            glass.setCornerRadius(MINI_RADIUS);
+            glass.setCornerRadius(FULL_RADIUS);
             let solid = build_solid(mtm, frame);
             root.addSubview(&solid);
             root.addSubview(&glass);
@@ -384,8 +341,6 @@ impl Feed {
                     | NSAutoresizingMaskOptions::ViewHeightSizable,
             );
             glass.setContentView(Some(&stage));
-            let mini = build_mini(mtm);
-            stage.addSubview(&mini.view);
             let full = build_full(mtm, weak);
             full.view.setHidden(true);
             stage.addSubview(&full.view);
@@ -397,7 +352,11 @@ impl Feed {
                 glass,
                 fill: solid,
                 stage,
-                mini,
+                satellite: Satellite::new(mtm),
+                monitors: RefCell::new(Vec::new()),
+                on_button: Cell::new(false),
+                on_orb: Cell::new(false),
+                mini_lines: RefCell::new((String::new(), String::new())),
                 full,
                 state: RefCell::new(State::default()),
                 cards: RefCell::new(Vec::new()),
@@ -421,24 +380,6 @@ impl Feed {
     fn wire(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         let hooks = self.root.ivars();
-        let on_hover = Weak::clone(&weak);
-        hooks.hover.set(Box::new(move |inside| {
-            if let Some(feed) = on_hover.upgrade() {
-                feed.send(if inside {
-                    Event::MiniIn
-                } else {
-                    Event::MiniOut
-                });
-            }
-        }));
-        let on_click = Weak::clone(&weak);
-        hooks.clicked.set(Box::new(move || {
-            if let Some(feed) = on_click.upgrade()
-                && feed.stage() == Stage::Mini
-            {
-                feed.send(Event::Open);
-            }
-        }));
         let on_size = Weak::clone(&weak);
         hooks.sized.set(Box::new(move || {
             if let Some(feed) = on_size.upgrade() {
@@ -588,14 +529,26 @@ impl Feed {
     /// The frame of a panel of `size` beside the button.
     fn frame_for(&self, size: NSSize) -> NSRect {
         let button = self.state.borrow().button;
+        ns_rect(place(button, size.width, size.height, self.visible()))
+    }
+
+    /// The visible frame of the button's screen: no menu bar and no Dock.
+    fn visible(&self) -> Rect {
         let screen = self
-            .window
+            .satellite
+            .window()
             .screen()
+            .or_else(|| self.window.screen())
             .or_else(|| objc2_app_kit::NSScreen::mainScreen(self.mtm));
-        let visible = screen.map_or(Rect::new(0.0, 0.0, 1440.0, 900.0), |screen| {
+        screen.map_or(Rect::new(0.0, 0.0, 1440.0, 900.0), |screen| {
             core_rect(screen.visibleFrame())
-        });
-        ns_rect(place(button, size.width, size.height, visible))
+        })
+    }
+
+    /// Where the orb parks beside the button, on the side with free space.
+    fn park_frame(&self) -> Rect {
+        let orbit = Orbit::around(self.state.borrow().button);
+        orbit.orb_at(orbit.park_angle(self.visible()))
     }
 
     fn full_size(&self) -> NSSize {
@@ -656,27 +609,120 @@ impl Feed {
 
     fn show_mini(self: &Rc<Self>) {
         self.render_mini();
-        self.window
-            .setStyleMask(self.window.styleMask() & !NSWindowStyleMask::Resizable);
-        self.set_radius(MINI_RADIUS);
-        self.window.setFrame_display(self.frame_for(MINI), true);
-        self.fit_full();
-        self.full.view.setHidden(true);
-        self.mini.view.setHidden(false);
-        self.mini.view.setAlphaValue(1.0);
-        self.window.setAlphaValue(0.0);
-        self.window.orderFrontRegardless();
-        if self.invisible.get() {
-            return self.start_poll();
+        let button = self.state.borrow().button;
+        let orbit = Orbit::around(button);
+        self.satellite
+            .place(button, orbit.park_angle(self.visible()));
+        self.on_orb.set(false);
+        self.satellite.show(0.0);
+        if !self.invisible.get() {
+            NSAnimationContext::beginGrouping();
+            NSAnimationContext::currentContext().setDuration(FADE_SECONDS);
+            self.satellite.window().animator().setAlphaValue(1.0);
+            NSAnimationContext::endGrouping();
         }
-        NSAnimationContext::beginGrouping();
-        NSAnimationContext::currentContext().setDuration(FADE_SECONDS);
-        self.window.animator().setAlphaValue(1.0);
-        NSAnimationContext::endGrouping();
+        self.follow_button();
+        self.watch(
+            NSEventMask::MouseMoved | NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseDown,
+            |feed, event| {
+                let click = event.r#type() == NSEventType::LeftMouseDown;
+                feed.track_pointer(NSEvent::mouseLocation(), click);
+            },
+        );
         self.start_poll();
     }
 
+    /// Circles the button while the pointer is on it. Off the button, or
+    /// under Reduce Motion, the orb rests where it is, so the pointer can
+    /// catch it.
+    fn follow_button(&self) {
+        if self.stage() != Stage::Mini {
+            return;
+        }
+        if self.on_button.get() && !self.reduce_motion() {
+            self.satellite.start_orbit();
+        } else {
+            self.satellite.freeze();
+        }
+    }
+
+    /// Tells the reveal when the pointer comes onto the orb or leaves it,
+    /// and opens the feed on a click on the orb. `point` is on the screen.
+    pub(crate) fn track_pointer(self: &Rc<Self>, point: NSPoint, click: bool) {
+        if self.stage() != Stage::Mini {
+            return;
+        }
+        let orb = self.satellite.orb_frame();
+        let hit = !self.on_button.get() && on_orb(orb, point.x, point.y, ORB_SLOP);
+        if hit != self.on_orb.get() {
+            self.on_orb.set(hit);
+            // On the orb, the window takes the click and shows the tooltip.
+            self.satellite.accept_mouse(hit);
+            self.send(if hit { Event::MiniIn } else { Event::MiniOut });
+        }
+        if hit && click {
+            self.send(Event::Open);
+        }
+    }
+
+    /// Collapses the full feed on a click in another window or app.
+    pub(crate) fn click_elsewhere(self: &Rc<Self>, window: Option<&NSWindow>) {
+        if self.stage() != Stage::Full {
+            return;
+        }
+        let feed_window: &NSWindow = &self.window;
+        let satellite: &NSWindow = self.satellite.window();
+        let ours = window.is_some_and(|window| {
+            core::ptr::eq(window, feed_window) || core::ptr::eq(window, satellite)
+        });
+        if !ours {
+            self.send(Event::Collapse);
+        }
+    }
+
+    /// Runs `on_event` for each event of `mask`, in this app and in others.
+    /// [`Self::unwatch`] removes the monitors.
+    fn watch(self: &Rc<Self>, mask: NSEventMask, on_event: fn(&Rc<Self>, &NSEvent)) {
+        let weak = Rc::downgrade(self);
+        let others = Weak::clone(&weak);
+        let global = RcBlock::new(move |event: core::ptr::NonNull<NSEvent>| {
+            if let Some(feed) = others.upgrade() {
+                // SAFETY: AppKit passes a valid event for the call.
+                on_event(&feed, unsafe { event.as_ref() });
+            }
+        });
+        let local = RcBlock::new(move |event: core::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+            if let Some(feed) = weak.upgrade() {
+                // SAFETY: AppKit passes a valid event for the call.
+                on_event(&feed, unsafe { event.as_ref() });
+            }
+            event.as_ptr()
+        });
+        let mut monitors = self.monitors.borrow_mut();
+        monitors.extend(NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+            mask, &global,
+        ));
+        // SAFETY: the block returns the event that it got, so AppKit
+        // delivers it as usual.
+        monitors
+            .extend(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local) });
+    }
+
+    /// Removes the event monitors.
+    fn unwatch(&self) {
+        let monitors = self.monitors.take();
+        for monitor in monitors {
+            // SAFETY: the monitor came from `watch`, and it is removed once.
+            unsafe { NSEvent::removeMonitor(&monitor) };
+        }
+    }
+
+    pub(crate) fn watching(&self) -> usize {
+        self.monitors.borrow().len()
+    }
+
     fn show_full(self: &Rc<Self>, from: Stage) {
+        self.unwatch();
         let size = self.full_size();
         let frame = self.frame_for(size);
         self.full
@@ -685,29 +731,39 @@ impl Feed {
         self.full.view.layoutSubtreeIfNeeded();
         self.render_full();
         self.render_mini();
-        self.full.view.setAlphaValue(0.0);
         self.full.view.setHidden(false);
         self.set_radius(FULL_RADIUS);
         let morph = from == Stage::Mini && !self.reduce_motion() && !self.invisible.get();
-        self.fade(&self.mini.view, 0.0);
-        self.fade(&self.full.view, 1.0);
-        if from == Stage::Hidden {
-            self.window
-                .setAlphaValue(if self.invisible.get() { 0.0 } else { 1.0 });
+        self.full.view.setAlphaValue(0.0);
+        if morph {
+            // The panel grows out of the orb, where the orb is now.
+            self.satellite.freeze();
+            let start = ns_rect(self.satellite.orb_frame());
+            self.window.setFrame_display(start, false);
         }
+        self.window
+            .setAlphaValue(if self.invisible.get() { 0.0 } else { 1.0 });
+        self.window.orderFrontRegardless();
+        self.satellite.hide();
+        self.on_orb.set(false);
+        self.fade(&self.full.view, 1.0);
         self.morphing.set(true);
         self.window.setFrame_display_animate(frame, true, morph);
         self.morphing.set(false);
         self.window
             .setStyleMask(self.window.styleMask() | NSWindowStyleMask::Resizable);
-        self.mini.view.setHidden(true);
         self.fit_full();
         self.window.makeKeyAndOrderFront(None);
         self.window.makeFirstResponder(Some(&self.full.search));
+        self.watch(
+            NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown,
+            |feed, event| feed.click_elsewhere(event.window(feed.mtm).as_deref()),
+        );
         self.start_poll();
     }
 
     fn hide(self: &Rc<Self>, from: Stage) {
+        self.unwatch();
         self.stop_poll();
         self.stop_speech();
         for slot in [&self.grace, &self.dwell] {
@@ -718,19 +774,22 @@ impl Feed {
         if from == Stage::Full {
             self.save_size();
             if !self.reduce_motion() && !self.invisible.get() {
-                self.mini.view.setHidden(false);
+                // The panel shrinks back into the orb's place by the button.
                 self.fade(&self.full.view, 0.0);
-                self.fade(&self.mini.view, 1.0);
                 self.morphing.set(true);
                 self.window
                     .setStyleMask(self.window.styleMask() & !NSWindowStyleMask::Resizable);
                 self.window
-                    .setFrame_display_animate(self.frame_for(MINI), true, true);
+                    .setFrame_display_animate(ns_rect(self.park_frame()), true, true);
                 self.morphing.set(false);
             }
         }
         self.window.orderOut(None);
+        self.window
+            .setStyleMask(self.window.styleMask() & !NSWindowStyleMask::Resizable);
         self.full.view.setHidden(true);
+        self.satellite.hide();
+        self.on_orb.set(false);
     }
 
     /// Keeps the full view as large as the window, and the wrapping labels
@@ -781,21 +840,11 @@ impl Feed {
         let notes = self.read(&Filter::default());
         let taker_on = (self.parts.taker_on)();
         let text = mini_text(&notes, self.now(), card::feed_offset(), taker_on);
-        self.mini.count.setStringValue(&ns(&text.count));
-        self.mini.newest.setStringValue(&ns(&text.newest));
-        let (name, tint) = notes.first().map_or_else(
-            || ("note.text", NSColor::secondaryLabelColor()),
-            |note| {
-                let style = kind_style(&note.kind);
-                (style.symbol, super::widgets::tint_color(style.tint))
-            },
-        );
-        if let Some(image) = super::widgets::symbol_image(name, &text.newest) {
-            self.mini.icon.setImage(Some(&image));
-        }
-        self.mini.icon.setContentTintColor(Some(&tint));
-        self.root
-            .setAccessibilityLabel(Some(&ns(&format!("{}. {}", text.count, text.newest))));
+        let label = format!("{}. {}", text.count, text.newest);
+        self.satellite
+            .set_text(&badge(text.today), &text.newest, &label);
+        self.root.setAccessibilityLabel(Some(&ns(&label)));
+        self.mini_lines.replace((text.count, text.newest));
     }
 
     /// Builds the cards of the full panel again from the store.
@@ -1244,6 +1293,21 @@ impl Feed {
     }
 }
 
+/// The dash that collapses the panel: a small, bold glyph in a large hit
+/// target, with a soft circle under the pointer.
+fn build_dash(mtm: MainThreadMarker, collapse: &Retained<ActionTarget>) -> Retained<DashButton> {
+    let help = "Свернуть ленту (Esc)";
+    let config = NSImageSymbolConfiguration::configurationWithPointSize_weight(
+        13.0,
+        // SAFETY: the weight is a constant that AppKit defines.
+        unsafe { NSFontWeightBold },
+    );
+    let image = super::widgets::symbol_image("minus", help)
+        .and_then(|image| image.imageWithSymbolConfiguration(&config));
+    let target = Retained::clone(collapse);
+    DashButton::new(mtm, image.as_deref(), help, Box::new(move || target.run()))
+}
+
 /// Builds the full panel and the targets of its fixed controls.
 fn build_full(mtm: MainThreadMarker, weak: &Weak<Feed>) -> Full {
     let view = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, FULL));
@@ -1253,12 +1317,12 @@ fn build_full(mtm: MainThreadMarker, weak: &Weak<Feed>) -> Full {
     // SAFETY: the feed keeps the delegate, and the field holds it weakly.
     unsafe { search.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*delegate))) };
     let collapse = on_feed(mtm, weak, |feed| feed.send(Event::Collapse));
-    let dash = icon_button(mtm, "minus", "Свернуть ленту (Esc)", &collapse);
+    let dash_view = build_dash(mtm, &collapse);
     let top = stack(
         mtm,
         NSUserInterfaceLayoutOrientation::Horizontal,
         8.0,
-        &[&search, &dash],
+        &[&search, &dash_view],
     );
     let banner = label(mtm, "", Text::Meta, 0);
     banner.setTextColor(Some(&NSColor::systemOrangeColor()));
@@ -1303,12 +1367,7 @@ fn build_full(mtm: MainThreadMarker, weak: &Weak<Feed>) -> Full {
         search,
         delegate,
         banner,
-        dash: Control {
-            button: dash,
-            target: collapse,
-            capsule: None,
-            tint: None,
-        },
+        dash_view,
         pinned,
         sources,
         kinds,
@@ -1343,7 +1402,7 @@ fn build_chips(mtm: MainThreadMarker, weak: &Weak<Feed>) -> Chips {
             Control {
                 button,
                 target,
-                capsule: Some(capsule),
+                capsule,
                 tint: None,
             },
         ));
@@ -1361,7 +1420,7 @@ fn build_chips(mtm: MainThreadMarker, weak: &Weak<Feed>) -> Chips {
             Control {
                 button,
                 target,
-                capsule: Some(capsule),
+                capsule,
                 tint: Some(kind.tint),
             },
         ));
@@ -1372,7 +1431,7 @@ fn build_chips(mtm: MainThreadMarker, weak: &Weak<Feed>) -> Chips {
         pinned: Control {
             button: pinned,
             target: pinned_target,
-            capsule: Some(pinned_capsule),
+            capsule: pinned_capsule,
             tint: None,
         },
         source_strip,
@@ -1470,9 +1529,9 @@ fn build_empty(
 
 /// The feed panel beside the floating button.
 ///
-/// It starts hidden. Hover on the button shows the mini card; a rest on the
-/// card, the menu item or the shortcut shows the full feed; the dash or
-/// Escape hides it again.
+/// It starts hidden. Hover on the button shows the satellite; a rest or a
+/// click on the orb, the menu item or the shortcut shows the full feed; the
+/// dash, Escape or a click outside hides it again.
 #[derive(Debug)]
 pub struct FeedPanel {
     feed: Rc<Feed>,
@@ -1490,12 +1549,20 @@ impl FeedPanel {
     /// The pointer came onto the button (`true`) or left it. `button` is the
     /// button's frame on the screen.
     pub fn button_hover(&self, hovered: bool, button: NSRect) {
-        self.feed.state.borrow_mut().button = core_rect(button);
-        self.feed.send(if hovered {
+        let feed = &self.feed;
+        feed.state.borrow_mut().button = core_rect(button);
+        feed.on_button.set(hovered);
+        if hovered && feed.on_orb.get() {
+            feed.on_orb.set(false);
+            feed.satellite.accept_mouse(false);
+            feed.send(Event::MiniOut);
+        }
+        feed.send(if hovered {
             Event::ButtonIn
         } else {
             Event::ButtonOut
         });
+        feed.follow_button();
     }
 
     /// Keeps `button` as the frame of the button on the screen. Each hover
@@ -1532,13 +1599,75 @@ impl FeedPanel {
         self.feed.window.frame()
     }
 
-    /// The pointer came onto the panel (`true`) or left it.
+    /// The pointer came onto the satellite (`true`) or left it.
     pub fn pointer_on_panel(&self, inside: bool) {
-        self.feed.send(if inside {
-            Event::MiniIn
+        let feed = &self.feed;
+        let orb = feed.satellite.orb_frame();
+        let point = if inside {
+            NSPoint::new(orb.x + orb.width / 2.0, orb.y + orb.height / 2.0)
         } else {
-            Event::MiniOut
-        });
+            NSPoint::new(orb.x - 200.0, orb.y - 200.0)
+        };
+        feed.track_pointer(point, false);
+    }
+
+    /// The pointer moved to `point` on the screen, as the event monitor
+    /// tells it; `click` is a click there.
+    pub fn pointer_at(&self, point: NSPoint, click: bool) {
+        self.feed.track_pointer(point, click);
+    }
+
+    /// A click landed in another app, as the event monitor tells it.
+    pub fn click_outside(&self) {
+        self.feed.click_elsewhere(None);
+    }
+
+    /// The orb's frame on the screen, where it rests.
+    #[must_use]
+    pub fn orb_frame(&self) -> NSRect {
+        ns_rect(self.feed.satellite.orb_frame())
+    }
+
+    /// Tells if the orb circles the button now.
+    #[must_use]
+    pub fn is_orbiting(&self) -> bool {
+        self.feed.satellite.is_orbiting()
+    }
+
+    /// The count inside the orb.
+    #[must_use]
+    pub fn badge(&self) -> String {
+        self.feed.satellite.badge()
+    }
+
+    /// Tells if the satellite is on the screen.
+    #[must_use]
+    pub fn satellite_shows(&self) -> bool {
+        self.feed.satellite.window().isVisible()
+    }
+
+    /// The number of event monitors that run now.
+    #[must_use]
+    pub fn monitors(&self) -> usize {
+        self.feed.watching()
+    }
+
+    /// The size of the dash's hit target, after layout.
+    #[must_use]
+    pub fn dash_size(&self) -> NSSize {
+        self.feed.full.view.layoutSubtreeIfNeeded();
+        self.feed.full.dash_view.frame().size
+    }
+
+    /// Moves the pointer onto the dash (`true`) or off it.
+    pub fn hover_dash(&self, on: bool) {
+        self.feed.full.dash_view.light(on);
+    }
+
+    /// Tells if the soft circle shows behind the dash.
+    #[must_use]
+    pub fn dash_lit(&self) -> bool {
+        self.feed.full.dash_view.is_lit()
     }
 
     /// Fires the grace and dwell timers now, for tests.
@@ -1561,6 +1690,7 @@ impl FeedPanel {
     pub fn set_invisible(&self) {
         self.feed.invisible.set(true);
         self.feed.window.setAlphaValue(0.0);
+        self.feed.satellite.window().setAlphaValue(0.0);
     }
 
     /// Overrides the system Reduce Motion setting, for tests.
@@ -1587,6 +1717,10 @@ impl FeedPanel {
             NSAppearance::appearanceNamed(name)
         });
         self.feed.window.setAppearance(appearance.as_deref());
+        self.feed
+            .satellite
+            .window()
+            .setAppearance(appearance.as_deref());
     }
 
     /// Shows a solid backdrop in place of the glass: under Reduce
@@ -1605,6 +1739,7 @@ impl FeedPanel {
         feed.stage.setFrame(feed.root.bounds());
         feed.glass.setHidden(solid);
         feed.fill.setHidden(!solid);
+        feed.satellite.use_solid(solid);
     }
 
     /// Copies to a private pasteboard, so tests leave the user's alone.
@@ -1620,13 +1755,11 @@ impl FeedPanel {
         self.feed.copied()
     }
 
-    /// The two lines of the mini card.
+    /// The count line and the newest title, as the satellite tells them
+    /// to a screen reader and in its tooltip.
     #[must_use]
     pub fn mini_lines(&self) -> (String, String) {
-        (
-            self.feed.mini.count.stringValue().to_string(),
-            self.feed.mini.newest.stringValue().to_string(),
-        )
+        self.feed.mini_lines.borrow().clone()
     }
 
     /// The day headings and the note titles of the feed, top to bottom.
@@ -1706,7 +1839,7 @@ impl FeedPanel {
 
     /// Clicks the dash in the corner of the full panel.
     pub fn click_dash(&self) {
-        self.feed.full.dash.target.run();
+        self.feed.full.dash_view.press();
     }
 
     /// The id of the selected note.
@@ -1815,7 +1948,11 @@ impl FeedPanel {
     /// Draws the panel to PNG data, or `None` if `AppKit` cannot draw it.
     #[must_use]
     pub fn render_png(&self) -> Option<Vec<u8>> {
-        let root = &self.feed.root;
+        let satellite = self.feed.satellite.content();
+        let root: &NSView = match (self.stage(), satellite.as_deref()) {
+            (Stage::Mini, Some(content)) => content,
+            _ => &self.feed.root,
+        };
         root.layoutSubtreeIfNeeded();
         let bounds = root.bounds();
         let bitmap = root.bitmapImageRepForCachingDisplayInRect(bounds)?;
