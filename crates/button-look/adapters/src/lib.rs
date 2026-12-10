@@ -8,5 +8,5 @@ pub mod appkit;
 mod identity;
 mod ledger;
 
-pub use identity::{RELEASE_APP_ID, app_id};
+pub use identity::{DEV_APP_ID, RELEASE_APP_ID, app_id};
 pub use ledger::FileLedger;
