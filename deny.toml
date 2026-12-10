@@ -50,8 +50,8 @@ deny = [
   { crate = "objc2-core-graphics", wrappers = ["button-look-adapters", "objc2-app-kit", "objc2-quartz-core"] },
   { crate = "objc2-quartz-core", wrappers = ["button-look-adapters", "objc2-app-kit"] },
   { crate = "objc2-symbols", wrappers = ["button-look-adapters"] },
-  # SQLite reads and writes the journal file, so only its adapters crate uses it.
-  { crate = "rusqlite", wrappers = ["transcript-journal-adapters"] },
+  # SQLite reads and writes the journal file and the notes in it, so only the adapters crates of those modules use it.
+  { crate = "rusqlite", wrappers = ["transcript-journal-adapters", "voice-notes-adapters"] },
 ]
 
 [sources]
