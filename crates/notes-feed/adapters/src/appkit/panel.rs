@@ -28,19 +28,20 @@ use objc2_app_kit::{
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSTimer, NSUserDefaults};
 
 use notes_feed::{
-    DWELL_SECONDS, Event, GRACE_SECONDS, KINDS, Orbit, Rect, Reveal, SOURCE_CHIPS, Stage, badge,
-    copy_text, days, empty_state, mini_text, on_orb, place, speech_text, spoken_share,
-    taker_off_line,
+    Activity, Change, Cue, DWELL_SECONDS, Event, GRACE_SECONDS, KINDS, LINGER_SECONDS, Mood, Orbit,
+    Rect, Reveal, SOURCE_CHIPS, Scene, Stage, badge, copy_text, days, empty_state, kind_style,
+    mini_text, on_orb, place, speech_text, spoken_share, taker_off_line,
 };
-use notes_feed_contract::{FeedNote, FeedStore, Filter};
+use notes_feed_contract::{ActivitySink, FeedNote, FeedStore, Filter, Happening, MoonFigure};
 use speech_out_contract::{Speaker, SpeechError, SpeechEvent};
 
 use super::card::{self, Card};
+use super::moon::Pose;
 use super::satellite::Satellite;
 use super::views::{
     ActionTarget, Command, DashButton, FeedWindow, FlippedView, RootView, SearchDelegate,
 };
-use super::widgets::{Text, chip, fill, label, ns, set_chip, stack, symbol};
+use super::widgets::{Text, chip, fill, label, ns, set_chip, stack, symbol, tint_color};
 
 /// What the feed needs from the app.
 pub struct FeedParts {
@@ -175,11 +176,20 @@ pub(crate) struct Feed {
     grace: RefCell<Option<Retained<NSTimer>>>,
     dwell: RefCell<Option<Retained<NSTimer>>>,
     poll: RefCell<Option<Retained<NSTimer>>>,
+    /// What the satellite shows of the app's work.
+    activity: RefCell<Activity>,
+    /// Hides the satellite after its last motion. It runs only then.
+    linger: RefCell<Option<Retained<NSTimer>>>,
     speech: RefCell<Speech>,
     speech_queue: SpeechQueue,
     /// Reads the speech events. It runs only while a note plays.
     speech_timer: RefCell<Option<Retained<NSTimer>>>,
     reduce_motion: Cell<Option<bool>>,
+    /// The visible screen area that tests fix, in place of the real screens.
+    screen: Cell<Option<Rect>>,
+    /// The frame that the full feed last asked for. A session with no
+    /// screen keeps the window where it was, so tests read this.
+    placed: Cell<NSRect>,
     invisible: Cell<bool>,
     morphing: Cell<bool>,
     now: Cell<Option<i64>>,
@@ -364,10 +374,14 @@ impl Feed {
                 grace: RefCell::new(None),
                 dwell: RefCell::new(None),
                 poll: RefCell::new(None),
+                activity: RefCell::new(Activity::default()),
+                linger: RefCell::new(None),
                 speech: RefCell::new(Speech::default()),
                 speech_queue: Arc::new(Mutex::new(Vec::new())),
                 speech_timer: RefCell::new(None),
                 reduce_motion: Cell::new(None),
+                screen: Cell::new(None),
+                placed: Cell::new(NSRect::ZERO),
                 invisible: Cell::new(false),
                 morphing: Cell::new(false),
                 now: Cell::new(None),
@@ -533,11 +547,21 @@ impl Feed {
     }
 
     /// The visible frame of the button's screen: no menu bar and no Dock.
+    /// The screen is the one under the button's middle, so a button that
+    /// moves to another screen takes the feed with it.
     fn visible(&self) -> Rect {
-        let screen = self
-            .satellite
-            .window()
-            .screen()
+        if let Some(screen) = self.screen.get() {
+            return screen;
+        }
+        let button = self.state.borrow().button;
+        let middle = NSPoint::new(
+            button.width.mul_add(0.5, button.x),
+            button.height.mul_add(0.5, button.y),
+        );
+        let screen = objc2_app_kit::NSScreen::screens(self.mtm)
+            .iter()
+            .find(|screen| objc2_foundation::NSPointInRect(middle, screen.frame()))
+            .or_else(|| self.satellite.window().screen())
             .or_else(|| self.window.screen())
             .or_else(|| objc2_app_kit::NSScreen::mainScreen(self.mtm));
         screen.map_or(Rect::new(0.0, 0.0, 1440.0, 900.0), |screen| {
@@ -639,7 +663,9 @@ impl Feed {
         if self.stage() != Stage::Mini {
             return;
         }
-        if self.on_button.get() && !self.reduce_motion() {
+        let held = self.activity.borrow().scene().held;
+        // While the user listens the orb stays parked, so a spark can reach it.
+        if self.on_button.get() && !self.reduce_motion() && !held {
             self.satellite.start_orbit();
         } else {
             self.satellite.freeze();
@@ -725,6 +751,7 @@ impl Feed {
         self.unwatch();
         let size = self.full_size();
         let frame = self.frame_for(size);
+        self.placed.set(frame);
         self.full
             .view
             .setFrame(NSRect::new(NSPoint::ZERO, frame.size));
@@ -788,8 +815,151 @@ impl Feed {
         self.window
             .setStyleMask(self.window.styleMask() & !NSWindowStyleMask::Resizable);
         self.full.view.setHidden(true);
-        self.satellite.hide();
         self.on_orb.set(false);
+        if self.activity.borrow().scene().held {
+            self.park_satellite();
+        } else {
+            self.satellite.hide();
+        }
+    }
+
+    /// The button moved to `button`: the satellite and the full feed
+    /// follow it at once, and park on the side with more free space there.
+    pub(crate) fn button_moved(&self, button: Rect) {
+        if self.state.borrow().button == button {
+            return;
+        }
+        self.state.borrow_mut().button = button;
+        if self.satellite.is_shown() {
+            let orbit = Orbit::around(button);
+            self.satellite
+                .follow(button, orbit.park_angle(self.visible()));
+        }
+        if self.stage() == Stage::Full && !self.morphing.get() {
+            let frame = self.frame_for(self.window.frame().size);
+            self.placed.set(frame);
+            self.window.setFrame_display(frame, true);
+        }
+    }
+
+    /// Applies what the app did, and shows it on the satellite.
+    pub(crate) fn tell(self: &Rc<Self>, happening: &Happening) -> Change {
+        let change = self.activity.borrow_mut().on(happening);
+        self.show_scene(change.scene, !change.cues.is_empty());
+        for cue in &change.cues {
+            self.play_cue(cue);
+        }
+        change
+    }
+
+    fn show_scene(self: &Rc<Self>, scene: Scene, cued: bool) {
+        let art = self.satellite.art();
+        art.set_mood(scene.mood, self.reduce_motion());
+        art.set_trouble(scene.trouble);
+        if self.stage() != Stage::Hidden {
+            // The hover or the full feed owns the satellite now.
+            return;
+        }
+        if scene.held {
+            if let Some(timer) = self.linger.take() {
+                timer.invalidate();
+            }
+            if !self.satellite.is_shown() {
+                self.park_satellite();
+            }
+        } else if self.satellite.is_shown() && self.linger.borrow().is_none() {
+            if cued {
+                self.start_linger();
+            } else {
+                self.satellite.hide();
+            }
+        }
+    }
+
+    /// Shows the satellite by itself, parked on the side with free space.
+    fn park_satellite(&self) {
+        self.render_mini();
+        let button = self.state.borrow().button;
+        let orbit = Orbit::around(button);
+        self.satellite
+            .place(button, orbit.park_angle(self.visible()));
+        if self.satellite.is_shown() {
+            return;
+        }
+        self.satellite.show(0.0);
+        if !self.invisible.get() {
+            NSAnimationContext::beginGrouping();
+            NSAnimationContext::currentContext().setDuration(FADE_SECONDS);
+            self.satellite.window().animator().setAlphaValue(1.0);
+            NSAnimationContext::endGrouping();
+        }
+    }
+
+    /// Hides the satellite after the last motion plays.
+    fn start_linger(self: &Rc<Self>) {
+        let feed = Rc::downgrade(self);
+        let block = RcBlock::new(move |_timer: core::ptr::NonNull<NSTimer>| {
+            if let Some(feed) = feed.upgrade() {
+                feed.linger.take();
+                feed.end_linger();
+            }
+        });
+        // SAFETY: as in `start_timer`.
+        let timer = unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_repeats_block(LINGER_SECONDS, false, &block)
+        };
+        self.linger.replace(Some(timer));
+    }
+
+    fn end_linger(&self) {
+        if self.stage() == Stage::Hidden && !self.activity.borrow().scene().held {
+            self.satellite.hide();
+        }
+    }
+
+    /// Fires the linger timer now, for tests.
+    pub(crate) fn finish_linger(&self) {
+        if let Some(timer) = self.linger.take() {
+            timer.invalidate();
+            self.end_linger();
+        }
+    }
+
+    /// Plays one motion, if the satellite shows.
+    fn play_cue(&self, cue: &Cue) {
+        if !self.satellite.is_shown() {
+            return;
+        }
+        let art = self.satellite.art();
+        let (button, orb) = (self.satellite.button_rect(), self.satellite.orb_rect());
+        match cue {
+            Cue::Ripple => art.ripple(button),
+            Cue::Spark => art.spark(button, orb),
+            Cue::Bloom { notes } => {
+                self.render_mini();
+                art.bloom(&self.note_color(notes));
+            }
+            Cue::Settle => art.settle(),
+        }
+    }
+
+    /// The color of the kind of the first of `notes` that the feed finds.
+    fn note_color(&self, notes: &[String]) -> Retained<NSColor> {
+        let found = self.read(&Filter::default());
+        notes
+            .iter()
+            .find_map(|id| found.iter().find(|note| &note.id == id))
+            .map_or_else(NSColor::controlAccentColor, |note| {
+                tint_color(kind_style(&note.kind).tint)
+            })
+    }
+
+    /// Draws one frame of a motion as still values, for snapshots.
+    pub(crate) fn pose(&self, pose: Pose) {
+        let (button, orb) = (self.satellite.button_rect(), self.satellite.orb_rect());
+        let art = self.satellite.art();
+        art.clear_poses();
+        art.pose(pose, button, orb);
     }
 
     /// Keeps the full view as large as the window, and the wrapping labels
@@ -1565,6 +1735,12 @@ impl FeedPanel {
         feed.follow_button();
     }
 
+    /// The button moved to `button`, the frame of its glass circle on the
+    /// screen: the satellite and the full feed follow it at once.
+    pub fn button_moved(&self, button: NSRect) {
+        self.feed.button_moved(core_rect(button));
+    }
+
     /// Keeps `button` as the frame of the button on the screen. Each hover
     /// updates it too.
     pub fn set_button(&self, button: NSRect) {
@@ -1599,6 +1775,13 @@ impl FeedPanel {
         self.feed.window.frame()
     }
 
+    /// The frame that the full feed last asked for beside the button. It
+    /// needs no window server, so tests in a session with no screen read it.
+    #[must_use]
+    pub fn placed_frame(&self) -> NSRect {
+        self.feed.placed.get()
+    }
+
     /// The pointer came onto the satellite (`true`) or left it.
     pub fn pointer_on_panel(&self, inside: bool) {
         let feed = &self.feed;
@@ -1628,6 +1811,12 @@ impl FeedPanel {
         ns_rect(self.feed.satellite.orb_frame())
     }
 
+    /// The satellite window's frame on the screen.
+    #[must_use]
+    pub fn satellite_frame(&self) -> NSRect {
+        self.feed.satellite.window().frame()
+    }
+
     /// Tells if the orb circles the button now.
     #[must_use]
     pub fn is_orbiting(&self) -> bool {
@@ -1644,6 +1833,63 @@ impl FeedPanel {
     #[must_use]
     pub fn satellite_shows(&self) -> bool {
         self.feed.satellite.window().isVisible()
+    }
+
+    /// Tells what the app did, on the main thread, and gives what changed.
+    #[must_use = "the change says what the satellite shows"]
+    pub fn tell(&self, happening: &Happening) -> Change {
+        self.feed.tell(happening)
+    }
+
+    /// A port that any thread can call: each happening goes to the main
+    /// thread, the panel shows it, and then `on_change` hears it there.
+    #[must_use]
+    pub fn sink(&self, on_change: super::signals::OnChange) -> Arc<dyn ActivitySink> {
+        super::signals::register(&self.feed, on_change)
+    }
+
+    /// Draws the moon of the button's look in the orb.
+    pub fn set_moon(&self, figure: MoonFigure) {
+        self.feed.satellite.art().set_shapes(figure);
+    }
+
+    /// The figure's mood now.
+    #[must_use]
+    pub fn moon_mood(&self) -> Mood {
+        self.feed.satellite.art().mood()
+    }
+
+    /// Tells if the figure drifts now.
+    #[must_use]
+    pub fn moon_drifts(&self) -> bool {
+        self.feed.satellite.art().drifts()
+    }
+
+    /// Tells if the amber dot shows.
+    #[must_use]
+    pub fn moon_trouble(&self) -> bool {
+        self.feed.satellite.art().has_trouble()
+    }
+
+    /// The ripples and sparks that still play.
+    #[must_use]
+    pub fn motions(&self) -> usize {
+        self.feed.satellite.art().motions()
+    }
+
+    /// Draws one frame of a motion as still values, for snapshots.
+    pub(crate) fn pose(&self, pose: Pose) {
+        self.feed.pose(pose);
+    }
+
+    /// Ends the poses, so the figure rests again.
+    pub(crate) fn clear_poses(&self) {
+        self.feed.satellite.art().clear_poses();
+    }
+
+    /// Fires the timer that hides the satellite after its last motion.
+    pub fn finish_linger(&self) {
+        self.feed.finish_linger();
     }
 
     /// The number of event monitors that run now.
@@ -1691,6 +1937,12 @@ impl FeedPanel {
         self.feed.invisible.set(true);
         self.feed.window.setAlphaValue(0.0);
         self.feed.satellite.window().setAlphaValue(0.0);
+    }
+
+    /// Fixes the visible area of the screen, for tests: a session with no
+    /// screen, such as the CI runner, has no real one to place by.
+    pub fn set_screen(&self, visible: NSRect) {
+        self.feed.screen.set(Some(core_rect(visible)));
     }
 
     /// Overrides the system Reduce Motion setting, for tests.
@@ -1949,8 +2201,10 @@ impl FeedPanel {
     #[must_use]
     pub fn render_png(&self) -> Option<Vec<u8>> {
         let satellite = self.feed.satellite.content();
+        let shows = self.feed.satellite.is_shown();
         let root: &NSView = match (self.stage(), satellite.as_deref()) {
             (Stage::Mini, Some(content)) => content,
+            (Stage::Hidden, Some(content)) if shows => content,
             _ => &self.feed.root,
         };
         root.layoutSubtreeIfNeeded();

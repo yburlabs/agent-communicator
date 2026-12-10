@@ -11,11 +11,17 @@
 // A pure crate never needs unsafe code, so no #[expect] can let it in.
 #![forbid(unsafe_code)]
 
+mod activity;
 mod orbit;
 mod place;
 mod reveal;
 mod store;
 
+pub use activity::{
+    Activity, BLOOM_SECONDS, BUSY_DRIFT_SECONDS, CALM_DRIFT_SECONDS, Change, Coalescer, Cue,
+    HEARD_GAP_MS, LINGER_SECONDS, Mood, RIPPLE_REACH, RIPPLE_SECONDS, SETTLE_SECONDS,
+    SPARK_SECONDS, Scene, bloom, ripple, samples, settle, spark,
+};
 pub use orbit::{ORBIT_SECONDS, Orbit, badge, on_orb};
 pub use place::{GAP, Rect, place};
 pub use reveal::{DWELL_SECONDS, Event, GRACE_SECONDS, Reveal, Stage, Step};

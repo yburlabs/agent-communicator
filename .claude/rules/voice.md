@@ -189,10 +189,10 @@ login of the user and never handles a login or a token.
   partials, so «стоп» works. A headset gets the same guard.
 - The dev app writes `voice.log` (rotates at 128 KiB). Times are milliseconds
   since the epoch: `date -r <seconds>`.
-- To test with no microphone, make the folder `dev-audio` in the dev data
-  folder and restart. The app then plays each 16 kHz mono `.wav` that you copy
-  in, as the channel `input:dev-mic`. The file `dev-no-browser` logs the
-  weather address instead of opening Chrome. Remove both to use the real mic.
+- Never test in the user's dev app or its data folder. Run a test copy:
+  `AGENT_COMMUNICATOR_DATA_DIR=<dir> AGENT_COMMUNICATOR_DEV_AUDIO=<wavs>` and
+  the dev binary (`test_copy.rs`). It is invisible, and plays each 16 kHz mono
+  `.wav` in `<wavs>` as `input:dev-mic`. Move each file in with `mv`.
 
 ## Tests
 

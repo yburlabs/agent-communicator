@@ -1,9 +1,10 @@
 //! A fake microphone for the dev app, to test the whole voice chain with no real sound.
 //!
-//! If the folder `dev-audio` exists in the data folder of the dev app, it is
-//! the only input channel. The source plays each `.wav` file that appears in
-//! the folder (16 kHz mono) and then renames it to `.done`. Between files it
-//! gives room noise in real time, as a real microphone does.
+//! Only a test copy of the dev app has it, and only if
+//! `AGENT_COMMUNICATOR_DEV_AUDIO` names its folder (see `test_copy`). It is
+//! then the only input channel. The source plays each `.wav` file that
+//! appears in the folder (16 kHz mono) and then renames it to `.done`.
+//! Between files it gives room noise in real time, as a real microphone does.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,10 +29,10 @@ fn room_noise(seed: &mut u32) -> [f32; 480] {
 }
 const FRAME: Duration = Duration::from_millis(30);
 
-/// The folder to watch, if the fake microphone is on.
+/// The folder to watch, if the fake microphone is on. A folder in the data
+/// folder never turns it on, so the user's copy keeps its real microphone.
 pub(crate) fn folder(data_dir: &Path) -> Option<PathBuf> {
-    let dir = data_dir.join("dev-audio");
-    (crate::voice_log::is_dev(data_dir) && dir.is_dir()).then_some(dir)
+    crate::test_copy::dev_audio().filter(|dir| crate::voice_log::is_dev(data_dir) && dir.is_dir())
 }
 
 /// The only channel while the fake microphone is on.
@@ -147,16 +148,13 @@ mod tests {
     }
 
     #[test]
-    fn only_a_dev_folder_with_dev_audio_turns_it_on() {
+    fn a_folder_never_turns_the_fake_microphone_on() {
         let root = tempfile::tempdir().unwrap();
         let dev = root.path().join("app.dev");
-        let release = root.path().join("app");
-        for data in [&dev, &release] {
-            std::fs::create_dir_all(data.join("dev-audio")).unwrap();
-        }
-        assert!(folder(&dev).is_some(), "dev");
-        assert!(folder(&release).is_none(), "release");
-        std::fs::remove_dir(dev.join("dev-audio")).unwrap();
-        assert!(folder(&dev).is_none(), "no folder");
+        std::fs::create_dir_all(dev.join("dev-audio")).unwrap();
+        assert!(
+            folder(&dev).is_none(),
+            "only the environment of a test copy turns it on"
+        );
     }
 }

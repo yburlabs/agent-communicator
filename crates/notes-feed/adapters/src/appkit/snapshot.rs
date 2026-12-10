@@ -8,7 +8,12 @@ use std::path::{Path, PathBuf};
 use objc2::MainThreadMarker;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
+use notes_feed::kind_style;
+use notes_feed_contract::{Happening, MoonFigure};
+
+use super::moon::Pose;
 use super::panel::{FeedPanel, FeedParts};
+use super::widgets::tint_color;
 use std::sync::Arc;
 
 use speech_out_contract::{Speaker, SpeechEvent};
@@ -18,9 +23,10 @@ use crate::sample::{SampleSpeaker, SampleStore};
 /// 2026-12-10 13:00 in Berlin, so the snapshots never change.
 const NOW: i64 = 1_796_904_000_000;
 
-/// A button at the right edge of the screen, as the app places it.
+/// The glass circle of a button at the right edge of the screen, as the app
+/// places it, at its real size.
 const fn button() -> NSRect {
-    NSRect::new(NSPoint::new(1360.0, 300.0), NSSize::new(64.0, 64.0))
+    NSRect::new(NSPoint::new(1360.0, 300.0), NSSize::new(60.0, 60.0))
 }
 
 fn panel(mtm: MainThreadMarker, store: SampleStore, taker_on: bool, dark: bool) -> FeedPanel {
@@ -110,6 +116,76 @@ pub fn snapshot_feed(dir: &Path) -> Result<Vec<PathBuf>, String> {
         off.open();
         paths.push(write(&off, dir, &format!("feed-off-{mode}"))?);
         off.collapse();
+    }
+    Ok(paths)
+}
+
+/// Tells `feed` what happened, and fails if the satellite shows nothing.
+fn act(feed: &FeedPanel, happening: &Happening) -> Result<(), String> {
+    let change = feed.tell(happening);
+    if change.scene.held || change.scene.trouble || !change.cues.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("the satellite shows nothing for {happening:?}"))
+    }
+}
+
+/// Writes the satellite in each state of the app's work into `dir`, in
+/// light and dark mode, with `moon` as its figure.
+///
+/// The motions are frame sequences: `moon-ripple-1` to `-3`, `moon-spark-1`
+/// to `-4` and `moon-bloom-1` to `-3`. The states are `moon-calm`,
+/// `moon-busy`, `moon-settle`, `moon-trouble` and `moon-still`, under
+/// Reduce Motion.
+///
+/// # Errors
+///
+/// Gives an error if it is not on the main thread, if `AppKit` cannot draw
+/// the satellite or if a file cannot be written.
+pub fn snapshot_moon(dir: &Path, moon: &MoonFigure) -> Result<Vec<PathBuf>, String> {
+    let mtm = super::main_thread()?;
+    std::fs::create_dir_all(dir)
+        .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    let mut paths = Vec::new();
+    for (dark, mode) in [(false, "light"), (true, "dark")] {
+        let feed = panel(mtm, SampleStore::with_notes(NOW), true, dark);
+        feed.set_moon(moon.clone());
+        feed.set_button(button());
+        let mut shot = |name: &str| -> Result<(), String> {
+            paths.push(write(&feed, dir, &format!("moon-{name}-{mode}"))?);
+            Ok(())
+        };
+        act(&feed, &Happening::ListeningStarted)?;
+        shot("calm")?;
+        for (step, p) in [0.2, 0.5, 0.8].into_iter().enumerate() {
+            feed.pose(Pose::Ripple(p));
+            shot(&format!("ripple-{}", step + 1))?;
+        }
+        for (step, p) in [0.15, 0.4, 0.65, 0.9].into_iter().enumerate() {
+            feed.pose(Pose::Spark(p));
+            shot(&format!("spark-{}", step + 1))?;
+        }
+        feed.clear_poses();
+        act(&feed, &Happening::BatchSent)?;
+        shot("busy")?;
+        act(&feed, &Happening::BatchWrote { notes: Vec::new() })?;
+        let idea = tint_color(kind_style("idea").tint);
+        for (step, p) in [0.15, 0.4, 0.8].into_iter().enumerate() {
+            feed.pose(Pose::Bloom(p, idea.clone()));
+            shot(&format!("bloom-{}", step + 1))?;
+        }
+        feed.pose(Pose::Settle(0.3));
+        shot("settle")?;
+        feed.clear_poses();
+        act(&feed, &Happening::BatchFailed)?;
+        shot("trouble")?;
+        let still = panel(mtm, SampleStore::with_notes(NOW), true, dark);
+        still.set_reduce_motion(Some(true));
+        still.set_moon(moon.clone());
+        still.set_button(button());
+        act(&still, &Happening::ListeningStarted)?;
+        act(&still, &Happening::BatchSent)?;
+        paths.push(write(&still, dir, &format!("moon-still-{mode}"))?);
     }
     Ok(paths)
 }

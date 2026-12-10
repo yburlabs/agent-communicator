@@ -163,6 +163,73 @@ pub trait FeedStore {
     fn revision(&self) -> Result<i64, FeedError>;
 }
 
+/// Something that the voice input or the note taker did. The satellite
+/// shows it as a light motion, with no text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Happening {
+    /// The user started to listen.
+    ListeningStarted,
+    /// The user stopped listening.
+    ListeningStopped,
+    /// The recognizer gave new words that are not final yet, on any channel.
+    Heard,
+    /// A turn went to the journal.
+    Committed,
+    /// The note taker sent a batch of turns to the agent.
+    BatchSent,
+    /// The agent wrote or updated these notes, and the batch is done.
+    BatchWrote {
+        /// The ids of the notes.
+        notes: Vec<String>,
+    },
+    /// The agent read the turns and found nothing to keep.
+    BatchNothing,
+    /// The batch failed, and the turns wait for the next try.
+    BatchFailed,
+    /// A limit of the account pauses the note taker.
+    AgentPaused,
+    /// The note taker is off, or it cannot run on this Mac.
+    AgentOff,
+}
+
+/// Hears what the app does. Any thread can call it.
+pub trait ActivitySink: Send + Sync {
+    /// Tell that `happening` happened now.
+    fn tell(&self, happening: Happening);
+}
+
+/// The figure of the satellite in each of its states, as closed curves.
+///
+/// Each shape is a list of points inside the unit circle, with y up. Every
+/// shape has the same number of points, so one can morph into another.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MoonFigure {
+    /// The calm figure, at rest.
+    pub calm: Vec<(f64, f64)>,
+    /// The calm figure a little further on: the rest drifts to it and back.
+    pub calm_drift: Vec<(f64, f64)>,
+    /// The figure with more petals or loops, while the agent thinks.
+    pub busy: Vec<(f64, f64)>,
+    /// The busy figure a little further on.
+    pub busy_drift: Vec<(f64, f64)>,
+    /// The open figure that blooms when a note lands.
+    pub bloom: Vec<(f64, f64)>,
+    /// The button's own figure at rest. Snapshots draw it in the stand-in
+    /// of the button, so the two show side by side.
+    pub planet: Vec<(f64, f64)>,
+    /// The color of the line, as sRGB from 0 to 1.
+    pub line: (f64, f64, f64),
+    /// The line width, as a share of the figure radius.
+    pub line_width: f64,
+    /// The button's own line width, as a share of its radius.
+    pub planet_line_width: f64,
+    /// The soft shadow under the line: its sRGB color, its opacity, and its
+    /// blur as a share of the radius.
+    pub shadow: ((f64, f64, f64), f64, f64),
+    /// The tint over the glass: its sRGB color and its alpha.
+    pub tint: ((f64, f64, f64), f64),
+}
+
 #[cfg(test)]
 mod tests {
     use super::FeedError;

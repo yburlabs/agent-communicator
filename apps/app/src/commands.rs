@@ -121,15 +121,16 @@ impl Memo for TaskNotes {
     }
 }
 
-/// The browser of the dev app. With the file `dev-no-browser` in the data
-/// folder, it only logs the address, so a test does not open Chrome.
+/// The browser of the dev app. In a test copy, or with the file
+/// `dev-no-browser` in the data folder, it only logs the address, so a test
+/// does not open Chrome on the user's screen.
 struct DevBrowser {
     marker: PathBuf,
 }
 
 impl Browser for DevBrowser {
     fn open(&self, url: &str) -> Result<(), CommandError> {
-        if self.marker.exists() {
+        if crate::test_copy::is_test_copy() || self.marker.exists() {
             crate::voice_log::trace(&format!("browser would open {url}"));
             return Ok(());
         }

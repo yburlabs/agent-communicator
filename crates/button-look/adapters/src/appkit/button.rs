@@ -29,18 +29,20 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityWindowRole,
-    NSAnimatablePropertyContainer, NSAnimationContext, NSBackingStoreType, NSBitmapImageFileType,
+    NSAnimatablePropertyContainer, NSAnimationContext,
+    NSApplicationDidChangeScreenParametersNotification, NSBackingStoreType, NSBitmapImageFileType,
     NSBox, NSBoxType, NSColor, NSControlStateValueOn, NSEvent, NSEventModifierFlags,
     NSFloatingWindowLevel, NSGlassEffectView, NSGlassEffectViewStyle, NSMenu, NSMenuDelegate,
     NSPanel, NSResponder, NSScreen, NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView,
-    NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSWindowCollectionBehavior, NSWindowDidChangeScreenNotification, NSWindowDidMoveNotification,
+    NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
     NSWorkspaceScreensDidSleepNotification, NSWorkspaceSessionDidResignActiveNotification,
 };
 use objc2_core_foundation::CGPoint;
 use objc2_foundation::{
-    NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNumber, NSObjectProtocol,
-    NSPoint, NSRect, NSSize, NSString, NSTimer, ns_string,
+    NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNumber,
+    NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer, ns_string,
 };
 use objc2_quartz_core::{CAGradientLayer, CALayer, CATransform3D};
 
@@ -83,9 +85,43 @@ const REDUCED_FADE_SECONDS: f64 = 0.2;
 struct ListenHook(RefCell<Option<Listener>>);
 
 /// Tells another module when the pointer comes onto the button or leaves
-/// it, with the frame of the button's panel on the screen.
+/// it, with the frame of the glass circle on the screen.
 #[derive(Default)]
 struct HoverHook(RefCell<Option<Hovered>>);
+
+/// Tells another module where the glass circle is, after each move.
+#[derive(Default)]
+struct MoveHook(RefCell<Option<Moved>>);
+
+/// The code that a [`MoveHook`] calls.
+type Moved = Box<dyn Fn(NSRect)>;
+
+impl core::fmt::Debug for MoveHook {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("MoveHook")
+    }
+}
+
+/// Tells another module the look that the button shows now.
+#[derive(Default)]
+struct LookHook(RefCell<Option<Looked>>);
+
+/// The code that a [`LookHook`] calls.
+type Looked = Box<dyn Fn(ButtonLook)>;
+
+impl core::fmt::Debug for LookHook {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("LookHook")
+    }
+}
+
+/// The glass circle inside the panel frame `panel`, on the screen.
+fn glass_in(panel: NSRect) -> NSRect {
+    NSRect::new(
+        NSPoint::new(panel.origin.x + GLASS_INSET, panel.origin.y + GLASS_INSET),
+        NSSize::new(GLASS_SIDE, GLASS_SIDE),
+    )
+}
 
 /// The code that a [`HoverHook`] calls.
 type Hovered = Box<dyn Fn(bool, NSRect)>;
@@ -171,6 +207,10 @@ struct Ivars {
     /// Tells another module when the pointer comes and goes, even while the
     /// button listens.
     on_hover: HoverHook,
+    /// Tells another module each new look.
+    on_look: LookHook,
+    /// Tells another module each move of the button, a drag included.
+    on_move: MoveHook,
     /// Gives the sound level while the button listens. It is read about 30 times a second.
     level_source: LevelHook,
     /// The timer that reads `level_source`. It runs only while the button listens.
@@ -251,6 +291,16 @@ define_class!(
         #[unsafe(method(screenWillHide:))]
         fn screen_will_hide(&self, _notification: &NSNotification) {
             self.set_hovered(false);
+        }
+
+        /// The panel moved, at each step of a drag too, or it went to
+        /// another screen, or the screens changed.
+        #[unsafe(method(buttonDidMove:))]
+        fn button_did_move(&self, _notification: &NSNotification) {
+            let ivars = self.ivars();
+            if let (Some(hook), Some(window)) = (ivars.on_move.0.borrow().as_ref(), self.window()) {
+                hook(glass_in(window.frame()));
+            }
         }
 
         /// The user turned Reduce Motion on or off: the aurora stops or
@@ -400,6 +450,8 @@ impl ButtonView {
             listening: Cell::new(false),
             on_listening: ListenHook::default(),
             on_hover: HoverHook::default(),
+            on_look: LookHook::default(),
+            on_move: MoveHook::default(),
             level_source: LevelHook::default(),
             level_timer: RefCell::new(None),
             wander_timer: RefCell::new(None),
@@ -606,7 +658,7 @@ impl ButtonView {
         let state = if hovered { "hover in" } else { "hover out" };
         trace::detail(&format!("{state}, serial {serial}"), ivars.trace.get());
         if let (Some(hook), Some(window)) = (ivars.on_hover.0.borrow().as_ref(), self.window()) {
-            hook(hovered, window.frame());
+            hook(hovered, glass_in(window.frame()));
         }
         // While the button listens, the pointer does not change its look.
         if ivars.listening.get() {
@@ -866,6 +918,9 @@ impl ButtonView {
         if let Some(look) = next {
             // `show_mode` blends the old figure into the new one.
             ivars.look.set(look);
+            if let Some(hook) = ivars.on_look.0.borrow().as_ref() {
+                hook(look);
+            }
         }
         ivars.listening.set(true);
         self.show_mode(from, next.is_some());
@@ -1074,6 +1129,79 @@ impl FloatingButton {
         self.panel.frame()
     }
 
+    /// Moves the panel by `dx` and `dy` points, as one step of a drag does.
+    /// The move hook hears it at once.
+    pub fn move_by(&self, dx: f64, dy: f64) {
+        let origin = self.panel.frame().origin;
+        self.panel
+            .setFrameOrigin(NSPoint::new(origin.x + dx, origin.y + dy));
+    }
+
+    /// Moves the panel to the middle of screen `index`, as a drag to another
+    /// display does. Gives `false` if there is no such screen.
+    #[must_use = "false means there is no such screen"]
+    pub fn move_to_screen(&self, index: usize) -> bool {
+        let screens = NSScreen::screens(self.view.mtm());
+        if index >= screens.count() {
+            return false;
+        }
+        let area = screens.objectAtIndex(index).visibleFrame();
+        let side = self.panel.frame().size;
+        self.panel.setFrameOrigin(NSPoint::new(
+            area.origin.x + (area.size.width - side.width) / 2.0,
+            area.origin.y + (area.size.height - side.height) / 2.0,
+        ));
+        true
+    }
+
+    /// Gives the glass circle's frame in screen points. The panel around
+    /// it is larger, for the hover scale and the burst.
+    #[must_use]
+    pub fn glass_frame(&self) -> NSRect {
+        glass_in(self.panel.frame())
+    }
+
+    /// Calls `hook` with the glass circle's frame after each move of the
+    /// button: each step of a drag, a move by code, a new screen, or a
+    /// change of the screens.
+    pub fn set_on_move(&self, hook: Box<dyn Fn(NSRect)>) {
+        let view = &self.view;
+        if view.ivars().on_move.0.replace(Some(hook)).is_some() {
+            return;
+        }
+        let observer: &AnyObject = view;
+        let window: &AnyObject = &self.panel;
+        let center = NSNotificationCenter::defaultCenter();
+        // SAFETY: the observer is the view, buttonDidMove: takes one
+        // NSNotification, and the names are valid. The view lives as long
+        // as the panel, and a selector observer needs no removal.
+        unsafe {
+            for name in [
+                NSWindowDidMoveNotification,
+                NSWindowDidChangeScreenNotification,
+            ] {
+                center.addObserver_selector_name_object(
+                    observer,
+                    sel!(buttonDidMove:),
+                    Some(name),
+                    Some(window),
+                );
+            }
+            center.addObserver_selector_name_object(
+                observer,
+                sel!(buttonDidMove:),
+                Some(NSApplicationDidChangeScreenParametersNotification),
+                None,
+            );
+        }
+    }
+
+    /// Calls `hook` with the look now, and again with each new look.
+    pub fn set_on_look(&self, hook: Box<dyn Fn(ButtonLook)>) {
+        hook(self.look());
+        self.view.ivars().on_look.0.replace(Some(hook));
+    }
+
     /// Writes every hover, click and look to stderr too, if `trace`.
     pub fn set_trace(&self, trace: bool) {
         self.view.ivars().trace.set(trace);
@@ -1108,7 +1236,7 @@ impl FloatingButton {
     }
 
     /// Calls `hook` when the pointer comes onto the button (`true`) or
-    /// leaves it, with the frame of the button's panel on the screen. The
+    /// leaves it, with the frame of the glass circle on the screen. The
     /// figure still melts on hover; the hook runs as well.
     pub fn set_on_hover(&self, hook: Box<dyn Fn(bool, NSRect)>) {
         self.view.ivars().on_hover.0.replace(Some(hook));

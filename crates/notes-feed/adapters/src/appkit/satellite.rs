@@ -18,8 +18,8 @@ use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAccessibility, NSAutoresizingMaskOptions, NSBackingStoreType, NSBox, NSBoxType, NSColor,
-    NSFloatingWindowLevel, NSFont, NSFontWeightSemibold, NSGlassEffectView, NSPanel,
-    NSTextAlignment, NSTextField, NSTitlePosition, NSView, NSWindowCollectionBehavior,
+    NSFloatingWindowLevel, NSFont, NSFontWeightSemibold, NSGlassEffectView, NSGlassEffectViewStyle,
+    NSPanel, NSTextAlignment, NSTextField, NSTitlePosition, NSView, NSWindowCollectionBehavior,
     NSWindowStyleMask,
 };
 use objc2_core_graphics::CGMutablePath;
@@ -28,6 +28,7 @@ use objc2_quartz_core::{CAKeyframeAnimation, CAMediaTiming, kCAAnimationPaced};
 
 use notes_feed::{ORBIT_SECONDS, Orbit, Rect};
 
+use super::moon::MoonArt;
 use super::widgets::ns;
 
 /// The key of the orbit animation on the orb's layer.
@@ -48,6 +49,8 @@ pub(crate) struct Satellite {
     orbit: Cell<Orbit>,
     angle: Cell<f64>,
     orbiting: Cell<bool>,
+    /// The moon figure in the orb, and the motions around the button.
+    art: MoonArt,
 }
 
 impl Satellite {
@@ -86,7 +89,7 @@ impl Satellite {
         );
         backdrop.setHidden(true);
         host.addSubview(&backdrop);
-        let stand_in = circle_box(mtm, &NSColor::tertiaryLabelColor());
+        let stand_in = circle_box(mtm, &glass_stand_in());
         stand_in.setHidden(true);
         host.addSubview(&stand_in);
 
@@ -94,7 +97,10 @@ impl Satellite {
         let orb = NSView::initWithFrame(NSView::alloc(mtm), side);
         orb.setWantsLayer(true);
         let glass = NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(mtm), side);
-        let solid = circle_box(mtm, &NSColor::windowBackgroundColor());
+        // The clear glass of the button at rest, and the same alpha.
+        glass.setStyle(NSGlassEffectViewStyle::Clear);
+        glass.setAlphaValue(GLASS_ALPHA);
+        let solid = circle_box(mtm, &glass_stand_in());
         solid.setHidden(true);
         let layers: [&NSView; 2] = [&solid, &glass];
         for layer_view in layers {
@@ -105,6 +111,8 @@ impl Satellite {
             layer_view.setFrame(side);
             orb.addSubview(layer_view);
         }
+        let art = MoonArt::new(mtm, &orb, &host);
+        orb.addSubview(art.art_view());
         let count = NSTextField::labelWithString(&ns(""), mtm);
         count.setAlignment(NSTextAlignment::Center);
         // SAFETY: the weight is a constant that AppKit defines.
@@ -113,7 +121,10 @@ impl Satellite {
             11.0, weight,
         )));
         count.setTextColor(Some(&NSColor::labelColor()));
+        // The orb shows no number: the count is its tooltip and its label.
+        count.setHidden(true);
         orb.addSubview(&count);
+        host.addSubview(art.effects_view());
         host.addSubview(&orb);
         orb.setAccessibilityElement(true);
         Self {
@@ -127,7 +138,28 @@ impl Satellite {
             orbit: Cell::new(Orbit::around(Rect::new(0.0, 0.0, 64.0, 64.0))),
             angle: Cell::new(0.0),
             orbiting: Cell::new(false),
+            art,
         }
+    }
+
+    /// The moon figure and the motions.
+    pub(crate) const fn art(&self) -> &MoonArt {
+        &self.art
+    }
+
+    /// The button's circle in the window's view.
+    pub(crate) fn button_rect(&self) -> NSRect {
+        self.stand_in.frame()
+    }
+
+    /// The orb in the window's view, where it rests.
+    pub(crate) fn orb_rect(&self) -> NSRect {
+        self.orb.frame()
+    }
+
+    /// Tells if the satellite is on screen.
+    pub(crate) fn is_shown(&self) -> bool {
+        self.window.isVisible()
     }
 
     /// Sets the path around `button` and parks the orb at `angle`.
@@ -149,12 +181,30 @@ impl Satellite {
         let side = orbit.orb;
         self.glass.setCornerRadius(side / 2.0);
         self.solid.setCornerRadius(side / 2.0);
+        self.orb.setFrameSize(NSSize::new(side, side));
+        self.art.lay_out(side);
+        self.art
+            .show_planet(local(button), !self.stand_in.isHidden());
         let text_height = 14.0;
         self.count.setFrame(NSRect::new(
             NSPoint::new(0.0, (side - text_height) / 2.0),
             NSSize::new(side, text_height),
         ));
         self.park(angle);
+    }
+
+    /// Follows the button to `button`. A circling orb keeps circling: its
+    /// path is in the window's own points, so the window moves and the path
+    /// moves with it. A resting orb parks again at `angle`.
+    pub(crate) fn follow(&self, button: Rect, angle: f64) {
+        let orbit = Orbit::around(button);
+        if self.orbiting.get() && (orbit.orb - self.orbit.get().orb).abs() < 0.01 {
+            self.orbit.set(orbit);
+            let bounds = orbit.bounds();
+            self.window.setFrameOrigin(NSPoint::new(bounds.x, bounds.y));
+        } else {
+            self.place(button, angle);
+        }
     }
 
     /// Puts the orb at `angle` on the path, with no animation.
@@ -282,6 +332,9 @@ impl Satellite {
     /// Draws a solid orb and a stand-in for the button, for snapshots: the
     /// glass does not draw offscreen.
     pub(crate) fn use_solid(&self, solid: bool) {
+        self.art.show_planet(self.stand_in.frame(), solid);
+        // A box in the orb does not draw offscreen; a layer does.
+        self.art.set_backing(solid.then(glass_stand_in).as_deref());
         self.solid.setHidden(!solid);
         self.glass.setHidden(solid);
         self.stand_in.setHidden(!solid);
@@ -305,6 +358,15 @@ const fn rect(frame: Rect) -> NSRect {
         NSPoint::new(frame.x, frame.y),
         NSSize::new(frame.width, frame.height),
     )
+}
+
+/// The alpha of the clear glass, as the button has at rest.
+const GLASS_ALPHA: f64 = 0.6;
+
+/// The fill that stands in for the clear glass over a desktop, in
+/// snapshots: the glass does not draw offscreen.
+fn glass_stand_in() -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(0.11, 0.11, 0.13, 0.82)
 }
 
 /// A round box filled with `color`.

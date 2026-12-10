@@ -4,6 +4,7 @@
 //! `main.rs` only calls [`run`], so tests can run the whole product through
 //! [`run_with`].
 
+mod activity;
 mod commands;
 mod connect;
 mod dev_mic;
@@ -13,6 +14,7 @@ mod looks;
 mod mcp;
 mod notes_agent;
 mod speech;
+mod test_copy;
 mod voice;
 mod voice_log;
 mod voice_menu;
@@ -27,6 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use button_look::look_for;
 use button_look_adapters::appkit;
+use button_look_adapters::appkit::LookSource as _;
 use button_look_adapters::{FileLedger, app_id};
 use button_look_contract::{LedgerError, LookKey};
 pub use looks::{LedgerLooks, PreviewLooks, fallback_look};
@@ -64,11 +67,15 @@ pub struct DefaultLedgers;
 
 impl Ledgers for DefaultLedgers {
     fn open(&self) -> Result<FileLedger, LedgerError> {
-        FileLedger::open_default()
+        // A test copy has a ledger of its own, so it never hands over.
+        test_copy::data_dir(&app_id())
+            .map_or_else(FileLedger::open_default, |dir| FileLedger::open(&dir))
     }
 
     fn read_key(&self) -> Result<Option<LookKey>, LedgerError> {
-        FileLedger::read_default_key()
+        test_copy::data_dir(&app_id()).map_or_else(FileLedger::read_default_key, |dir| {
+            FileLedger::read_key(&dir)
+        })
     }
 
     fn app_id(&self) -> String {
@@ -119,6 +126,11 @@ pub fn run_with(args: &[String], ledgers: &dyn Ledgers) -> ExitCode {
             appkit::snapshot(Box::new(PreviewLooks::new(key, 0)), Path::new(dir))
                 .and_then(|mut paths| {
                     paths.extend(notes_feed_adapters::appkit::snapshot_feed(Path::new(dir))?);
+                    let moon = activity::moon_figure(&PreviewLooks::new(key, 0).first_look());
+                    paths.extend(notes_feed_adapters::appkit::snapshot_moon(
+                        Path::new(dir),
+                        &moon,
+                    )?);
                     Ok(paths)
                 })
                 .map(lines)
@@ -168,12 +180,15 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         echo::EchoSpeaker::wrap(engine, &echo)
     });
     let commands = commands::for_app(&app_id, speaker.clone());
+    // The voice input and the note taker tell the satellite what they do.
+    let relay = activity::Relay::new();
     let voice = open_voice(
         &app_id,
         commands.as_ref().map(|c| Arc::clone(&c.listener)),
         &echo,
+        &relay,
     );
-    let notes = open_notes(&app_id);
+    let notes = open_notes(&app_id, &relay);
     let voice_choice = switch.zip(speaker.clone()).map(|(switch, speaker)| {
         let speaker = match &data_dir {
             Ok(dir) if voice_log::is_dev(dir) => commands::logged(speaker),
@@ -182,6 +197,10 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         voice_menu::menu(switch, speaker, downloads.as_ref())
     });
     let setup: Box<dyn FnOnce(&appkit::FloatingButton)> = Box::new(move |button| {
+        // A test copy runs beside the user's copy, which the user sees.
+        if test_copy::is_test_copy() {
+            button.hide_from_user();
+        }
         // Each item goes to the top of the menu, so the last one added is first.
         if let Some(connect) = connect::menu(&app_id) {
             button.add_action_menu(connect);
@@ -200,7 +219,7 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         }
         // Added last, so «Лента заметок» is the first item of the menu.
         if let Ok(data_dir) = &data_dir {
-            feed::wire(button, data_dir, notes, speaker);
+            feed::wire(button, data_dir, notes, speaker, &relay);
         }
     });
     appkit::run_with_setup(Box::new(LedgerLooks::new(ledger)), trace, setup).map(|()| Vec::new())
@@ -268,8 +287,10 @@ fn save_flag(file: &Path, on: bool) {
 }
 
 /// Opens the note taker. Without it the button still works, so a failure only logs.
-fn open_notes(app_id: &str) -> Option<Rc<notes_agent::NoteAgent>> {
-    let opened = Locations::bundle(app_id).and_then(|places| notes_agent::open(&places.data_dir));
+fn open_notes(app_id: &str, relay: &Arc<activity::Relay>) -> Option<Rc<notes_agent::NoteAgent>> {
+    let sink: Arc<dyn notes_feed_contract::ActivitySink> = Arc::<activity::Relay>::clone(relay);
+    let opened = Locations::bundle(app_id)
+        .and_then(|places| notes_agent::open(&places.data_dir, Some(sink)));
     match opened {
         Ok(agent) => Some(Rc::new(agent)),
         Err(error) => {
@@ -285,6 +306,7 @@ fn open_voice(
     app_id: &str,
     listener: Option<Arc<dyn voice_commands_contract::Listener>>,
     echo: &Arc<echo::Echo>,
+    relay: &Arc<activity::Relay>,
 ) -> Option<VoiceParts> {
     let places = match Locations::bundle(app_id) {
         Ok(places) => places,
@@ -297,7 +319,14 @@ fn open_voice(
     let bluetooth = Arc::new(AtomicBool::new(load_flag(&bluetooth_file)));
     let heard = Arc::clone(echo);
     let speaking: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || heard.playing());
-    match Voice::product(&places, Arc::clone(&bluetooth), listener, Some(speaking)) {
+    let sink: Arc<dyn notes_feed_contract::ActivitySink> = Arc::<activity::Relay>::clone(relay);
+    match Voice::product(
+        &places,
+        Arc::clone(&bluetooth),
+        listener,
+        Some(speaking),
+        Some(sink),
+    ) {
         Ok(voice) => {
             // With the fake microphone of the dev app, listening starts at once: nobody clicks.
             if dev_mic::folder(&places.data_dir).is_some() {
@@ -336,7 +365,18 @@ fn self_test(seen: bool) -> Result<Vec<String>, String> {
     let outcome = appkit::self_test(Box::new(LedgerLooks::new(Ok(ledger))), seen);
     // A leftover temporary folder is harmless, so a failed removal is no error.
     let _ignored: std::io::Result<()> = std::fs::remove_dir_all(&folder);
-    let report = outcome?;
+    let mut report = outcome?;
+    // The feed follows the real button window when code moves it.
+    let follow = feed::follow_check(seen);
+    match follow {
+        Ok(lines) => report
+            .lines
+            .extend(lines.into_iter().map(|line| format!("PASS {line}"))),
+        Err(error) => {
+            report.lines.push(format!("FAIL {error}"));
+            report.passed = false;
+        }
+    }
     let verdict = if report.passed {
         "self-test passed"
     } else {

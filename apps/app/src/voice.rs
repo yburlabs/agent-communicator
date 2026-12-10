@@ -20,6 +20,7 @@ use dictation_contract::{
     AudioSource, Channel, ChannelInfo, DictationError, EngineInfo, RecognitionSession, Recognizer,
     SAMPLE_RATE_HZ,
 };
+use notes_feed_contract::{ActivitySink, Happening};
 use transcript_journal::{SessionInfo, music_event, record};
 use transcript_journal_adapters::SqliteJournal;
 use transcript_journal_contract::Journal;
@@ -66,6 +67,8 @@ pub struct Ports {
     /// True while the app's own speech plays. The microphone hears it, so a turn
     /// of an input channel that overlaps it is echo, not the user.
     pub speaking: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// Hears that words come and turns commit, for the satellite.
+    pub activity: Option<Arc<dyn ActivitySink>>,
 }
 
 /// When the controller reopens a channel.
@@ -199,6 +202,8 @@ struct Recorder {
     speaking: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// The audio time of our own speech, from and to, in seconds, with the tail.
     echo: Vec<(f64, f64)>,
+    /// Hears that words come and turns commit.
+    activity: Option<Arc<dyn ActivitySink>>,
 }
 
 /// The time now, in milliseconds since the Unix epoch.
@@ -223,10 +228,13 @@ impl Recorder {
             if !matches!(event, dictation_contract::TranscriptEvent::Partial { .. }) {
                 crate::voice_log::trace(&format!("{} event {event:?}", self.channel));
             }
-            if let (Some(listener), dictation_contract::TranscriptEvent::Partial { text }) =
-                (&self.listener, &event)
-            {
-                listener.partial(&self.channel, text, clock_ms());
+            if let dictation_contract::TranscriptEvent::Partial { text } = &event {
+                if let Some(listener) = &self.listener {
+                    listener.partial(&self.channel, text, clock_ms());
+                }
+                if let Some(activity) = &self.activity {
+                    activity.tell(Happening::Heard);
+                }
             }
             turns.extend(self.assembler.push(event));
         }
@@ -279,10 +287,15 @@ impl Recorder {
         if let Some(listener) = &self.listener {
             listener.turn(&self.channel, &turn.text, clock_ms());
         }
-        if let Some(utterance) = record(&self.info, turn)
-            && let Err(error) = self.journal.append(utterance)
-        {
-            log(&error.to_string());
+        if let Some(utterance) = record(&self.info, turn) {
+            match self.journal.append(utterance) {
+                Ok(_) => {
+                    if let Some(activity) = &self.activity {
+                        activity.tell(Happening::Committed);
+                    }
+                }
+                Err(error) => log(&error.to_string()),
+            }
         }
     }
 
@@ -411,8 +424,18 @@ impl Voice {
             .name("voice-controller".to_owned())
             .spawn(move || control(&shared, &stopped));
         match spawned {
-            Ok(thread) => *running = Some(Running { stop, thread }),
+            Ok(thread) => {
+                *running = Some(Running { stop, thread });
+                drop(running);
+                self.tell(Happening::ListeningStarted);
+            }
             Err(error) => log(&error.to_string()),
+        }
+    }
+
+    fn tell(&self, happening: Happening) {
+        if let Some(activity) = &self.shared.ports.activity {
+            activity.tell(happening);
         }
     }
 
@@ -425,6 +448,7 @@ impl Voice {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(Running { stop, thread }) = running {
+            self.tell(Happening::ListeningStopped);
             stop.store(true, Ordering::Release);
             *self
                 .finishing
@@ -477,11 +501,13 @@ impl Voice {
     /// channel. The menu changes it, and the next channel poll follows it.
     /// `listener` hears the words of each channel as they come. `speaking` tells
     /// when the app's own speech plays, so the microphone does not take it for the user.
+    /// `activity` hears that words come and turns commit, for the satellite.
     pub fn product(
         places: &Locations,
         bluetooth_inputs: Arc<AtomicBool>,
         listener: Option<Arc<dyn Listener>>,
         speaking: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+        activity: Option<Arc<dyn ActivitySink>>,
     ) -> Result<Self, String> {
         std::fs::create_dir_all(&places.data_dir)
             .map_err(|e| format!("{}: {e}", places.data_dir.display()))?;
@@ -533,6 +559,7 @@ impl Voice {
                 retry_after: RETRY_AFTER,
             },
             speaking,
+            activity,
         }))
     }
 }
@@ -561,10 +588,13 @@ impl Locations {
         let macos = exe.parent().ok_or("the executable has no folder")?;
         let models = macos.join("../Resources/models");
         let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
-        Ok(Self {
-            data_dir: PathBuf::from(home)
+        let data_dir = crate::test_copy::data_dir(app_id).unwrap_or_else(|| {
+            PathBuf::from(home)
                 .join("Library/Application Support")
-                .join(app_id),
+                .join(app_id)
+        });
+        Ok(Self {
+            data_dir,
             worker: macos.join("asr-worker"),
             model: models.join("en-ru-uk.tzf.gz"),
             vad: models.join("silero_vad.onnx.gz"),
@@ -604,6 +634,7 @@ fn open(
         audio_samples: 0,
         speaking: ports.speaking.clone(),
         echo: Vec::new(),
+        activity: ports.activity.clone(),
     }));
     let mut source = (ports.source)(channel);
     let sink_recorder = Arc::clone(&recorder);
@@ -877,6 +908,7 @@ mod tests {
             listener,
             watch: idle(),
             speaking: None,
+            activity: None,
         })
     }
 
@@ -1003,6 +1035,7 @@ mod tests {
             listener: None,
             watch: idle(),
             speaking: None,
+            activity: None,
         });
         voice.start();
         let all = wait_for(journal.as_ref(), 1);
@@ -1056,6 +1089,7 @@ mod tests {
             listener: None,
             watch: idle(),
             speaking: None,
+            activity: None,
         });
         voice.start();
         let all = wait_for(journal.as_ref(), 2);
@@ -1120,6 +1154,7 @@ mod tests {
             listener,
             watch,
             speaking: None,
+            activity: None,
         });
         voice.start();
         let all = wait_for(journal.as_ref(), count);
@@ -1187,6 +1222,7 @@ mod tests {
                 retry_after: Duration::ZERO,
             },
             speaking: None,
+            activity: None,
         });
         voice.start();
         thread::sleep(Duration::from_millis(600));
@@ -1535,6 +1571,7 @@ mod tests {
             listener: Some(listener),
             watch: idle(),
             speaking: Some(speaking),
+            activity: None,
         });
         voice.start();
         // The last turn of a session comes when it ends, so wait for the session to run.
