@@ -46,7 +46,8 @@ deny = [
 ]
 
 [sources]
-# Crates come only from crates.io: no other registry and no git source.
+# Crates come from crates.io. The only git source is tinyasr, pinned to a rev: it has no releases.
 unknown-registry = "deny"
 unknown-git = "deny"
+allow-git = ["https://github.com/dkaraush/tinyasr"]
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]

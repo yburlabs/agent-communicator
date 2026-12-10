@@ -101,6 +101,13 @@ run = [
   "cargo test --doc --workspace --all-features --locked",
 ]
 
+[tasks."check:asr"]
+description = "Recognize Russian and English speech from `say` with the pinned model (cargo-nextest)"
+depends = ["models:fetch"]
+# check:test cannot run these tests: they need the models and the macOS voices.
+# They guard each update of the engine or the model.
+run = "cargo nextest run --package asr-worker --run-ignored only --locked"
+
 [tasks."check:arch"]
 description = "Check which crates may depend on which across modules (cargo-strata)"
 # Rules in strata.toml. --strict: a file that the parser cannot read is an error.
@@ -189,8 +196,34 @@ exit "$status"
 # The release order: app:bundle, app:notarize on the .app, app:dmg,
 # app:notarize on the .dmg, app:appcast. .github/workflows/release.yml runs it.
 
+[tasks."models:fetch"]
+description = "Download the pinned speech models to target/models/ and check their sha256 (models.toml)"
+# A file that already has the right sha256 is not downloaded again.
+run = '''
+set -eu
+mkdir -p target/models
+awk -F' = ' '
+  function flush() { if (file != "") print repo, rev, file, sha; file = "" }
+  /^\[\[model\]\]/ { flush() }
+  { gsub(/"/, "", $2) }
+  $1 == "repo" { repo = $2 }
+  $1 == "rev" { rev = $2 }
+  $1 == "file" { file = $2 }
+  $1 == "sha256" { sha = $2 }
+  END { flush() }
+' models.toml | while read -r repo rev file sha; do
+  dest="target/models/$(basename "$file")"
+  if ! echo "$sha  $dest" | shasum -a 256 -c - >/dev/null 2>&1; then
+    url="$(echo "$repo" | sed 's|https://github.com/|https://raw.githubusercontent.com/|')/$rev/$file"
+    curl --fail --silent --show-error --location --output "$dest" "$url"
+  fi
+  echo "$sha  $dest" | shasum -a 256 -c -
+done
+'''
+
 [tasks."app:bundle"]
-description = "Build the app bundle with its icon and Sparkle, and sign it: a release build with DEVELOPER_ID_IDENTITY, else a dev build"
+description = "Build the app bundle with its icon, Sparkle, the speech worker and the models, and sign it: a release build with DEVELOPER_ID_IDENTITY, else a dev build"
+depends = ["models:fetch"]
 # A plain Info.plist, actool, ditto and codesign need no bundler tool. The version
 # is APP_VERSION, which the release workflow takes from the tag; unset, it
 # is the workspace version. Sparkle compares CFBundleVersion.
@@ -201,6 +234,8 @@ description = "Build the app bundle with its icon and Sparkle, and sign it: a re
 # it has its own ledger and Sparkle settings, and it has no appcast, so it
 # never updates. A dev build never touches the user's release copy.
 # Sparkle's code is signed inside out, as its docs say: --deep signs wrongly.
+# The speech worker runs in the App Sandbox with no network and no files:
+# apps/asr-worker/worker.entitlements. The models come from models:fetch.
 # The app is not sandboxed, so Sparkle needs no entitlements. The app itself
 # gets audio-input from apps/app/app.entitlements: the hardened runtime blocks the microphone without it.
 run = '''
@@ -212,6 +247,11 @@ else
 fi
 version=${APP_VERSION:-$(cargo pkgid -p app | sed 's/.*[#@]//')}
 cargo build --release --locked -p app --bin agent-communicator
+# The App Sandbox starts a bare executable only if it holds an Info.plist with a
+# bundle id. cargo rustc passes the link flags to this crate alone, so no
+# dependency builds again.
+cargo rustc --release --locked -p asr-worker --bin asr-worker -- \
+  -C link-arg=-sectcreate -C link-arg=__TEXT -C link-arg=__info_plist -C link-arg=apps/asr-worker/Info.plist
 rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Frameworks" "$bundle/Contents/Resources"
 plist="$bundle/Contents/Info.plist"
@@ -234,6 +274,9 @@ xcrun actool apps/app/AppIcon.icon --compile "$bundle/Contents/Resources" \
   --output-partial-info-plist target/release/AppIcon.plist \
   --output-format human-readable-text --notices --warnings --errors
 cp target/release/agent-communicator "$bundle/Contents/MacOS/agent-communicator"
+cp target/release/asr-worker "$bundle/Contents/MacOS/asr-worker"
+mkdir -p "$bundle/Contents/Resources/models"
+cp target/models/* "$bundle/Contents/Resources/models/"
 sparkle="$bundle/Contents/Frameworks/Sparkle.framework"
 ditto "$(./bin/mise where github:sparkle-project/Sparkle)/Sparkle.framework" "$sparkle"
 identity="${DEVELOPER_ID_IDENTITY:--}"
@@ -249,6 +292,7 @@ sign --preserve-metadata=entitlements "$sparkle/Versions/B/XPCServices/Downloade
 sign "$sparkle/Versions/B/Autoupdate"
 sign "$sparkle/Versions/B/Updater.app"
 sign "$sparkle"
+sign --entitlements apps/asr-worker/worker.entitlements "$bundle/Contents/MacOS/asr-worker"
 sign --entitlements apps/app/app.entitlements "$bundle"
 codesign --verify --deep --strict "$bundle"
 echo "$bundle $version"

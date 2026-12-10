@@ -1,10 +1,13 @@
-# The speech models for the app. The PR that adds the asr-worker also makes
-# app:bundle copy each model to Contents/Resources/models/ and check its sha256.
-# `rev` is the tinyasr commit that holds the file: the repo has no tags. To
-# update a model, change rev, sha256 and size in one pull request.
+# The speech models for the app. `mise run models:fetch` downloads each file
+# to target/models/ and checks its sha256. app:bundle copies the files to
+# Contents/Resources/models/. `rev` is the tinyasr commit that holds the
+# file: the repo has no tags. To update a model, change rev, sha256 and size
+# in one pull request. Keep one `key = "value"` on each line: models:fetch
+# reads this file with awk.
 
 [[model]]
 engine = "tinyasr"
+role = "recognizer"
 name = "en-ru-uk"
 repo = "https://github.com/dkaraush/tinyasr"
 rev = "d3834d1ef2eaee087522bed93b2a01e93cf98518"
@@ -12,3 +15,15 @@ file = "models/en-ru-uk.tzf.gz"
 sha256 = "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53"
 size = 33400935
 license = "GPL-3.0"
+
+# Silero VAD, which tinyasr needs next to the recognizer.
+[[model]]
+engine = "tinyasr"
+role = "vad"
+name = "silero-vad"
+repo = "https://github.com/dkaraush/tinyasr"
+rev = "d3834d1ef2eaee087522bed93b2a01e93cf98518"
+file = "models/silero_vad.onnx.gz"
+sha256 = "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
+size = 1936861
+license = "MIT"
