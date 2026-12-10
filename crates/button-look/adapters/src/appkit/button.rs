@@ -849,6 +849,21 @@ impl FloatingButton {
         self.panel.isVisible()
     }
 
+    /// Makes the panel invisible to the user, for tests: it stays on screen
+    /// at alpha 0, and real mouse events pass through it. Synthetic events
+    /// go straight to the view, so they still work.
+    pub fn hide_from_user(&self) {
+        self.panel.setAlphaValue(0.0);
+        self.panel.setIgnoresMouseEvents(true);
+    }
+
+    /// Tells if the user cannot see or hit the panel, after
+    /// [`Self::hide_from_user`].
+    #[must_use]
+    pub fn is_hidden_from_user(&self) -> bool {
+        self.panel.alphaValue() == 0.0 && self.panel.ignoresMouseEvents()
+    }
+
     /// Gives the panel frame in screen points.
     #[must_use]
     pub fn frame(&self) -> NSRect {

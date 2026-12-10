@@ -11,13 +11,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use button_look::look_for;
-use button_look_adapters::FileLedger;
 use button_look_adapters::appkit;
+use button_look_adapters::{FileLedger, app_id};
 use button_look_contract::{LedgerError, LookKey};
 pub use looks::{LedgerLooks, PreviewLooks, fallback_look};
-
-/// The bundle id in `Info.plist`.
-const BUNDLE_ID: &str = "com.yburlabs.agent-communicator";
 
 /// The most serials that one snapshot run draws.
 const MAX_SNAPSHOT_SERIALS: u64 = 500;
@@ -38,9 +35,14 @@ pub trait Ledgers {
     ///
     /// Gives an error if the ledger cannot be read.
     fn read_key(&self) -> Result<Option<LookKey>, LedgerError>;
+
+    /// Gives the bundle id of the copy that holds the ledger, so a second
+    /// copy can bring that copy forward.
+    fn app_id(&self) -> String;
 }
 
-/// The ledger in the user's Application Support folder.
+/// The ledger of the running app id in the user's Application Support
+/// folder: a dev build and a release build each have their own.
 #[derive(Debug, Clone, Copy)]
 pub struct DefaultLedgers;
 
@@ -51,6 +53,10 @@ impl Ledgers for DefaultLedgers {
 
     fn read_key(&self) -> Result<Option<LookKey>, LedgerError> {
         FileLedger::read_default_key()
+    }
+
+    fn app_id(&self) -> String {
+        app_id()
     }
 }
 
@@ -71,6 +77,8 @@ pub fn run() -> ExitCode {
 /// - `--self-test`: drive the real panel with synthetic mouse events and
 ///   check each state, with a ledger in a new temporary folder. It fails if
 ///   a check fails.
+/// - `--self-test --invisible`: the same, with the panel invisible to the
+///   user, for tests.
 /// - `--snapshot <dir>`: draw the rest, hover and after-click states.
 /// - `--snapshot <dir> --serials A..B`: draw the rest and hover states of
 ///   serials A up to B, without B, with the ledger key. The ledger does not
@@ -79,7 +87,8 @@ pub fn run_with(args: &[String], ledgers: &dyn Ledgers) -> ExitCode {
     let result = match args {
         [] => show_button(ledgers, false),
         [flag] if flag == "--trace" => show_button(ledgers, true),
-        [flag] if flag == "--self-test" => self_test(),
+        [flag] if flag == "--self-test" => self_test(true),
+        [flag, mode] if flag == "--self-test" && mode == "--invisible" => self_test(false),
         [flag, dir] if flag == "--snapshot" => {
             let key = looks::preview_key(ledgers.read_key());
             appkit::snapshot(Box::new(PreviewLooks::new(key, 0)), Path::new(dir)).map(lines)
@@ -92,7 +101,7 @@ pub fn run_with(args: &[String], ledgers: &dyn Ledgers) -> ExitCode {
             })
         }
         _ => Err(
-            "usage: agent-communicator [--trace | --self-test | --snapshot <dir> [--serials A..B]]"
+            "usage: agent-communicator [--trace | --self-test [--invisible] | --snapshot <dir> [--serials A..B]]"
                 .to_owned(),
         ),
     };
@@ -105,7 +114,7 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
     let ledger = ledgers.open();
     if matches!(ledger, Err(LedgerError::InUse)) {
         // One copy shows the button and gives the serials: hand over to it.
-        let found = appkit::bring_forward(BUNDLE_ID);
+        let found = appkit::bring_forward(&ledgers.app_id());
         looks::log(&format!(
             "another copy runs, so this one ends (brought forward: {found})"
         ));
@@ -123,14 +132,15 @@ fn lines(paths: Vec<PathBuf>) -> Vec<String> {
 }
 
 /// Runs the self-test with a ledger in a new temporary folder, so the real
-/// ledger does not move. Gives the report lines, or all of them on a failure.
-fn self_test() -> Result<Vec<String>, String> {
+/// ledger does not move. The user sees the panel only if `seen`. Gives the
+/// report lines, or all of them on a failure.
+fn self_test(seen: bool) -> Result<Vec<String>, String> {
     let folder = std::env::temp_dir().join(format!(
         "agent-communicator-self-test-{}",
         std::process::id()
     ));
     let ledger = FileLedger::open(&folder).map_err(|error| error.to_string())?;
-    let outcome = appkit::self_test(Box::new(LedgerLooks::new(Ok(ledger))));
+    let outcome = appkit::self_test(Box::new(LedgerLooks::new(Ok(ledger))), seen);
     // A leftover temporary folder is harmless, so a failed removal is no error.
     let _ignored: std::io::Result<()> = std::fs::remove_dir_all(&folder);
     let report = outcome?;

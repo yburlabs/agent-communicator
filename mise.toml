@@ -190,23 +190,42 @@ exit "$status"
 # app:notarize on the .dmg, app:appcast. .github/workflows/release.yml runs it.
 
 [tasks."app:bundle"]
-description = "Build target/release/AgentCommunicator.app with its icon and Sparkle, and sign it"
+description = "Build the app bundle with its icon and Sparkle, and sign it: a release build with DEVELOPER_ID_IDENTITY, else a dev build"
 # A plain Info.plist, actool, ditto and codesign need no bundler tool. The version
 # is APP_VERSION, which the release workflow takes from the tag; unset, it
 # is the workspace version. Sparkle compares CFBundleVersion.
-# DEVELOPER_ID_IDENTITY picks the signing identity; unset, it signs ad hoc.
+# DEVELOPER_ID_IDENTITY picks the signing identity and the build kind. Set, as
+# in the release workflow, it builds target/release/AgentCommunicator.app with
+# the release bundle id. Unset, it signs ad hoc and builds
+# target/release/AgentCommunicator Dev.app: the bundle id ends in .dev, so
+# it has its own ledger and Sparkle settings, and it has no appcast, so it
+# never updates. A dev build never touches the user's release copy.
 # Sparkle's code is signed inside out, as its docs say: --deep signs wrongly.
 # No entitlements: the app is not sandboxed, and Sparkle needs none then.
 run = '''
 set -eu
-bundle=target/release/AgentCommunicator.app
+if [ -n "${DEVELOPER_ID_IDENTITY:-}" ]; then
+  bundle=target/release/AgentCommunicator.app
+else
+  bundle="target/release/AgentCommunicator Dev.app"
+fi
 version=${APP_VERSION:-$(cargo pkgid -p app | sed 's/.*[#@]//')}
 cargo build --release --locked -p app --bin agent-communicator
 rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Frameworks" "$bundle/Contents/Resources"
-plutil -convert xml1 -o "$bundle/Contents/Info.plist" apps/app/Info.plist
-plutil -insert CFBundleShortVersionString -string "$version" "$bundle/Contents/Info.plist"
-plutil -insert CFBundleVersion -string "$version" "$bundle/Contents/Info.plist"
+plist="$bundle/Contents/Info.plist"
+plutil -convert xml1 -o "$plist" apps/app/Info.plist
+plutil -insert CFBundleShortVersionString -string "$version" "$plist"
+plutil -insert CFBundleVersion -string "$version" "$plist"
+if [ -z "${DEVELOPER_ID_IDENTITY:-}" ]; then
+  plutil -replace CFBundleIdentifier -string com.yburlabs.agent-communicator.dev "$plist"
+  plutil -replace CFBundleName -string "AgentCommunicator Dev" "$plist"
+  plutil -replace CFBundleDisplayName -string "AgentCommunicator Dev" "$plist"
+  # With no SUFeedURL, Sparkle does not start, so the app has no update menu item.
+  plutil -replace SUEnableAutomaticChecks -bool NO "$plist"
+  plutil -remove SUFeedURL "$plist"
+  plutil -remove SUScheduledCheckInterval "$plist"
+fi
 # actool compiles the Icon Composer bundle into Assets.car, the Liquid Glass
 # icon, and AppIcon.icns, the flat fallback. Info.plist names both.
 xcrun actool apps/app/AppIcon.icon --compile "$bundle/Contents/Resources" \
@@ -242,7 +261,7 @@ run = '''
 set -eu
 bundle=target/release/AgentCommunicator.app
 if [ ! -d "$bundle" ]; then
-  echo "$bundle does not exist → run: mise run app:bundle" >&2
+  echo "$bundle does not exist → run app:bundle with DEVELOPER_ID_IDENTITY set" >&2
   exit 1
 fi
 version=$(plutil -extract CFBundleShortVersionString raw "$bundle/Contents/Info.plist")
@@ -296,33 +315,49 @@ printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | generate_appcast --ed-key-file - \
 
 [tasks."app:install"]
 description = "Bundle the app, install it as /Applications/AgentCommunicator.app and restart it"
-# Computer use trusts this bundle id, so keep the path and the id as they are.
+# The user runs the release app from /Applications, so this task never
+# touches it: it installs and restarts only the dev copy in ~/Applications.
+# Computer use needs access to "AgentCommunicator Dev", the dev bundle id.
 depends = ["app:bundle"]
 run = '''
 set -eu
-bundle=/Applications/AgentCommunicator.app
-# Quit this user's running copy first, so open starts the new build.
+if [ -n "${DEVELOPER_ID_IDENTITY:-}" ]; then
+  echo "app:install installs only a dev build → unset DEVELOPER_ID_IDENTITY" >&2
+  exit 1
+fi
+bundle="$HOME/Applications/AgentCommunicator Dev.app"
+exe="$bundle/Contents/MacOS/agent-communicator"
 user=$(id -u)
-pkill -x -U "$user" agent-communicator || true
+# The pids of this user's dev copy: its executable is in $bundle. A copy
+# from another path, such as /Applications, never matches.
+dev_pids() {
+  for pid in $(pgrep -U "$user" -f agent-communicator || true); do
+    if [ "$(ps -o comm= -p "$pid" || true)" = "$exe" ]; then echo "$pid"; fi
+  done
+}
+# Quit the running dev copy first, so open starts the new build.
+pids=$(dev_pids)
+if [ -n "$pids" ]; then kill $pids || true; fi
 tries=50
-while pgrep -x -U "$user" agent-communicator >/dev/null; do
+while [ -n "$(dev_pids)" ]; do
   tries=$((tries - 1))
   if [ "$tries" -eq 0 ]; then
-    echo "agent-communicator did not quit within 5 s" >&2
+    echo "the dev copy did not quit within 5 s" >&2
     exit 1
   fi
   sleep 0.1
 done
+mkdir -p "$HOME/Applications"
 # A fresh copy: ditto into an old bundle would keep its stale files.
 rm -rf "$bundle"
-ditto target/release/AgentCommunicator.app "$bundle"
+ditto "target/release/AgentCommunicator Dev.app" "$bundle"
 open "$bundle"
 '''
 
 [tasks."app:self-test"]
 description = "Drive the real panel with synthetic mouse events and check each state"
-# Not part of check: it needs a logged-in screen. The it tests run the same
-# panel code in CI.
+# Not part of check: it needs a logged-in screen, and it shows the panel. The
+# it tests run the same panel code with --invisible, so a test run shows nothing.
 run = "cargo run --release --locked -p app --bin agent-communicator -- --self-test"
 
 # ---------------------------------------------------------------- new
