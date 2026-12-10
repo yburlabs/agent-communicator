@@ -37,6 +37,9 @@ pub struct VoiceSource {
     pub model: PathBuf,
     /// More files of the voice, with the names that the engine knows them by.
     pub extra: Vec<(String, PathBuf)>,
+    /// The engine reads the files from the disk itself, so the app sends the
+    /// path of the folder of `config`, not the bytes of any file.
+    pub by_path: bool,
 }
 
 fn file_name(path: &str) -> &str {
@@ -66,6 +69,7 @@ pub fn parse_voices(text: &str, models_dir: &Path) -> Result<Vec<VoiceSource>, S
             config: models_dir.join(file_name(&config.file)),
             model: models_dir.join(file_name(&entry.file)),
             extra: Vec::new(),
+            by_path: false,
         });
     }
     Ok(voices)

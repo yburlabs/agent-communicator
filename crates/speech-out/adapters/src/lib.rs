@@ -20,7 +20,7 @@ mod switch;
 pub use apple::AppleSpeaker;
 pub use catalog::{VoiceSource, load_voices, parse_voices};
 pub use extra::{ExtraSpeaker, Files, PackSpeaker, PackSpec};
-pub use packs::{Pack, PackState, Packs};
+pub use packs::{Pack, PackState, Packs, RemoteFile, Source};
 pub use serve::{VoiceHost, serve};
 pub use speaker::{ProcessSpeaker, SpeakerConfig};
 pub use switch::{ChoiceStore, EngineSwitch};

@@ -20,7 +20,9 @@ use speech_out::{language_base, voice_for};
 use speech_out_contract::{Speaker, SpeechError, SpeechEvent, SpeechHandler};
 
 use crate::catalog::VoiceSource;
-use crate::framing::{Reply, Request, read_reply, write_load_from_files, write_request};
+use crate::framing::{
+    Reply, Request, VoiceFiles, read_reply, write_load_from_files, write_request,
+};
 use crate::playback::{Command as Play, Playback};
 
 /// How long the worker stays after the last speech.
@@ -200,14 +202,28 @@ impl Supervisor {
             .worker
             .as_mut()
             .ok_or_else(|| SpeechError::Failed("no worker".to_owned()))?;
-        write_load_from_files(
-            &mut worker.stdin,
-            language,
-            voice,
-            &source.config,
-            &source.model,
-            &source.extra,
-        )
+        if source.by_path {
+            let folder = source.config.parent().unwrap_or(&source.config);
+            write_request(
+                &mut worker.stdin,
+                &Request::Load(VoiceFiles {
+                    language: language.to_owned(),
+                    config: folder.to_string_lossy().into_owned().into_bytes(),
+                    model: Vec::new(),
+                    voice: voice.to_owned(),
+                    extra: Vec::new(),
+                }),
+            )
+        } else {
+            write_load_from_files(
+                &mut worker.stdin,
+                language,
+                voice,
+                &source.config,
+                &source.model,
+                &source.extra,
+            )
+        }
         .and_then(|()| worker.stdin.flush())
         .map_err(|e| SpeechError::Failed(e.to_string()))?;
         worker.loaded.insert(language.to_owned(), voice.to_owned());
