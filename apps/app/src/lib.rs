@@ -4,6 +4,7 @@
 //! `main.rs` only calls [`run`], so tests can run the whole product through
 //! [`run_with`].
 
+mod commands;
 mod connect;
 mod feed;
 mod looks;
@@ -145,13 +146,17 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         return Ok(Vec::new());
     }
     let app_id = ledgers.app_id();
-    let voice = open_voice(&app_id);
+    let commands = commands::for_app(&app_id);
+    let voice = open_voice(&app_id, commands.as_ref().map(|c| Arc::clone(&c.listener)));
     let notes = open_notes(&app_id);
     let data_dir = Locations::bundle(&app_id).map(|places| places.data_dir);
     let setup: Box<dyn FnOnce(&appkit::FloatingButton)> = Box::new(move |button| {
         // Each item goes to the top of the menu, so the last one added is first.
         if let Some(connect) = connect::menu(&app_id) {
             button.add_action_menu(connect);
+        }
+        if let Some(commands) = commands {
+            button.add_text_menu(commands.city_menu);
         }
         if let Some(voice) = voice {
             wire_voice(button, voice);
@@ -242,7 +247,10 @@ fn open_notes(app_id: &str) -> Option<Rc<notes_agent::NoteAgent>> {
 
 /// Opens voice input in the app bundle. Without it the button still works,
 /// so a failure only logs.
-fn open_voice(app_id: &str) -> Option<VoiceParts> {
+fn open_voice(
+    app_id: &str,
+    listener: Option<Arc<dyn voice_commands_contract::Listener>>,
+) -> Option<VoiceParts> {
     let places = match Locations::bundle(app_id) {
         Ok(places) => places,
         Err(error) => {
@@ -252,7 +260,7 @@ fn open_voice(app_id: &str) -> Option<VoiceParts> {
     };
     let bluetooth_file = places.data_dir.join("bluetooth-input");
     let bluetooth = Arc::new(AtomicBool::new(load_flag(&bluetooth_file)));
-    match Voice::product(&places, Arc::clone(&bluetooth)) {
+    match Voice::product(&places, Arc::clone(&bluetooth), listener) {
         Ok(voice) => Some(VoiceParts {
             voice: Rc::new(voice),
             bluetooth,

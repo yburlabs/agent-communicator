@@ -52,6 +52,8 @@ objc2-app-kit = {
     "NSResponder",
     "NSRunningApplication",
     "NSScreen",
+    "NSText",
+    "NSTextField",
     "NSTrackingArea",
     "NSView",
     "NSWindow",
