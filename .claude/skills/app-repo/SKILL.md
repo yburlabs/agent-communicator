@@ -21,16 +21,25 @@ Run these steps from the `rust-bootstrap` folder.
 4. Run `git init -b main`, `mise trust` and `./bin/mise install`.
 5. Run `mise run check`. Fix every failure before you go on.
 6. Commit everything with the message `Create <name> from rust-bootstrap`.
-7. Run `gh repo create yburlabs/<name> --private --source . --push`. Use
+7. Run `gh repo create yburlabs/<name> --private --source .`. Use
    `--public` if the user chose a public repo.
-8. Set the merge settings:
-   `gh repo edit --enable-squash-merge --enable-merge-commit=false
-   --enable-rebase-merge=false --delete-branch-on-merge`.
-9. Create the label:
-   `gh label create harness-approved --color D93F0B --description "The
-   user approved the harness changes in this pull request"`.
-10. Protect `main`:
+8. Run `git remote set-url origin
+   https://github.com/yburlabs/<name>.git`. HTTPS uses the `gh` login, so
+   the push needs no SSH key.
+9. Run `git push -u origin main`. If the push fails, stop and fix it. The
+   protection of `main` rejects a first push, so protect `main` only after
+   this push.
+10. Set the merge settings:
+    `gh repo edit --enable-squash-merge --enable-merge-commit=false
+    --enable-rebase-merge=false --delete-branch-on-merge`.
+11. Create the label:
+    `gh label create harness-approved --color D93F0B --description "The
+    user approved the harness changes in this pull request"`.
+12. Protect `main`:
     `gh api repos/yburlabs/<name>/rulesets --input .github/rulesets/main.json`.
+
+Run each step as its own command, so that a failed step stops the steps
+after it.
 
 ## Update the harness in an app repo
 
