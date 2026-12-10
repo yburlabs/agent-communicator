@@ -14,6 +14,7 @@ mod looks;
 mod mcp;
 mod notes_agent;
 mod speech;
+mod test_copy;
 mod voice;
 mod voice_log;
 mod voice_menu;
@@ -66,11 +67,15 @@ pub struct DefaultLedgers;
 
 impl Ledgers for DefaultLedgers {
     fn open(&self) -> Result<FileLedger, LedgerError> {
-        FileLedger::open_default()
+        // A test copy has a ledger of its own, so it never hands over.
+        test_copy::data_dir(&app_id())
+            .map_or_else(FileLedger::open_default, |dir| FileLedger::open(&dir))
     }
 
     fn read_key(&self) -> Result<Option<LookKey>, LedgerError> {
-        FileLedger::read_default_key()
+        test_copy::data_dir(&app_id()).map_or_else(FileLedger::read_default_key, |dir| {
+            FileLedger::read_key(&dir)
+        })
     }
 
     fn app_id(&self) -> String {
@@ -192,6 +197,10 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         voice_menu::menu(switch, speaker, downloads.as_ref())
     });
     let setup: Box<dyn FnOnce(&appkit::FloatingButton)> = Box::new(move |button| {
+        // A test copy runs beside the user's copy, which the user sees.
+        if test_copy::is_test_copy() {
+            button.hide_from_user();
+        }
         // Each item goes to the top of the menu, so the last one added is first.
         if let Some(connect) = connect::menu(&app_id) {
             button.add_action_menu(connect);

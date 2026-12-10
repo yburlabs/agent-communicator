@@ -30,6 +30,7 @@ pub(crate) fn is_dev(data_dir: &Path) -> bool {
     data_dir
         .file_name()
         .is_some_and(|name| name.to_string_lossy().ends_with(".dev"))
+        || crate::test_copy::is_test_data(data_dir)
 }
 
 /// Start the log in the data folder, in the dev app only.

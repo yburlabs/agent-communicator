@@ -588,10 +588,13 @@ impl Locations {
         let macos = exe.parent().ok_or("the executable has no folder")?;
         let models = macos.join("../Resources/models");
         let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
-        Ok(Self {
-            data_dir: PathBuf::from(home)
+        let data_dir = crate::test_copy::data_dir(app_id).unwrap_or_else(|| {
+            PathBuf::from(home)
                 .join("Library/Application Support")
-                .join(app_id),
+                .join(app_id)
+        });
+        Ok(Self {
+            data_dir,
             worker: macos.join("asr-worker"),
             model: models.join("en-ru-uk.tzf.gz"),
             vad: models.join("silero_vad.onnx.gz"),

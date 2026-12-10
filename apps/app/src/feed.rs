@@ -81,6 +81,10 @@ pub(crate) fn wire(
         },
     ));
     attach(button, &panel);
+    let test_copy = crate::test_copy::is_test_copy();
+    if test_copy {
+        panel.set_invisible();
+    }
     relay.connect(panel.sink(Box::new(|happening, change| {
         voice_log::trace(&format!(
             "activity {} -> held {} mood {:?} trouble {} cues {:?}",
@@ -101,6 +105,10 @@ pub(crate) fn wire(
         shortcut_key: SHORTCUT_KEY.to_owned(),
         action: Box::new(move || menu.open()),
     });
+    // The user's copy owns the shortcut.
+    if test_copy {
+        return;
+    }
     let shortcut = Rc::clone(&panel);
     if let Err(error) = register_shortcut(Box::new(move || shortcut.open())) {
         looks::log(&format!("the notes feed shortcut is off: {error}"));
