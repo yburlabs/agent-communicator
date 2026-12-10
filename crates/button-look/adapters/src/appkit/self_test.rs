@@ -81,6 +81,9 @@ pub fn self_test(source: Box<dyn LookSource>, seen: bool) -> Result<Report, Stri
     let before = button.state();
     view.mouseDown(&*mouse(NSEventType::LeftMouseDown, center)?);
     view.mouseUp(&*mouse(NSEventType::LeftMouseUp, center)?);
+    // Count the particles before the run loop commits them: a session with
+    // no display, such as a background login, ends the burst at the commit.
+    let particles = button.burst_particles();
     pump(Duration::from_millis(100));
     let after = button.state();
     report.check(
@@ -92,8 +95,8 @@ pub fn self_test(source: Box<dyn LookSource>, seen: bool) -> Result<Report, Stri
         &format!("click: symbol {} -> {}", before.symbol, after.symbol),
     );
     report.check(
-        (20..=40).contains(&after.particles),
-        &format!("click: a burst of {} particles", after.particles),
+        (20..=40).contains(&particles),
+        &format!("click: a burst of {particles} particles"),
     );
 
     let start = button.frame().origin;

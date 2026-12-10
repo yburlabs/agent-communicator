@@ -4,8 +4,9 @@
 //! At rest the glass is clear and half transparent, with the rest stops as
 //! a faint tint. On hover it turns regular, fades to the opaque hover
 //! stops, scales with a spring, plays the symbol effect once and runs the
-//! loops. A click fires a particle burst and shows the
-//! next look. Reduce Motion leaves only 0.2 s crossfades. A drag moves the panel. A right-click opens a menu.
+//! loops. A click fires a particle burst and shows the next look. Reduce
+//! Motion leaves only 0.2 s crossfades. A drag moves the panel. A
+//! right-click opens a menu.
 #![expect(
     unsafe_code,
     reason = "an NSView subclass, its menu and its init have no safe binding"
@@ -220,7 +221,6 @@ pub(crate) struct ButtonState {
     pub(crate) serial: u64,
     pub(crate) symbol: &'static str,
     pub(crate) has_image: bool,
-    pub(crate) particles: usize,
     pub(crate) loops: usize,
 }
 
@@ -969,7 +969,6 @@ impl FloatingButton {
             serial: look.serial,
             symbol: look.glyph.symbol,
             has_image: self.has_symbol_image(),
-            particles: self.burst_particles(),
             loops: self.running_loops(),
         }
     }
