@@ -1,0 +1,11 @@
+[package]
+name = "speech-out-adapters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The I/O of the speech-out module: trait implementations"
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
