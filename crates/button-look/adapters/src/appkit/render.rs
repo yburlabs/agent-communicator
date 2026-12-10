@@ -273,6 +273,7 @@ fn sway(
     animation.setDuration(half);
     animation.setAutoreverses(true);
     animation.setRepeatCount(f32::INFINITY);
+    keep_until_stopped(&animation);
     animation.setTimeOffset(half / 2.0);
     animation.setTimingFunction(Some(&ease("in-out")));
     animation.setAdditive(additive);
@@ -294,7 +295,15 @@ fn keyframes(
     animation.setTimingFunctions(Some(&NSArray::from_retained_slice(&eases)));
     animation.setDuration(period_s.max(1.0));
     animation.setRepeatCount(f32::INFINITY);
+    keep_until_stopped(&animation);
     animation
+}
+
+/// Keeps a loop on its layer until [`stop_loops`] removes it. A session
+/// with no display, such as a background login, completes every animation
+/// at once, and a removed loop would leave the hover with no loops.
+fn keep_until_stopped(animation: &CAAnimation) {
+    animation.setRemovedOnCompletion(false);
 }
 
 fn object<T: objc2::Message>(value: Retained<T>) -> Retained<AnyObject> {
@@ -598,4 +607,23 @@ pub(crate) fn animation_keys(layer: &CALayer) -> Vec<String> {
     layer
         .animationKeys()
         .map_or_default(|keys| keys.iter().map(|key| key.to_string()).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2_foundation::{NSNumber, ns_string};
+
+    use super::{keyframes, object, sway};
+
+    /// A session with no display, such as the CI login in the background,
+    /// completes every animation at its first commit. A loop must stay.
+    #[test]
+    fn loops_stay_when_core_animation_completes_them() {
+        let (low, high) = (NSNumber::new_f64(-1.0), NSNumber::new_f64(1.0));
+        let swaying = sway(ns_string!("opacity"), &low, &high, 2.0, false);
+        let values = [object(low), object(high)];
+        let looping = keyframes(ns_string!("opacity"), &values, 2.0);
+        assert!(!swaying.isRemovedOnCompletion());
+        assert!(!looping.isRemovedOnCompletion());
+    }
 }
