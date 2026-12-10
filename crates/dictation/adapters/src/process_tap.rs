@@ -11,6 +11,8 @@
 )]
 
 use std::collections::BTreeMap;
+use std::ffi::c_void;
+use std::io::Write;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -20,17 +22,19 @@ use objc2::{AnyThread, Message};
 use objc2_core_audio::{
     AudioHardwareCreateAggregateDevice, AudioHardwareCreateProcessTap,
     AudioHardwareDestroyAggregateDevice, AudioHardwareDestroyProcessTap, AudioObjectID,
-    CATapDescription, CATapMuteBehavior, kAudioAggregateDeviceIsPrivateKey,
-    kAudioAggregateDeviceNameKey, kAudioAggregateDeviceTapAutoStartKey,
-    kAudioAggregateDeviceTapListKey, kAudioAggregateDeviceUIDKey,
-    kAudioHardwarePropertyProcessObjectList, kAudioProcessPropertyBundleID,
-    kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
-    kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey,
+    AudioObjectSetPropertyData, CATapDescription, CATapMuteBehavior,
+    kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceNameKey,
+    kAudioAggregateDeviceTapAutoStartKey, kAudioAggregateDeviceTapListKey,
+    kAudioAggregateDeviceUIDKey, kAudioDevicePropertyNominalSampleRate,
+    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyProcessObjectList,
+    kAudioObjectSystemObject, kAudioProcessPropertyBundleID, kAudioProcessPropertyIsRunningOutput,
+    kAudioProcessPropertyPID, kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey,
+    kAudioTapPropertyFormat,
 };
 use objc2_core_foundation::CFDictionary;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 
-use crate::transport::{object_list, read, text};
+use crate::transport::{address, object_list, read, text};
 
 /// An app that plays sound now.
 #[derive(Debug, PartialEq, Eq)]
@@ -74,6 +78,61 @@ pub(crate) fn objects_of(bundle: &str) -> Vec<AudioObjectID> {
         .map_or_default(|app| app.objects)
 }
 
+/// The `AudioStreamBasicDescription` of a tap: the rate comes first.
+#[repr(C)]
+#[derive(Default)]
+struct StreamFormat {
+    rate: f64,
+    rest: [u32; 8],
+}
+
+/// The sample rate that a Core Audio object runs at, in Hz.
+fn nominal_rate(device: AudioObjectID) -> Option<f64> {
+    // SAFETY: the nominal rate is an `f64`.
+    unsafe { read(device, kAudioDevicePropertyNominalSampleRate) }
+}
+
+/// The sample rate that a tap delivers, in Hz.
+fn tap_rate(tap: AudioObjectID) -> Option<f64> {
+    // SAFETY: the format of a tap is an `AudioStreamBasicDescription`.
+    let format: Option<StreamFormat> = unsafe { read(tap, kAudioTapPropertyFormat) };
+    format.map(|f| f.rate)
+}
+
+/// The device that plays the sound of the system now.
+fn default_output() -> Option<AudioObjectID> {
+    let system = AudioObjectID::try_from(kAudioObjectSystemObject).ok()?;
+    // SAFETY: the default output device is an `AudioObjectID`.
+    unsafe { read(system, kAudioHardwarePropertyDefaultOutputDevice) }
+}
+
+/// Set the rate of `device` to `rate`. Returns whether Core Audio accepted it.
+fn set_rate(device: AudioObjectID, rate: f64) -> bool {
+    let property = address(kAudioDevicePropertyNominalSampleRate);
+    let Ok(size) = u32::try_from(size_of::<f64>()) else {
+        return false;
+    };
+    // SAFETY: the pointers refer to live locals, and the property is an `f64`.
+    let status = unsafe {
+        AudioObjectSetPropertyData(
+            device,
+            NonNull::from(&property),
+            0,
+            std::ptr::null::<c_void>(),
+            size,
+            NonNull::from(&rate).cast(),
+        )
+    };
+    status == 0
+}
+
+/// One line of the log that tells what the tap did to the sound. The user
+/// heard a tapped video get louder and worse, so each tap writes its rates.
+fn note(message: &str) {
+    // Nothing more can be done if stderr is closed.
+    let _ignored: std::io::Result<()> = writeln!(std::io::stderr(), "tap: {message}");
+}
+
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 fn any<T: Message>(object: Retained<T>) -> Retained<AnyObject> {
@@ -95,6 +154,8 @@ pub(crate) struct ProcessTap {
     tap: AudioObjectID,
     aggregate: AudioObjectID,
     uid: String,
+    /// The rate of the output device before the tap, to compare at the end.
+    output_rate: Option<f64>,
 }
 
 impl ProcessTap {
@@ -161,6 +222,7 @@ impl ProcessTap {
                 any(NSNumber::new_bool(true)),
             ),
         ]);
+        let output_rate = default_output().and_then(nominal_rate);
         let mut aggregate: AudioObjectID = 0;
         // SAFETY: an `NSDictionary` is toll-free bridged to `CFDictionary`, and
         // the out pointer refers to a live local.
@@ -173,10 +235,22 @@ impl ProcessTap {
             unsafe { AudioHardwareDestroyProcessTap(tap) };
             return Err(format!("aggregate device failed with status {status}"));
         }
+        // The aggregate has no clock of its own, so it must run at the rate of the
+        // tap. A mismatch makes Core Audio convert the rate of the played sound.
+        let wanted = tap_rate(tap);
+        let found = nominal_rate(aggregate);
+        let pinned = match (wanted, found) {
+            (Some(w), Some(f)) if (w - f).abs() > 0.5 => set_rate(aggregate, w),
+            _ => false,
+        };
+        note(&format!(
+            "open: tap {wanted:?} Hz, aggregate {found:?} Hz (pinned: {pinned}), output {output_rate:?} Hz"
+        ));
         Ok(Self {
             tap,
             aggregate,
             uid,
+            output_rate,
         })
     }
 }
@@ -187,6 +261,12 @@ fn to_str(key: &'static std::ffi::CStr) -> &'static str {
 
 impl Drop for ProcessTap {
     fn drop(&mut self) {
+        note(&format!(
+            "close: aggregate {:?} Hz, output {:?} Hz, before the tap {:?} Hz",
+            nominal_rate(self.aggregate),
+            default_output().and_then(nominal_rate),
+            self.output_rate
+        ));
         // SAFETY: both objects belong to this value. A failed destroy leaves nothing to do.
         unsafe {
             AudioHardwareDestroyAggregateDevice(self.aggregate);
