@@ -23,6 +23,21 @@ public contract crate. Before you add or change a crate, read
 
 Create a module only with the `new-module` skill, never by hand.
 
+## Build and release the app
+
+- To test the app on this Mac, run `mise run app:install`. It runs
+  `app:bundle` and copies `target/release/AgentCommunicator.app` to
+  `/Applications`.
+- The workspace version in the root `Cargo.toml` is the app version.
+  `app:bundle` writes it to `CFBundleShortVersionString` and
+  `CFBundleVersion`.
+- To release, raise the workspace version in a pull request. After the
+  merge, push the tag `v<version>` on `main`.
+- The `release` workflow signs, notarizes and staples the app and the DMG.
+  It then publishes the DMG and `appcast.xml` as a GitHub release.
+- Never reuse a version: Sparkle offers an update only for a higher
+  `CFBundleVersion`.
+
 ## Done means checked
 
 - Work is done only when `mise run check` passes.

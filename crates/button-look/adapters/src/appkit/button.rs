@@ -43,7 +43,7 @@ use super::LookSource;
 use super::geometry::{
     GLASS_INSET, GLASS_SIDE, PANEL_SIDE, dragged_origin, is_drag, resting_origin,
 };
-use super::menu::context_menu;
+use super::menu::{add_check_for_updates, context_menu};
 use super::render::{
     Burst, LoopTargets, animation_keys, aura_layer, burst, burst_size, end_symbol_effects,
     fade_opacity, gradient_layer, jump_to, ns_color, paint_aura, paint_gradient, paint_shadow,
@@ -52,6 +52,7 @@ use super::render::{
 };
 use super::style::{SYMBOL_POINT_SIZE, burst_shape};
 use super::trace;
+use super::updater::Updates;
 
 /// The panel title, for assistive apps and window lists. It stays hidden.
 const PANEL_TITLE: &str = "AgentCommunicator";
@@ -995,6 +996,13 @@ impl FloatingButton {
     #[must_use]
     pub fn burst_particles(&self) -> usize {
         burst_size(&self.view.ivars().particles)
+    }
+
+    /// Puts "Check for Updates…" at the top of the right-click menu.
+    pub(crate) fn add_check_for_updates(&self, updates: &Updates) {
+        if let Some(menu) = self.view.menu() {
+            add_check_for_updates(self.view.mtm(), &menu, updates);
+        }
     }
 
     /// Tells if a right-click opens a menu.
