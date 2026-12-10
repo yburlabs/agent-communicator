@@ -52,10 +52,13 @@ pub struct RestartPolicy {
 }
 
 impl Default for RestartPolicy {
+    // Measured: the fixed prefix is 4.2k tokens, and each batch adds 2k to 3k.
+    // Old batches are useless (the notes are in the database), but each new
+    // batch pays to read them, so a short run is cheaper than a long one.
     fn default() -> Self {
         Self {
-            max_batches: 20,
-            token_budget: 150_000,
+            max_batches: 10,
+            token_budget: 20_000,
             max_age_ms: 30 * 60 * 1_000,
         }
     }
@@ -225,8 +228,8 @@ mod tests {
     fn a_run_ends_on_any_limit() {
         let policy = RestartPolicy::default();
         assert!(!policy.restart(1, 1_000, 1_000), "fresh");
-        assert!(policy.restart(20, 0, 0), "batches");
-        assert!(policy.restart(0, 150_000, 0), "tokens");
+        assert!(policy.restart(10, 0, 0), "batches");
+        assert!(policy.restart(0, 20_000, 0), "tokens");
         assert!(policy.restart(0, 0, 30 * 60 * 1_000), "age");
     }
 

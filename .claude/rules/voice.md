@@ -70,13 +70,16 @@ login of the user and never handles a login or a token.
 - The right-click item "Заметки Claude" turns it on. The first time, an
   alert asks for consent. Claude never starts without it. The file
   `note-taker/switch.json` in the data folder holds the switch and the consent.
+- The prompt file replaces the default system prompt of Claude Code, which
+  is long and written for coding. The stable text comes first and the
+  consumer name last, so the cached prefix stays the same.
 - The app starts one long `claude -p` run with the model `haiku`. It sends
   one message for each batch of new turns, and the agent ends the batch with
   the tool `report_batch`. The app checks the report, then moves the cursor
   `note-taker`.
 - The agent can call only our MCP tools. It has no built-in tool and no
   `ack`. The working folder `note-taker/empty` is empty, so no project file loads.
-- The app starts a new run after 20 batches, 150 000 tokens of context or
+- The app starts a new run after 10 batches, 20 000 tokens of context or
   30 minutes. After a crash it waits 2 s, then longer. A rate limit pauses it.
 - Tests use stub scripts. Never run the real `claude` in a test.
 
