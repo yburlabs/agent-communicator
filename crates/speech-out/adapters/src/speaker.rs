@@ -5,7 +5,8 @@
 //! at the first speech and stops after it has been idle for a while, because
 //! the voices take a few hundred megabytes of memory.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::{BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -19,7 +20,7 @@ use speech_out::{language_base, voice_for};
 use speech_out_contract::{Speaker, SpeechError, SpeechEvent, SpeechHandler};
 
 use crate::catalog::VoiceSource;
-use crate::framing::{Reply, Request, VoiceFiles, read_reply, write_request};
+use crate::framing::{Reply, Request, read_reply, write_load_from_files, write_request};
 use crate::playback::{Command as Play, Playback};
 
 /// How long the worker stays after the last speech.
@@ -34,6 +35,8 @@ pub struct SpeakerConfig {
     pub runtime: PathBuf,
     /// The voices, in the order of choice.
     pub voices: Vec<VoiceSource>,
+    /// More arguments for the worker, after the runtime. They name its engine.
+    pub args: Vec<OsString>,
 }
 
 /// Gives events to the handler of one speech, until it closes.
@@ -74,6 +77,7 @@ enum Message {
     Speak {
         id: u64,
         language: String,
+        voice: String,
         text: String,
         gate: Arc<Gate>,
     },
@@ -89,8 +93,8 @@ enum Message {
 
 struct Worker {
     number: u64,
-    /// The languages whose voice the worker holds.
-    loaded: HashSet<String>,
+    /// The voice that the worker holds for each language.
+    loaded: HashMap<String, String>,
     child: Child,
     stdin: ChildStdin,
     reader: Option<JoinHandle<()>>,
@@ -128,6 +132,7 @@ impl Supervisor {
         let fail = |e: &dyn std::fmt::Display| SpeechError::Failed(e.to_string());
         let mut child = Command::new(&self.config.worker)
             .arg(&self.config.runtime)
+            .args(&self.config.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -156,7 +161,7 @@ impl Supervisor {
             .map_err(|e| fail(&e))?;
         self.worker = Some(Worker {
             number,
-            loaded: HashSet::new(),
+            loaded: HashMap::new(),
             child,
             stdin,
             reader: Some(reader),
@@ -175,12 +180,13 @@ impl Supervisor {
     }
 
     /// Send the voice for `language` to the worker, once. A voice that no
-    /// speech needs stays out of the memory of the worker.
-    fn ensure_voice(&mut self, language: &str) -> Result<(), SpeechError> {
+    /// speech needs stays out of the memory of the worker. The files go in
+    /// pieces from the disk, so the app never holds them.
+    fn ensure_voice(&mut self, language: &str, voice: &str) -> Result<(), SpeechError> {
         let loaded = self
             .worker
             .as_ref()
-            .is_some_and(|worker| worker.loaded.contains(language));
+            .is_some_and(|worker| worker.loaded.get(language).is_some_and(|v| v == voice));
         if loaded {
             return Ok(());
         }
@@ -190,16 +196,21 @@ impl Supervisor {
             .iter()
             .find(|source| source.voice.language == language)
             .ok_or(SpeechError::NotAvailable)?;
-        let fail = |e: &dyn std::fmt::Display| SpeechError::Failed(e.to_string());
-        let voice = VoiceFiles {
-            language: language.to_owned(),
-            config: std::fs::read(&source.config).map_err(|e| fail(&e))?,
-            model: std::fs::read(&source.model).map_err(|e| fail(&e))?,
-        };
-        self.send_request(&Request::Load(voice))?;
-        if let Some(worker) = self.worker.as_mut() {
-            worker.loaded.insert(language.to_owned());
-        }
+        let worker = self
+            .worker
+            .as_mut()
+            .ok_or_else(|| SpeechError::Failed("no worker".to_owned()))?;
+        write_load_from_files(
+            &mut worker.stdin,
+            language,
+            voice,
+            &source.config,
+            &source.model,
+            &source.extra,
+        )
+        .and_then(|()| worker.stdin.flush())
+        .map_err(|e| SpeechError::Failed(e.to_string()))?;
+        worker.loaded.insert(language.to_owned(), voice.to_owned());
         Ok(())
     }
 
@@ -218,7 +229,7 @@ impl Supervisor {
         }
     }
 
-    fn speak(&mut self, id: u64, language: &str, text: &str, gate: &Arc<Gate>) {
+    fn speak(&mut self, id: u64, language: &str, voice: &str, text: &str, gate: &Arc<Gate>) {
         self.cancel();
         self.last_used = Instant::now();
         let started = if self.worker.is_none() {
@@ -226,7 +237,7 @@ impl Supervisor {
         } else {
             Ok(())
         };
-        if let Err(error) = started.and_then(|()| self.ensure_voice(language)) {
+        if let Err(error) = started.and_then(|()| self.ensure_voice(language, voice)) {
             gate.emit(SpeechEvent::Failed(error.to_string()));
             return;
         }
@@ -306,9 +317,10 @@ impl Supervisor {
             Message::Speak {
                 id,
                 language,
+                voice,
                 text,
                 gate,
-            } => self.speak(id, &language, &text, &gate),
+            } => self.speak(id, &language, &voice, &text, &gate),
             Message::Stop => self.cancel(),
             Message::Reply(number, reply) => self.reply(number, reply),
             Message::WorkerGone(number) => {
@@ -411,10 +423,19 @@ impl ProcessSpeaker {
             gate.close();
         }
     }
-}
-
-impl Speaker for ProcessSpeaker {
-    fn speak(&self, text: &str, language: &str, events: SpeechHandler) -> Result<(), SpeechError> {
+    /// Read `text` with the voice `voice` of the model, such as a speaker. An
+    /// empty `voice` is the only voice of the model.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpeechError::NotAvailable`] if no voice speaks `language`.
+    pub fn speak_as(
+        &self,
+        voice: &str,
+        text: &str,
+        language: &str,
+        events: SpeechHandler,
+    ) -> Result<(), SpeechError> {
         let wanted = language_base(language);
         if voice_for(&self.voices, &wanted).is_none() {
             return Err(SpeechError::NotAvailable);
@@ -427,10 +448,17 @@ impl Speaker for ProcessSpeaker {
             .send(Message::Speak {
                 id,
                 language: wanted,
+                voice: voice.to_owned(),
                 text: text.to_owned(),
                 gate,
             })
             .map_err(|_e| SpeechError::Failed("the speaker is closed".to_owned()))
+    }
+}
+
+impl Speaker for ProcessSpeaker {
+    fn speak(&self, text: &str, language: &str, events: SpeechHandler) -> Result<(), SpeechError> {
+        self.speak_as("", text, language, events)
     }
 
     fn stop(&self) {
@@ -468,6 +496,7 @@ mod tests {
             worker: PathBuf::from("/nonexistent"),
             runtime: PathBuf::from("/nonexistent"),
             voices: Vec::new(),
+            args: Vec::new(),
         })
         .unwrap();
         let result = speaker.speak("Привет.", "ru", Box::new(|_| {}));

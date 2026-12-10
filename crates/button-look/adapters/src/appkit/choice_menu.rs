@@ -12,7 +12,10 @@ use std::cell::RefCell;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSControlStateValueOn, NSMenu, NSMenuDelegate, NSMenuItem};
+use objc2_app_kit::{
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSControlStateValueOn, NSMenu,
+    NSMenuDelegate, NSMenuItem,
+};
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 
 /// One line of the submenu.
@@ -33,12 +36,28 @@ pub enum ChoiceEntry {
     Separator,
 }
 
+/// An alert that asks before a line runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChoiceConfirm {
+    /// The question.
+    pub text: String,
+    /// The button that agrees.
+    pub agree: String,
+    /// The button that cancels.
+    pub cancel: String,
+}
+
+/// Gives the alert for a line, if it needs one.
+pub type Confirm = dyn Fn(&str) -> Option<ChoiceConfirm>;
+
 /// The text and the closures of a submenu of choices.
 pub struct ChoiceMenu {
     /// The title of the submenu item.
     pub title: String,
     /// Gives the lines. It is called each time the menu opens.
     pub entries: Box<dyn Fn() -> Vec<ChoiceEntry>>,
+    /// Gives the alert to show before the line `id` runs, if it needs one.
+    pub confirm: Box<Confirm>,
     /// Runs when the user chooses a line, with its `id`.
     pub choose: Box<dyn Fn(&str)>,
 }
@@ -84,7 +103,9 @@ define_class!(
             let id = usize::try_from(tag)
                 .ok()
                 .and_then(|i| self.ivars().ids.borrow().get(i).cloned());
-            if let Some(id) = id {
+            if let Some(id) = id
+                && self.agreed(&id)
+            {
                 (self.ivars().menu.choose)(&id);
             }
         }
@@ -103,6 +124,20 @@ define_class!(
 );
 
 impl ChoiceTarget {
+    /// Ask the user if the line needs it. The panel never activates the app,
+    /// so the alert would open behind the front app: activate first.
+    fn agreed(&self, id: &str) -> bool {
+        let Some(question) = (self.ivars().menu.confirm)(id) else {
+            return true;
+        };
+        NSApplication::sharedApplication(self.mtm()).activate();
+        let alert = NSAlert::new(self.mtm());
+        alert.setMessageText(&NSString::from_str(&question.text));
+        alert.addButtonWithTitle(&NSString::from_str(&question.agree));
+        alert.addButtonWithTitle(&NSString::from_str(&question.cancel));
+        alert.runModal() == NSAlertFirstButtonReturn
+    }
+
     /// Fill `menu` with the lines that the app gives now.
     fn rebuild(&self, menu: &NSMenu) {
         let mtm = self.mtm();

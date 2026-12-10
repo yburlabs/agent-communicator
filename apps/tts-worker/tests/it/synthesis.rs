@@ -20,6 +20,8 @@ mod tests {
             language: language.to_owned(),
             config: std::fs::read(models(&format!("{name}.onnx.json"))).unwrap(),
             model: std::fs::read(models(&format!("{name}.onnx"))).unwrap(),
+            voice: String::new(),
+            extra: Vec::new(),
         }
     }
 

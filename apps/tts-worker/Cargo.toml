@@ -19,6 +19,7 @@ espeak-ng = { version = "0.3.0", default-features = false, features = ["bundled-
 # bundle at the path in argv. ort never downloads a binary at build time.
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "std"] }
 serde_json = "1.0.157"
+speech-out = { path = "../../crates/speech-out/core", version = "0.1.0" }
 speech-out-adapters = { path = "../../crates/speech-out/adapters", version = "0.1.0" }
 speech-out-contract = { path = "../../crates/speech-out/contract", version = "0.1.0" }
 

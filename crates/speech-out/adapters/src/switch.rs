@@ -5,10 +5,13 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use speech_out::{Engine, Plan, Preferences, ReadLanguage, SystemVoice, decide, language_base};
+use speech_out::{
+    Engine, ExtraVoice, Plan, Preferences, ReadLanguage, SystemVoice, decide, language_base,
+};
 use speech_out_contract::{Speaker, SpeechError, SpeechHandler};
 
 use crate::apple::AppleSpeaker;
+use crate::extra::ExtraSpeaker;
 
 /// Where the choice of the user is kept.
 pub trait ChoiceStore: Send + Sync {
@@ -32,6 +35,8 @@ pub struct EngineSwitch {
     piper: Option<Arc<dyn Speaker>>,
     /// The languages that Piper speaks.
     piper_languages: Vec<String>,
+    /// Engines that download their voices.
+    extras: Vec<Arc<dyn ExtraSpeaker>>,
     /// The language of the sample that plays next: it ignores a forced language, once.
     preview: Mutex<Option<String>>,
     store: Arc<dyn ChoiceStore>,
@@ -64,11 +69,28 @@ impl EngineSwitch {
             apple,
             piper,
             piper_languages,
+            extras: Vec::new(),
             preview: Mutex::new(None),
             store,
             active: Mutex::new(None),
             log: None,
         }
+    }
+
+    /// Add engines that download their voices.
+    #[must_use]
+    pub fn with_extras(mut self, extras: Vec<Arc<dyn ExtraSpeaker>>) -> Self {
+        self.extras = extras;
+        self
+    }
+
+    /// The voices of the extra engines that can read now.
+    #[must_use]
+    pub fn extra_voices(&self) -> Vec<ExtraVoice> {
+        self.extras
+            .iter()
+            .flat_map(|extra| extra.voices())
+            .collect()
     }
 
     /// Call `log` with a line for each speech: the language and the engine.
@@ -139,7 +161,13 @@ impl EngineSwitch {
         } else {
             &[]
         };
-        decide(&prefs, &language, &self.system_voices(), piper)
+        decide(
+            &prefs,
+            &language,
+            &self.system_voices(),
+            piper,
+            &self.extra_voices(),
+        )
     }
 
     fn set_active(&self, engine: Option<Engine>) {
@@ -160,6 +188,14 @@ impl Speaker for EngineSwitch {
                 apple.speak_with(id, text, events)?;
             }
             (Engine::Piper, _, Some(piper)) => piper.speak(text, &language, events)?,
+            (Engine::Extra { engine, voice }, _, _) => {
+                let extra = self
+                    .extras
+                    .iter()
+                    .find(|extra| extra.engine() == engine)
+                    .ok_or(SpeechError::NotAvailable)?;
+                extra.speak(voice, text, &language, events)?;
+            }
             _ => return Err(SpeechError::NotAvailable),
         }
         self.set_active(Some(engine));
@@ -181,6 +217,11 @@ impl Speaker for EngineSwitch {
             Some(Engine::Piper) => {
                 if let Some(piper) = &self.piper {
                     piper.stop();
+                }
+            }
+            Some(Engine::Extra { engine, .. }) => {
+                for extra in self.extras.iter().filter(|extra| extra.engine() == engine) {
+                    extra.stop();
                 }
             }
             None => {}

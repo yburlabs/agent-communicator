@@ -154,7 +154,14 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
     // The microphone hears the speaker, so the voice input must know when it plays.
     let echo = echo::Echo::new();
     let data_dir = Locations::bundle(&app_id).map(|places| places.data_dir);
-    let switch = data_dir.as_ref().ok().map(|dir| speech::engine_switch(dir));
+    let downloads = data_dir
+        .as_ref()
+        .ok()
+        .and_then(|dir| speech::downloads(dir));
+    let switch = data_dir
+        .as_ref()
+        .ok()
+        .map(|dir| speech::engine_switch(dir, downloads.as_ref()));
     let speaker = switch.as_ref().map(|switch| {
         let engine: Arc<dyn speech_out_contract::Speaker> =
             Arc::<speech_out_adapters::EngineSwitch>::clone(switch);
@@ -172,7 +179,7 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
             Ok(dir) if voice_log::is_dev(dir) => commands::logged(speaker),
             _ => speaker,
         };
-        voice_menu::menu(switch, speaker)
+        voice_menu::menu(switch, speaker, downloads.as_ref())
     });
     let setup: Box<dyn FnOnce(&appkit::FloatingButton)> = Box::new(move |button| {
         // Each item goes to the top of the menu, so the last one added is first.

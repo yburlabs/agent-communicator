@@ -39,6 +39,14 @@ pub enum Choice {
     System(String),
     /// The Piper voices of the app.
     Piper,
+    /// A voice of another engine, such as `vosk` and `female_0`. The engine
+    /// downloads its files on request, so the voice can be missing.
+    Extra {
+        /// The engine, such as `vosk`.
+        engine: String,
+        /// The voice of the engine.
+        voice: String,
+    },
 }
 
 impl Choice {
@@ -52,6 +60,17 @@ impl Choice {
             && !id.is_empty()
         {
             Self::System(id.to_owned())
+        } else if let Some((engine, voice)) = text.split_once(':')
+            && !engine.is_empty()
+            && !voice.trim().is_empty()
+            && engine
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        {
+            Self::Extra {
+                engine: engine.to_owned(),
+                voice: voice.trim().to_owned(),
+            }
         } else {
             Self::Auto
         }
@@ -64,6 +83,7 @@ impl Choice {
             Self::Auto => "auto".to_owned(),
             Self::System(id) => format!("system:{id}"),
             Self::Piper => "piper".to_owned(),
+            Self::Extra { engine, voice } => format!("{engine}:{voice}"),
         }
     }
 }
@@ -192,6 +212,7 @@ pub fn decide(
     text_language: &str,
     voices: &[SystemVoice],
     piper: &[String],
+    extras: &[ExtraVoice],
 ) -> Option<Plan> {
     let language = prefs
         .language
@@ -203,6 +224,7 @@ pub fn decide(
         &language,
         voices,
         piper_speaks,
+        extras,
     )?;
     Some(Plan { language, engine })
 }
@@ -214,6 +236,24 @@ pub enum Engine {
     System(String),
     /// The Piper voice of the language.
     Piper,
+    /// A voice of another engine.
+    Extra {
+        /// The engine, such as `vosk`.
+        engine: String,
+        /// The voice of the engine.
+        voice: String,
+    },
+}
+
+/// A voice of another engine that can read now: its files are on this Mac.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtraVoice {
+    /// The engine, such as `vosk`.
+    pub engine: String,
+    /// The voice of the engine.
+    pub voice: String,
+    /// The language code that it speaks.
+    pub language: String,
 }
 
 /// Only the voices of the system that suit the app: the three families that
@@ -249,22 +289,33 @@ pub fn pick_engine(
     language: &str,
     voices: &[SystemVoice],
     piper_speaks: bool,
+    extras: &[ExtraVoice],
 ) -> Option<Engine> {
     let wanted = language_base(language);
     let chosen = match choice {
         Choice::System(id) => voices
             .iter()
-            .find(|voice| voice.id == *id && voice.language == wanted),
+            .find(|voice| voice.id == *id && voice.language == wanted)
+            .map(|voice| Engine::System(voice.id.clone())),
+        Choice::Extra { engine, voice } => extras
+            .iter()
+            .find(|extra| {
+                extra.engine == *engine && extra.voice == *voice && extra.language == wanted
+            })
+            .map(|extra| Engine::Extra {
+                engine: extra.engine.clone(),
+                voice: extra.voice.clone(),
+            }),
         Choice::Piper | Choice::Auto => None,
     };
-    if let Some(voice) = chosen {
-        return Some(Engine::System(voice.id.clone()));
+    if chosen.is_some() {
+        return chosen;
     }
     let best = best_system(voices, language).map(|voice| Engine::System(voice.id.clone()));
     let piper = piper_speaks.then_some(Engine::Piper);
     match choice {
         Choice::Piper => piper.or(best),
-        Choice::Auto | Choice::System(_) => best.or(piper),
+        Choice::Auto | Choice::System(_) | Choice::Extra { .. } => best.or(piper),
     }
 }
 
@@ -335,13 +386,13 @@ mod tests {
     fn auto_takes_the_best_quality_of_the_language() {
         let voices = installed();
         assert_eq!(
-            pick_engine(&Choice::Auto, "ru-RU", &voices, true),
+            pick_engine(&Choice::Auto, "ru-RU", &voices, true, &[]),
             Some(Engine::System(
                 "com.apple.voice.premium.ru-RU.Katya".to_owned()
             ))
         );
         assert_eq!(
-            pick_engine(&Choice::Auto, "en", &voices, true),
+            pick_engine(&Choice::Auto, "en", &voices, true, &[]),
             Some(Engine::System(
                 "com.apple.voice.compact.en-US.Samantha".to_owned()
             )),
@@ -352,12 +403,15 @@ mod tests {
     #[test]
     fn auto_falls_back_to_piper_without_a_system_voice() {
         assert_eq!(
-            pick_engine(&Choice::Auto, "de", &installed(), true),
+            pick_engine(&Choice::Auto, "de", &installed(), true, &[]),
             Some(Engine::Piper)
         );
-        assert_eq!(pick_engine(&Choice::Auto, "de", &installed(), false), None);
         assert_eq!(
-            pick_engine(&Choice::Auto, "ru", &[], true),
+            pick_engine(&Choice::Auto, "de", &installed(), false, &[]),
+            None
+        );
+        assert_eq!(
+            pick_engine(&Choice::Auto, "ru", &[], true, &[]),
             Some(Engine::Piper)
         );
     }
@@ -367,14 +421,14 @@ mod tests {
         let voices = installed();
         let milena = Choice::System("com.apple.voice.compact.ru-RU.Milena".to_owned());
         assert_eq!(
-            pick_engine(&milena, "ru", &voices, true),
+            pick_engine(&milena, "ru", &voices, true, &[]),
             Some(Engine::System(
                 "com.apple.voice.compact.ru-RU.Milena".to_owned()
             ))
         );
         // The choice speaks Russian only: English gets the best English voice.
         assert_eq!(
-            pick_engine(&milena, "en", &voices, true),
+            pick_engine(&milena, "en", &voices, true, &[]),
             Some(Engine::System(
                 "com.apple.voice.compact.en-US.Samantha".to_owned()
             ))
@@ -385,7 +439,7 @@ mod tests {
     fn a_removed_voice_gives_way_to_the_best_one() {
         let gone = Choice::System("com.apple.voice.premium.ru-RU.Gone".to_owned());
         assert_eq!(
-            pick_engine(&gone, "ru", &installed(), true),
+            pick_engine(&gone, "ru", &installed(), true, &[]),
             Some(Engine::System(
                 "com.apple.voice.premium.ru-RU.Katya".to_owned()
             ))
@@ -395,11 +449,11 @@ mod tests {
     #[test]
     fn piper_is_kept_when_chosen_and_present() {
         assert_eq!(
-            pick_engine(&Choice::Piper, "ru", &installed(), true),
+            pick_engine(&Choice::Piper, "ru", &installed(), true, &[]),
             Some(Engine::Piper)
         );
         assert_eq!(
-            pick_engine(&Choice::Piper, "ru", &installed(), false),
+            pick_engine(&Choice::Piper, "ru", &installed(), false, &[]),
             Some(Engine::System(
                 "com.apple.voice.premium.ru-RU.Katya".to_owned()
             )),
@@ -466,6 +520,7 @@ mod tests {
             "en-US",
             &installed(),
             &["ru".to_owned(), "en".to_owned()],
+            &[],
         );
         assert_eq!(
             plan,
@@ -482,7 +537,7 @@ mod tests {
             language: ReadLanguage::Ru,
             ..Preferences::default()
         };
-        let plan = decide(&prefs, "en", &installed(), &[]);
+        let plan = decide(&prefs, "en", &installed(), &[], &[]);
         assert_eq!(
             plan,
             Some(Plan {
@@ -495,8 +550,70 @@ mod tests {
     #[test]
     fn a_language_nothing_speaks_gives_no_plan() {
         assert_eq!(
-            decide(&Preferences::default(), "de", &installed(), &[]),
+            decide(&Preferences::default(), "de", &installed(), &[], &[]),
             None
+        );
+    }
+}
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+
+    fn vosk(voice: &str) -> ExtraVoice {
+        ExtraVoice {
+            engine: "vosk".to_owned(),
+            voice: voice.to_owned(),
+            language: "ru".to_owned(),
+        }
+    }
+
+    #[test]
+    fn an_extra_voice_line_round_trips() {
+        let choice = Choice::Extra {
+            engine: "vosk".to_owned(),
+            voice: "female_0".to_owned(),
+        };
+        assert_eq!(choice.to_line(), "vosk:female_0");
+        assert_eq!(Choice::parse("vosk:female_0"), choice);
+        assert_eq!(
+            Choice::parse("Vosk X:y"),
+            Choice::Auto,
+            "not an engine name"
+        );
+        assert_eq!(Choice::parse("vosk:"), Choice::Auto);
+    }
+
+    #[test]
+    fn a_chosen_extra_voice_reads_when_its_files_are_there() {
+        let choice = Choice::Extra {
+            engine: "vosk".to_owned(),
+            voice: "female_0".to_owned(),
+        };
+        assert_eq!(
+            pick_engine(&choice, "ru", &[], false, &[vosk("female_0")]),
+            Some(Engine::Extra {
+                engine: "vosk".to_owned(),
+                voice: "female_0".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn a_chosen_extra_voice_that_is_not_downloaded_gives_way() {
+        let choice = Choice::Extra {
+            engine: "vosk".to_owned(),
+            voice: "female_0".to_owned(),
+        };
+        assert_eq!(
+            pick_engine(&choice, "ru", &[], true, &[]),
+            Some(Engine::Piper)
+        );
+        assert_eq!(pick_engine(&choice, "ru", &[], false, &[]), None);
+        assert_eq!(
+            pick_engine(&choice, "en", &[], true, &[vosk("female_0")]),
+            Some(Engine::Piper),
+            "it speaks Russian only"
         );
     }
 }

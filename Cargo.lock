@@ -1693,6 +1693,11 @@ dependencies = [
 [[package]]
 name = "speech-out"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+]
 
 [[package]]
 name = "speech-out-adapters"
@@ -1705,6 +1710,7 @@ dependencies = [
  "objc2-foundation",
  "rtrb",
  "serde",
+ "sha2",
  "speech-out",
  "speech-out-contract",
  "tempfile",
@@ -1967,6 +1973,7 @@ dependencies = [
  "espeak-ng",
  "ort",
  "serde_json",
+ "speech-out",
  "speech-out-adapters",
  "speech-out-contract",
 ]
