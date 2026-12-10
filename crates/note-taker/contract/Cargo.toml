@@ -1,0 +1,11 @@
+[package]
+name = "note-taker-contract"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The public contract of the note-taker module: data types and traits"
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
