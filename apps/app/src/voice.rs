@@ -545,7 +545,8 @@ impl Voice {
                     return vec![crate::dev_mic::channel()];
                 }
                 choose(
-                    &available_channels(),
+                    // A test copy also hears what `live-audio` plays with `afplay`.
+                    &available_channels(crate::test_copy::is_test_copy()),
                     bluetooth_inputs.load(Ordering::Acquire),
                     &logged,
                 )

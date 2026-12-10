@@ -63,6 +63,30 @@ struct Running {
     thread: JoinHandle<()>,
 }
 
+/// The time that a silent playback would take to play its sound.
+#[derive(Default)]
+struct SilentClock {
+    started: Option<std::time::Instant>,
+    seconds: f64,
+}
+
+impl SilentClock {
+    /// Count `samples` of sound at `rate`. The sound starts with the first.
+    fn add(&mut self, samples: usize, rate: u32) {
+        self.started.get_or_insert_with(std::time::Instant::now);
+        if rate > 0 {
+            let count = f64::from(u32::try_from(samples).unwrap_or(u32::MAX));
+            self.seconds += count / f64::from(rate);
+        }
+    }
+
+    /// How long the sound would still play.
+    fn left(&self) -> std::time::Duration {
+        let played = self.started.map_or(0.0, |at| at.elapsed().as_secs_f64());
+        std::time::Duration::from_secs_f64((self.seconds - played).max(0.0))
+    }
+}
+
 /// Reads a text aloud with a voice of macOS.
 pub struct AppleSpeaker {
     synth: Arc<dyn Synth>,
@@ -84,15 +108,21 @@ impl AppleSpeaker {
     }
 
     /// The same speaker with no sound: the playback counts the samples and
-    /// tells `log`. The dev app uses it to test the voices while nobody listens.
+    /// tells `log`. It ends when the sound would have ended, as a real
+    /// playback does, so the echo guard sees the true length of the speech.
+    /// The dev app uses it to test the voices while nobody listens.
     #[must_use]
     pub fn silent(log: Arc<dyn Fn(&str) + Send + Sync>) -> Self {
         let open: Open = Box::new(move |events| {
             let log = Arc::clone(&log);
             let heard = AtomicUsize::new(0);
-            let events = Mutex::new(events);
-            let tell = move |event: SpeechEvent| {
-                (events.lock().unwrap_or_else(PoisonError::into_inner))(event);
+            let clock = Mutex::new(SilentClock::default());
+            let events = Arc::new(Mutex::new(events));
+            let tell = {
+                let events = Arc::clone(&events);
+                move |event: SpeechEvent| {
+                    (events.lock().unwrap_or_else(PoisonError::into_inner))(event);
+                }
             };
             Ok(Output {
                 send: Arc::new(move |command| match command {
@@ -102,6 +132,10 @@ impl AppleSpeaker {
                     }
                     Command::Audio { rate, samples } => {
                         heard.fetch_add(samples.len(), Ordering::Relaxed);
+                        clock
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .add(samples.len(), rate);
                         log(&format!(
                             "silent playback: {} samples at {rate} Hz",
                             samples.len()
@@ -112,7 +146,20 @@ impl AppleSpeaker {
                             "silent playback: end, {} samples in all",
                             heard.load(Ordering::Relaxed)
                         ));
-                        tell(SpeechEvent::Finished);
+                        let left = clock.lock().unwrap_or_else(PoisonError::into_inner).left();
+                        let events = Arc::clone(&events);
+                        // The synthesis runs faster than the sound would play.
+                        let waited = thread::Builder::new()
+                            .name("silent-playback".to_owned())
+                            .spawn(move || {
+                                thread::sleep(left);
+                                (events.lock().unwrap_or_else(PoisonError::into_inner))(
+                                    SpeechEvent::Finished,
+                                );
+                            });
+                        if waited.is_err() {
+                            tell(SpeechEvent::Finished);
+                        }
                     }
                 }),
                 _guard: Box::new(()),
@@ -249,6 +296,16 @@ impl Drop for AppleSpeaker {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_silent_playback_lasts_as_long_as_its_sound() {
+        let mut clock = SilentClock::default();
+        assert_eq!(clock.left(), Duration::ZERO, "no sound yet");
+        clock.add(22_050, 22_050);
+        clock.add(11_025, 22_050);
+        let left = clock.left().as_secs_f64();
+        assert!(left > 1.4 && left <= 1.5, "one and a half seconds: {left}");
+    }
     use std::time::{Duration, Instant};
 
     use speech_out::Quality;

@@ -406,8 +406,15 @@ printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | generate_appcast --ed-key-file - \
   target/release/dist
 '''
 
+[tasks."live:audio"]
+description = "Run the live test of the real capture path and the echo guard in invisible test copies of the dev bundle"
+# Not part of check: CI has no audio. It needs a dev bundle signed with a
+# certificate, which holds the microphone and audio grants, so no prompt appears.
+depends = ["app:bundle"]
+run = '"target/release/AgentCommunicator Dev.app/Contents/MacOS/agent-communicator" live-audio'
+
 [tasks."app:install"]
-description = "Bundle the app, install it as /Applications/AgentCommunicator.app and restart it"
+description = "Bundle the dev app, install it as ~/Applications/AgentCommunicator Dev.app and restart it"
 # The user runs the release app from /Applications, so this task never
 # touches it: it installs and restarts only the dev copy in ~/Applications.
 # Computer use needs access to "AgentCommunicator Dev", the dev bundle id.
