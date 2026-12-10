@@ -453,9 +453,9 @@ mod tests {
         );
         // Auto picks no downloaded voice, so nothing loads.
         let idle = Arc::new(Fake::default());
-        let extras: Vec<Arc<dyn ExtraSpeaker>> = vec![Arc::<Fake>::clone(&idle)];
+        let none: Vec<Arc<dyn ExtraSpeaker>> = vec![Arc::<Fake>::clone(&idle)];
         switch(Preferences::default(), &piper)
-            .with_extras(extras)
+            .with_extras(none)
             .warm();
         assert!(idle.warmed.lock().unwrap().is_empty());
     }
