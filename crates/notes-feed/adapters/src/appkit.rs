@@ -4,9 +4,11 @@
 
 mod card;
 mod hotkey;
+mod moon;
 mod panel;
 mod ring;
 mod satellite;
+mod signals;
 mod snapshot;
 mod views;
 mod widgets;
@@ -14,7 +16,7 @@ mod widgets;
 pub use hotkey::{SHORTCUT_KEY, SHORTCUT_TEXT, register_shortcut};
 pub use notes_feed::Stage;
 pub use panel::{FeedPanel, FeedParts, KeyCommand};
-pub use snapshot::snapshot_feed;
+pub use snapshot::{snapshot_feed, snapshot_moon};
 
 /// Gives the main-thread marker that every `AppKit` call needs.
 ///

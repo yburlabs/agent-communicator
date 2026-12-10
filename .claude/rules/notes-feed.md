@@ -10,6 +10,12 @@ The notes feed is a Liquid Glass panel next to the button. The module is
 - The orb circles the button while the pointer is on the button. Off the
   button, and always under Reduce Motion, it rests where it is. One Core
   Animation keyframe animation moves it, so the app's thread stays idle.
+- The orb shows the moon: the figure of the button, drawn as one thin line
+  in a band around the count. `button_look::moon` makes it from the look,
+  and the app passes it to the feed as `MoonFigure`.
+- The satellite and the full panel follow the button. The button tells each
+  move, at each step of a drag, and each change of screen. The orb parks
+  again on the side with more free space there.
 - The satellite window lets clicks through, except while the pointer is on
   the orb. Event monitors find the pointer on the orb. They run only while
   the satellite or the full panel shows.
@@ -33,4 +39,26 @@ The notes feed is a Liquid Glass panel next to the button. The module is
   shows. A hidden panel runs no timer.
 - Liquid Glass does not draw offscreen. To draw the panel to a file, run
   `cargo run -p app -- --snapshot <dir>`: it uses a solid fill, and a gray
-  disc stands in for the button.
+  disc stands in for the button. The `moon-*` files show the satellite in
+  each state of the app's work, with frames of each motion.
+
+## Activity signals
+
+The satellite shows that the app works, with motion and no text. The voice
+input and the note taker tell a `Happening` to the `ActivitySink` port of
+`notes-feed-contract`. The rules are `Activity` in `notes-feed` core.
+
+- While the user listens, or a batch is in flight, the satellite shows by
+  itself, parked. It does not orbit, so a spark can reach it.
+- A partial ripples off the edge of the button: at most 10 a second. A
+  committed turn sends one spark from the button to the orb.
+- While the agent works, the figure gains petals or loops and drifts
+  faster. A written note blooms in the color of its kind. A batch with
+  nothing to keep tints the orb gray for a moment.
+- A failure or a limit pause shows a dim amber dot until a batch ends well.
+- The figure drifts with one Core Animation path animation at 12 or 24
+  frames a second. The app runs no timer for it.
+- Under Reduce Motion the figure stays still: no ripple, no flight and no
+  drift. A spark is a short glow of the orb.
+- The dev app logs each happening and its cues as `activity` lines in
+  `voice.log`.

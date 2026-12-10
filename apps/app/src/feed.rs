@@ -18,8 +18,10 @@ use voice_notes_contract::Notes;
 
 use speech_out_contract::Speaker;
 
+use crate::activity::{self, Relay};
 use crate::looks;
 use crate::notes_agent::NoteAgent;
+use crate::voice_log;
 
 /// The title of the menu item that opens the feed.
 const MENU_TITLE: &str = "Лента заметок";
@@ -48,6 +50,7 @@ pub(crate) fn wire(
     data_dir: &Path,
     agent: Option<Rc<NoteAgent>>,
     speaker: Option<Arc<dyn Speaker>>,
+    relay: &Relay,
 ) {
     let store = match open_store(data_dir) {
         Ok(store) => store,
@@ -77,7 +80,24 @@ pub(crate) fn wire(
             speaker,
         },
     ));
-    panel.set_button(button.frame());
+    panel.set_button(button.glass_frame());
+    // The moon in the satellite follows the figure of the button.
+    let moon = Rc::clone(&panel);
+    button.set_on_look(Box::new(move |look| {
+        moon.set_moon(activity::moon_figure(&look));
+    }));
+    let moved = Rc::clone(&panel);
+    button.set_on_move(Box::new(move |frame| moved.button_moved(frame)));
+    relay.connect(panel.sink(Box::new(|happening, change| {
+        voice_log::trace(&format!(
+            "activity {} -> held {} mood {:?} trouble {} cues {:?}",
+            activity::name(happening),
+            change.scene.held,
+            change.scene.mood,
+            change.scene.trouble,
+            change.cues.iter().map(cue_name).collect::<Vec<_>>()
+        ));
+    })));
     let hover = Rc::clone(&panel);
     button.set_on_hover(Box::new(move |hovered, frame| {
         hover.button_hover(hovered, frame);
@@ -91,5 +111,15 @@ pub(crate) fn wire(
     let shortcut = Rc::clone(&panel);
     if let Err(error) = register_shortcut(Box::new(move || shortcut.open())) {
         looks::log(&format!("the notes feed shortcut is off: {error}"));
+    }
+}
+
+/// A short name of `cue` for the dev log.
+const fn cue_name(cue: &notes_feed::Cue) -> &'static str {
+    match cue {
+        notes_feed::Cue::Ripple => "ripple",
+        notes_feed::Cue::Spark => "spark",
+        notes_feed::Cue::Bloom { .. } => "bloom",
+        notes_feed::Cue::Settle => "settle",
     }
 }

@@ -23,6 +23,7 @@ use note_taker_contract::{
     AgentState, Availability, CONSUMER, NoteTaker, NoteTakerSession, PauseReason, SessionEvent,
     Writes,
 };
+use notes_feed_contract::{ActivitySink, Happening};
 use transcript_journal_adapters::SqliteJournal;
 use transcript_journal_contract::{Cursor, Journal};
 
@@ -61,6 +62,8 @@ pub(crate) struct Ports {
     pub restarts: RestartPolicy,
     /// How long one step waits for an event.
     pub tick: Duration,
+    /// Hears each batch and how it ends, for the satellite.
+    pub activity: Option<Arc<dyn ActivitySink>>,
 }
 
 /// What the menu and the thread share.
@@ -97,6 +100,8 @@ struct Agent {
     seen_latest: i64,
     last_turn_ms: u64,
     oldest_ms: Option<u64>,
+    /// The satellite heard that the agent does not run.
+    told_off: bool,
 }
 
 fn locked(shared: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
@@ -117,6 +122,7 @@ impl Agent {
             seen_latest: 0,
             last_turn_ms: 0,
             oldest_ms: None,
+            told_off: false,
         }
     }
 
@@ -127,9 +133,24 @@ impl Agent {
         self.batch = None;
     }
 
+    fn tell(&self, happening: Happening) {
+        if let Some(activity) = &self.ports.activity {
+            activity.tell(happening);
+        }
+    }
+
+    /// Tells the satellite once that the agent does not run.
+    fn tell_off(&mut self) {
+        if !self.told_off {
+            self.told_off = true;
+            self.tell(Happening::AgentOff);
+        }
+    }
+
     /// The session failed: end it, and wait longer after each failure in a row.
     fn fail(&mut self, now: u64, why: &str) {
         log(why);
+        self.tell(Happening::BatchFailed);
         self.stop_run();
         self.failures = self.failures.saturating_add(1);
         self.retry_at_ms = now.saturating_add(backoff_ms(self.failures));
@@ -153,6 +174,7 @@ impl Agent {
         let switch = locked(&self.shared).switch;
         if !switch.enabled() {
             self.stop_run();
+            self.tell_off();
             self.availability = None;
             locked(&self.shared).state = AgentState::Off;
             thread::sleep(self.ports.tick);
@@ -165,6 +187,7 @@ impl Agent {
         locked(&self.shared).state = shown;
         if availability != Availability::Ready {
             self.stop_run();
+            self.tell_off();
             thread::sleep(self.ports.tick);
             return;
         }
@@ -246,6 +269,7 @@ impl Agent {
             .max(backoff_ms(self.failures))
             .clamp(LIMIT_PAUSE_MS, LONGEST_LIMIT_PAUSE_MS);
         log(&format!("{why}: pause for {wait} ms"));
+        self.tell(Happening::AgentPaused);
         self.pause = Some((PauseReason::RateLimited, now.saturating_add(wait)));
     }
 
@@ -290,6 +314,13 @@ impl Agent {
                 }
                 self.failures = 0;
                 self.oldest_ms = None;
+                self.tell(if report.note_ids.is_empty() {
+                    Happening::BatchNothing
+                } else {
+                    Happening::BatchWrote {
+                        notes: report.note_ids.clone(),
+                    }
+                });
                 if let Some(run) = self.run.as_mut() {
                     run.batches = run.batches.saturating_add(1);
                 }
@@ -351,6 +382,8 @@ impl Agent {
                     deadline_ms: now.saturating_add(BATCH_TIMEOUT_MS),
                     writes: Writes::default(),
                 });
+                self.told_off = false;
+                self.tell(Happening::BatchSent);
             }
             Err(error) => self.fail(now, &error.to_string()),
         }
@@ -500,7 +533,10 @@ fn now_ms() -> u64 {
 /// # Errors
 ///
 /// Returns a text if a file or the journal cannot open.
-pub(crate) fn open(data_dir: &Path) -> Result<NoteAgent, String> {
+pub(crate) fn open(
+    data_dir: &Path,
+    activity: Option<Arc<dyn ActivitySink>>,
+) -> Result<NoteAgent, String> {
     let folder = data_dir.join("note-taker");
     let app = std::env::current_exe().map_err(|e| e.to_string())?;
     let workspace = prepare(&folder, &app).map_err(|e| e.to_string())?;
@@ -533,6 +569,7 @@ pub(crate) fn open(data_dir: &Path) -> Result<NoteAgent, String> {
         batches: BatchPolicy::default(),
         restarts: RestartPolicy::default(),
         tick: TICK,
+        activity,
     };
     Ok(NoteAgent::start(ports, switch))
 }
@@ -608,6 +645,23 @@ mod tests {
         script: Arc<Mutex<Script>>,
         journal: Arc<SqliteJournal>,
         clock: Arc<AtomicU64>,
+        told: Arc<Told>,
+    }
+
+    /// The happenings that the satellite would see.
+    #[derive(Default)]
+    struct Told(Mutex<Vec<Happening>>);
+
+    impl ActivitySink for Told {
+        fn tell(&self, happening: Happening) {
+            self.0.lock().unwrap().push(happening);
+        }
+    }
+
+    impl Told {
+        fn take(&self) -> Vec<Happening> {
+            std::mem::take(&mut *self.0.lock().unwrap())
+        }
     }
 
     impl Rig {
@@ -618,6 +672,8 @@ mod tests {
             let now = Arc::clone(&clock);
             let taker: Arc<dyn NoteTaker> = Arc::new(FakeTaker(Arc::clone(&script)));
             let shared_journal: Arc<dyn Journal> = Arc::<SqliteJournal>::clone(&journal);
+            let told = Arc::new(Told::default());
+            let sink: Arc<dyn ActivitySink> = Arc::<Told>::clone(&told);
             let ports = Ports {
                 taker,
                 journal: shared_journal,
@@ -633,6 +689,7 @@ mod tests {
                     max_age_ms: 100_000,
                 },
                 tick: Duration::ZERO,
+                activity: Some(sink),
             };
             let shared = Arc::new(Mutex::new(Shared {
                 switch,
@@ -643,6 +700,7 @@ mod tests {
                 script,
                 journal,
                 clock,
+                told,
             }
         }
 
@@ -749,6 +807,45 @@ mod tests {
         rig.agent.step();
         assert_eq!(rig.cursor(), 3, "acked after the report");
         assert_eq!(rig.agent.failures, 0, "no failure");
+    }
+
+    #[test]
+    fn the_satellite_hears_each_batch_and_how_it_ends() {
+        let mut rig = Rig::new(on());
+        rig.turns(2);
+        rig.agent.step();
+        rig.advance(150);
+        rig.agent.step();
+        script(&rig.script)
+            .events
+            .push_back(report(ReportStatus::Ok, 1, 2));
+        rig.agent.step();
+        assert_eq!(
+            rig.told.take(),
+            [Happening::BatchSent, Happening::BatchNothing],
+            "a batch that keeps nothing"
+        );
+        rig.turns(1);
+        rig.agent.step();
+        rig.advance(150);
+        rig.agent.step();
+        script(&rig.script)
+            .events
+            .push_back(report(ReportStatus::Error, 3, 3));
+        rig.agent.step();
+        assert_eq!(
+            rig.told.take(),
+            [Happening::BatchSent, Happening::BatchFailed],
+            "a bad report is a failure"
+        );
+        locked(&rig.agent.shared).switch = Switch::default();
+        rig.agent.step();
+        rig.agent.step();
+        assert_eq!(
+            rig.told.take(),
+            [Happening::AgentOff],
+            "the switch off is told once"
+        );
     }
 
     #[test]

@@ -17,6 +17,7 @@ path = "tests/it/main.rs"
 # Only the features in use, so the build compiles no unused bindings.
 [dependencies]
 block2 = "0.6.2"
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std"] }
 notes-feed = { path = "../core", version = "0.1.0" }
 notes-feed-contract = { path = "../contract", version = "0.1.0" }
 objc2 = "0.6.5"
@@ -72,6 +73,7 @@ objc2-app-kit = {
     "std",
   ]
 }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFCGTypes", "std"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGColor", "CGPath", "std"] }
 objc2-foundation = {
   version = "0.3.2",
@@ -83,8 +85,10 @@ objc2-foundation = {
     "NSDictionary",
     "NSEnumerator",
     "NSGeometry",
+    "NSKeyValueCoding",
     "NSNotification",
     "NSObject",
+    "NSRunLoop",
     "NSString",
     "NSTimeZone",
     "NSTimer",
@@ -94,7 +98,24 @@ objc2-foundation = {
     "std",
   ]
 }
-objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CAAnimation", "CALayer", "CAMediaTiming", "CAShapeLayer", "objc2-core-foundation", "objc2-core-graphics", "std"] }
+objc2-quartz-core = {
+  version = "0.3.2",
+  default-features = false,
+  features = [
+    "CAAnimation",
+    "CABase",
+    "CAFrameRateRange",
+    "CALayer",
+    "CAMediaTiming",
+    "CAMediaTimingFunction",
+    "CAShapeLayer",
+    "CATransaction",
+    "block2",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "std",
+  ]
+}
 speech-out-contract = { path = "../../speech-out/contract", version = "0.1.0" }
 
 [dev-dependencies]
