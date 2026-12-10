@@ -5,16 +5,18 @@ use std::sync::Arc;
 
 use speech_out_adapters::{
     AppleSpeaker, EngineSwitch, ExtraSpeaker, Pack, PackSpeaker, PackSpec, Packs, ProcessSpeaker,
-    RemoteFile, Source, SpeakerConfig, load_voices,
+    RemoteFile, Source, SpeakerConfig, Unpack, load_voices,
 };
 use speech_out_contract::Speaker;
 
 use crate::looks;
+use crate::pins;
 
 /// The Vosk voices: a ZIP file that the app downloads on request. It is 783 MB,
 /// too big to ship. Apache-2.0, from Alpha Cephei. The checksum pins the file.
 fn vosk_pack() -> Pack {
     Pack {
+        finish: Vec::new(),
         id: "vosk-ru-0.9".to_owned(),
         size: 782_787_154,
         source: Source::Zip {
@@ -42,79 +44,19 @@ fn vosk_files(folder: &Path) -> (PathBuf, PathBuf, Vec<(String, PathBuf)>) {
 /// `mlx-community`). Each file is pinned by its SHA-256 at one revision of the
 /// repository. They are 4.5 GB, so the app downloads them on request.
 fn qwen_pack() -> Pack {
-    const REVISION: &str = "52f4770fd9726457eae3d3b6aa92047a25a10776";
-    const FILES: [(&str, u64, &str); 12] = [
-        (
-            "config.json",
-            5853,
-            "9c0f62abb48c432361fdcd54da1fd9fe00a993c0acccef5d45c2d3edd5932fb1",
-        ),
-        (
-            "generation_config.json",
-            245,
-            "f1b90b4513f3b34c62851049e2492d7b4c5940daf1276f89c82b8ef04127f3aa",
-        ),
-        (
-            "merges.txt",
-            1_671_839,
-            "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3",
-        ),
-        (
-            "model.safetensors",
-            3_833_402_589,
-            "3a791fb8250fc32ab0259b679d834159d3c8516af62f033ff2b9f42913e3fab6",
-        ),
-        (
-            "model.safetensors.index.json",
-            32458,
-            "abf019e063dcc595d7aef7c9554d2806ffdc58746a7ac6238cb26177af8d431f",
-        ),
-        (
-            "preprocessor_config.json",
-            127,
-            "efdde1022ea9d76928bf7a9cd53139138f5ba2e466e837f08f6105ab1af1c119",
-        ),
-        (
-            "speech_tokenizer/config.json",
-            2336,
-            "ee65bb901c876664ab8707c487157aa1a6ee57c65969b28fb5ec9dc211e68167",
-        ),
-        (
-            "speech_tokenizer/configuration.json",
-            76,
-            "6bc26d64eb5024b4d1dab5a52371958b429256d6c9d59787f1f5294a54e0cebd",
-        ),
-        (
-            "speech_tokenizer/model.safetensors",
-            682_293_092,
-            "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258",
-        ),
-        (
-            "speech_tokenizer/preprocessor_config.json",
-            234,
-            "fcb3805e597e786d4067706e602f6688524640f8d3396790e2e09b5942fcbdfb",
-        ),
-        (
-            "tokenizer_config.json",
-            7344,
-            "dc3c31c3bdaedd5016382bb3cbe07323026775ad51f5a4fb564505992ae4a670",
-        ),
-        (
-            "vocab.json",
-            2_776_833,
-            "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
-        ),
-    ];
+    let revision = pins::QWEN_REVISION;
     Pack {
+        finish: Vec::new(),
         id: "qwen3-tts-1.7b-customvoice-bf16".to_owned(),
-        size: FILES.iter().map(|(_, size, _)| size).sum(),
+        size: pins::QWEN_FILES.iter().map(|(_, size, _)| size).sum(),
         source: Source::Files(
-            FILES
+            pins::QWEN_FILES
                 .iter()
                 .map(|(path, size, sha256)| RemoteFile {
+                    unpack: Unpack::Keep,
                     path: (*path).to_owned(),
                     url: format!(
-                        "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16/resolve/{REVISION}/{path}"
+                        "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16/resolve/{revision}/{path}"
                     ),
                     sha256: (*sha256).to_owned(),
                     size: *size,
@@ -134,6 +76,61 @@ fn qwen_files(folder: &Path) -> (PathBuf, PathBuf, Vec<(String, PathBuf)>) {
     )
 }
 
+/// The Silero v5 Russian voices. The license is CC BY-NC-SA 4.0 (non-commercial), so
+/// the app never ships the model: it downloads it from Silero on request. Silero
+/// has no Rust runtime, so the pack also holds the official Python package
+/// requirements: a pinned `python-build-standalone` and pinned wheels (about 1 GB
+/// unpacked). Every file is pinned by its SHA-256. The wheels install with no index.
+fn silero_pack() -> Pack {
+    let site = "python/lib/python3.12/site-packages";
+    let mut files = vec![
+        RemoteFile {
+            unpack: Unpack::Keep,
+            path: "v5_ru.pt".to_owned(),
+            url: "https://models.silero.ai/models/tts/ru/v5_ru.pt".to_owned(),
+            sha256: "7ba04d42340fe0398042eed2e0d12d62e23096d626b1b9feff4dcb1309197ab4".to_owned(),
+            size: 145_382_211,
+        },
+        RemoteFile {
+            unpack: Unpack::Tar(String::new()),
+            path: "python.tar.gz".to_owned(),
+            url: "https://github.com/astral-sh/python-build-standalone/releases/download/20261210/cpython-3.12.16%2B20261210-aarch64-apple-darwin-install_only.tar.gz".to_owned(),
+            sha256: "09bc5cc10372eb947395743c722b3521c6e9d951cacda831522029e2d9b1ace7".to_owned(),
+            size: 22_862_819,
+        },
+    ];
+    files.extend(
+        pins::SILERO_WHEELS
+            .iter()
+            .map(|(name, url, size, sha256)| RemoteFile {
+                unpack: Unpack::Zip(site.to_owned()),
+                path: format!("wheels/{name}"),
+                url: (*url).to_owned(),
+                sha256: (*sha256).to_owned(),
+                size: *size,
+            }),
+    );
+    Pack {
+        // Byte-compile the libraries once: the sandbox keeps the folder read-only.
+        finish: vec![
+            "@folder@/python/bin/python3".to_owned(),
+            "-I".to_owned(),
+            "-m".to_owned(),
+            "compileall".to_owned(),
+            "-q".to_owned(),
+            "@folder@/python/lib/python3.12".to_owned(),
+        ],
+        id: "silero-v5-ru".to_owned(),
+        size: files.iter().map(|file| file.size).sum(),
+        source: Source::Files(files),
+    }
+}
+
+/// Silero reads its folder itself: the app sends the path of the folder.
+fn silero_files(folder: &Path) -> (PathBuf, PathBuf, Vec<(String, PathBuf)>) {
+    (folder.join("v5_ru.pt"), folder.join("v5_ru.pt"), Vec::new())
+}
+
 /// A voice engine whose files the app downloads on request.
 #[derive(Clone)]
 pub(crate) struct Downloaded {
@@ -143,6 +140,8 @@ pub(crate) struct Downloaded {
     pub(crate) title: &'static str,
     /// The license, which the confirm alert shows.
     pub(crate) license: &'static str,
+    /// What the confirm alert adds to the size, such as the use that the license allows.
+    pub(crate) notice: &'static str,
     pub(crate) pack: Pack,
     /// The voices, each with its title.
     pub(crate) voices: &'static [(&'static str, &'static str)],
@@ -157,6 +156,14 @@ const VOSK_VOICES: &[(&str, &str)] = &[
     ("female_2", "женский 3"),
     ("male_0", "мужской 1"),
     ("male_1", "мужской 2"),
+];
+
+const SILERO_VOICES: &[(&str, &str)] = &[
+    ("kseniya", "Ксения"),
+    ("xenia", "Ксения 2"),
+    ("baya", "Бая"),
+    ("aidar", "Айдар"),
+    ("eugene", "Евгений"),
 ];
 
 const QWEN_VOICES: &[(&str, &str)] = &[
@@ -176,10 +183,14 @@ struct Entry {
     id: &'static str,
     title: &'static str,
     license: &'static str,
+    notice: &'static str,
     pack: Pack,
     voices: &'static [(&'static str, &'static str)],
     languages: &'static [&'static str],
     worker: &'static str,
+    /// A script in `Contents/Resources` that `/bin/sh` runs in place of `worker`.
+    /// The runtime argument is then the script, and the arguments follow it.
+    script: Option<&'static str>,
     arguments: &'static [&'static str],
     by_path: bool,
     files: speech_out_adapters::Files,
@@ -198,17 +209,72 @@ impl Downloads {
     }
 }
 
+/// The engines that the app can download.
+fn entries() -> [Entry; 3] {
+    [
+        Entry {
+            id: "vosk",
+            title: "Vosk",
+            license: "Apache-2.0",
+            notice: "",
+            pack: vosk_pack(),
+            voices: VOSK_VOICES,
+            languages: &["ru"],
+            worker: "tts-worker",
+            script: None,
+            arguments: &["vosk"],
+            by_path: false,
+            files: vosk_files,
+        },
+        Entry {
+            id: "qwen",
+            title: "Qwen",
+            license: "Apache-2.0",
+            notice: "",
+            pack: qwen_pack(),
+            voices: QWEN_VOICES,
+            languages: &["ru", "en"],
+            worker: "qwen-worker",
+            script: None,
+            arguments: &[],
+            by_path: true,
+            files: qwen_files,
+        },
+        // The model is CC BY-NC-SA 4.0: the app never ships it. It downloads the
+        // model from Silero after the user reads the license in the alert.
+        Entry {
+            id: "silero",
+            title: "Silero (только некоммерческое использование)",
+            license: "CC BY-NC-SA 4.0, Silero Team, github.com/snakers4/silero-models. Коммерческое использование запрещено",
+            notice: "Приложение не распространяет модель: она скачивается с сервера Silero. \
+                 Вместе с ней скачиваются Python и библиотеки: после распаковки всё займёт около 1,1 ГБ.",
+            pack: silero_pack(),
+            voices: SILERO_VOICES,
+            languages: &["ru"],
+            worker: "",
+            script: Some("silero/launch.sh"),
+            arguments: &["@folder@"],
+            by_path: true,
+            files: silero_files,
+        },
+    ]
+}
+
 /// The downloaded voices. An engine whose worker is not in the bundle is left out.
 /// The speaker is silent until a pack is on this Mac.
 pub(crate) fn downloads(data_dir: &Path) -> Option<Downloads> {
     let exe = std::env::current_exe().ok()?;
     let macos = exe.parent()?;
     let runtime = find_runtime(&macos.parent()?.join("Frameworks"))?;
+    let resources = macos.parent()?.join("Resources");
     let packs = Arc::new(Packs::new(data_dir.join("voices")));
     let mut engines = Vec::new();
     let mut add = |entry: Entry| {
-        let worker = macos.join(entry.worker);
-        if !worker.is_file() {
+        let (worker, runtime) = match entry.script {
+            Some(script) => (PathBuf::from("/bin/sh"), resources.join(script)),
+            None => (macos.join(entry.worker), runtime.clone()),
+        };
+        if !worker.is_file() || !runtime.is_file() {
             return;
         }
         let speaker: Arc<dyn ExtraSpeaker> = Arc::new(PackSpeaker::new(
@@ -218,7 +284,7 @@ pub(crate) fn downloads(data_dir: &Path) -> Option<Downloads> {
                 languages: entry.languages.iter().map(|l| (*l).to_owned()).collect(),
                 voices: entry.voices.iter().map(|(v, _)| (*v).to_owned()).collect(),
                 worker,
-                runtime: runtime.clone(),
+                runtime,
                 arguments: entry.arguments.iter().map(|a| (*a).to_owned()).collect(),
                 by_path: entry.by_path,
                 files: entry.files,
@@ -229,36 +295,16 @@ pub(crate) fn downloads(data_dir: &Path) -> Option<Downloads> {
             id: entry.id,
             title: entry.title,
             license: entry.license,
+            notice: entry.notice,
             pack: entry.pack,
             voices: entry.voices,
             languages: entry.languages,
             speaker,
         });
     };
-    add(Entry {
-        id: "vosk",
-        title: "Vosk",
-        license: "Apache-2.0",
-        pack: vosk_pack(),
-        voices: VOSK_VOICES,
-        languages: &["ru"],
-        worker: "tts-worker",
-        arguments: &["vosk"],
-        by_path: false,
-        files: vosk_files,
-    });
-    add(Entry {
-        id: "qwen",
-        title: "Qwen",
-        license: "Apache-2.0",
-        pack: qwen_pack(),
-        voices: QWEN_VOICES,
-        languages: &["ru", "en"],
-        worker: "qwen-worker",
-        arguments: &[],
-        by_path: true,
-        files: qwen_files,
-    });
+    for entry in entries() {
+        add(entry);
+    }
     (!engines.is_empty()).then_some(Downloads { packs, engines })
 }
 
