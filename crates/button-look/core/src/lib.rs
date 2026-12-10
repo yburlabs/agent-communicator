@@ -44,6 +44,17 @@ pub fn figure_frames(curve: &Curve, morphs: &[f64], count: usize) -> Vec<Vec<(f6
     figure::frames(curve, morphs, count)
 }
 
+/// The figure that follows `previous` on hover, at `step` of the look
+/// `serial`, and the morph at which to show it, 0 to 1.
+///
+/// Its family always differs from the family of `previous`, and its
+/// parameters come from a hash of the serial and the step. The same
+/// arguments always give the same figure.
+#[must_use]
+pub fn next_figure(previous: &Curve, serial: u64, step: u64) -> (Curve, f64) {
+    figure::next(previous, serial, step)
+}
+
 /// `color` with its `OKLCH` hue turned by `degrees`. The lightness stays,
 /// and the chroma shrinks only if the new hue has less sRGB gamut.
 #[must_use]

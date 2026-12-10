@@ -2,13 +2,14 @@
 //! windows on every Space and draws one `ButtonLook`.
 //!
 //! The middle of the button holds an abstract figure: a curve from a small
-//! formula that morphs. At rest the glass is clear and half transparent,
-//! with the rest stops and a slow aurora as a faint tint, and the figure
-//! morphs a little. On hover the glass turns regular, fades to the opaque
-//! hover stops and scales with a spring; the loops run, the aurora flows and
-//! a comet runs along the figure. A click fires a particle burst and shows
-//! the next look: the blobs flow to their new places and the old figure
-//! melts into the new one. Reduce Motion leaves only 0.2 s crossfades. A drag moves the panel. A
+//! formula. At rest the glass is clear and half transparent, with the rest
+//! stops and a slow aurora as a faint tint, and the figure morphs a little.
+//! On hover the glass turns regular, fades to the opaque hover stops and
+//! scales with a spring; the loops run, the aurora flows, a comet runs along
+//! the figure, and the figure melts into a new one of another family again
+//! and again. A click fires a particle burst, shows the next look and starts
+//! listening: the figure on screen freezes, turns and swells with the sound.
+//! Reduce Motion leaves only 0.2 s crossfades. A drag moves the panel. A
 //! right-click opens a menu.
 #![expect(
     unsafe_code,
@@ -153,6 +154,9 @@ struct Ivars {
     level_source: LevelHook,
     /// The timer that reads `level_source`. It runs only while the button listens.
     level_timer: RefCell<Option<Retained<NSTimer>>>,
+    /// The timer that melts the figure into the next one. It runs only on
+    /// hover, with Reduce Motion off.
+    wander_timer: RefCell<Option<Retained<NSTimer>>>,
     /// The targets of the on/off items in the menu. The items hold them weakly.
     toggle_targets: RefCell<Vec<Retained<ToggleTarget>>>,
     /// The target of the notes items in the menu. The items hold it weakly.
@@ -293,8 +297,10 @@ pub(crate) struct ButtonState {
     /// Tells if the hover spring still runs.
     pub(crate) springing: bool,
     pub(crate) serial: u64,
-    /// The family name of the figure.
+    /// The family name of the figure on the button now.
     pub(crate) figure: &'static str,
+    /// How many times the figure has melted into a next one.
+    pub(crate) steps: u64,
     /// Tells if the figure has a path.
     pub(crate) drawn: bool,
     pub(crate) loops: usize,
@@ -367,6 +373,7 @@ impl ButtonView {
             on_listening: ListenHook::default(),
             level_source: LevelHook::default(),
             level_timer: RefCell::new(None),
+            wander_timer: RefCell::new(None),
             toggle_targets: RefCell::new(Vec::new()),
             notes_target: RefCell::new(None),
             press: Cell::new(None),
@@ -632,8 +639,53 @@ impl ButtonView {
         }
         if mode == Mode::Hover && !reduce {
             self.start_loops();
+            self.wander();
+            self.start_wander_timer();
+        } else {
+            self.stop_wander_timer();
         }
         self.update_label();
+    }
+
+    /// Melts the figure into the next one, while the pointer is on the
+    /// button and Reduce Motion is off.
+    fn wander(&self) {
+        let ivars = self.ivars();
+        if self.mode() != Mode::Hover || self.reduce_motion() {
+            return;
+        }
+        let look = ivars.look.get();
+        ivars.figure.wander(&look.figure, look.serial);
+        self.update_label();
+    }
+
+    /// Starts the hover timer: each tick melts the figure into the next one.
+    /// The tick builds one path; Core Animation draws every frame.
+    fn start_wander_timer(&self) {
+        let ivars = self.ivars();
+        if ivars.wander_timer.borrow().is_some() {
+            return;
+        }
+        // The timer holds the block, so the block holds the view only weakly.
+        let view = objc2::rc::Weak::from_retained(&self.retain());
+        let block = RcBlock::new(move |_timer: core::ptr::NonNull<NSTimer>| {
+            if let Some(view) = view.load() {
+                view.wander();
+            }
+        });
+        let hop = FigureLayers::hop_seconds(&ivars.look.get().figure);
+        // SAFETY: the block takes the timer, as the API says, and it runs on the main
+        // thread: this view and its timer live there.
+        let timer =
+            unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(hop, true, &block) };
+        ivars.wander_timer.replace(Some(timer));
+    }
+
+    /// Stops the hover timer.
+    fn stop_wander_timer(&self) {
+        if let Some(timer) = self.ivars().wander_timer.take() {
+            timer.invalidate();
+        }
     }
 
     fn scale_glass(&self, scale: f64, spring: button_look_contract::Spring) {
@@ -700,7 +752,7 @@ impl ButtonView {
         } else {
             ""
         };
-        let figure = ivars.look.get().figure.curve.name();
+        let figure = ivars.figure.curve(&ivars.look.get().figure).name();
         self.setAccessibilityLabel(Some(&NSString::from_str(&format!(
             "{ACCESSIBILITY_LABEL}, {state}{figure}"
         ))));
@@ -1104,12 +1156,26 @@ impl FloatingButton {
         self.view.ivars().aurora.flows()
     }
 
-    /// Gives the number of figure animations that loop now: the morph of
-    /// the line and the echo, the comet on hover and while listening, and
-    /// the turn while listening.
+    /// Gives the number of figure animations that loop now: the idle morph
+    /// of the line and the echo, the comet on hover and while listening,
+    /// and the turn while listening. A melt on hover ends on its own, so
+    /// it does not count.
     #[must_use]
     pub fn figure_flows(&self) -> usize {
         self.view.ivars().figure.flows()
+    }
+
+    /// Gives how many times the figure has melted into a next one on hover.
+    #[must_use]
+    pub fn figure_steps(&self) -> u64 {
+        self.view.ivars().figure.steps()
+    }
+
+    /// Gives the family name of the figure on the button now.
+    #[must_use]
+    pub fn figure_name(&self) -> &'static str {
+        let ivars = self.view.ivars();
+        ivars.figure.curve(&ivars.look.get().figure).name()
     }
 
     /// Gives the state that the self-test checks.
@@ -1142,7 +1208,8 @@ impl FloatingButton {
                 .layer()
                 .is_some_and(|layer| animation_keys(&layer).iter().any(|key| key == "hover")),
             serial: look.serial,
-            figure: look.figure.curve.name(),
+            figure: self.figure_name(),
+            steps: self.figure_steps(),
             drawn: self.has_figure(),
             loops: self.running_loops(),
             mode: self.view.mode(),
