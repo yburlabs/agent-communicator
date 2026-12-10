@@ -1,5 +1,6 @@
 //! Live audio from the Mac: an input device, or everything that the Mac plays.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
@@ -31,12 +32,8 @@ pub fn available_channels() -> Vec<ChannelInfo> {
         .flatten()
         .filter_map(|device| device.id().ok())
         .map(|id| {
+            let transport = classify(&id, &bluetooth);
             let device = id.to_string();
-            let transport = if bluetooth.contains(&device) {
-                Transport::Bluetooth
-            } else {
-                Transport::Other
-            };
             ChannelInfo {
                 channel: Channel::Input { device },
                 transport,
@@ -50,6 +47,17 @@ pub fn available_channels() -> Vec<ChannelInfo> {
         });
     }
     channels
+}
+
+/// The transport of a device. `bluetooth` holds bare Core Audio uids, but
+/// the text of a cpal id has the host in front (`coreaudio:<uid>`), so the
+/// lookup uses [`DeviceId::id`], which is the bare uid.
+fn classify(id: &DeviceId, bluetooth: &HashSet<String>) -> Transport {
+    if bluetooth.contains(id.id()) {
+        Transport::Bluetooth
+    } else {
+        Transport::Other
+    }
 }
 
 fn find_device(channel: &Channel) -> Result<cpal::Device, DictationError> {
@@ -246,6 +254,24 @@ mod tests {
         // The lookup fails before the microphone check, so the test never asks for permission.
         assert!(source.start(Box::new(|_| {})).is_err(), "no such device");
         source.stop();
+    }
+
+    #[test]
+    fn a_cpal_id_matches_the_bare_uid_of_a_bluetooth_device() {
+        // The real AirPods uid has colons, and cpal puts `coreaudio:` in front of it.
+        let bluetooth: HashSet<String> = ["08-65-18-8E-FE-B5:input".to_owned()].into();
+        let airpods: DeviceId = "coreaudio:08-65-18-8E-FE-B5:input".parse().unwrap();
+        let built_in: DeviceId = "coreaudio:BuiltInMicrophoneDevice".parse().unwrap();
+        assert_eq!(
+            classify(&airpods, &bluetooth),
+            Transport::Bluetooth,
+            "airpods"
+        );
+        assert_eq!(
+            classify(&built_in, &bluetooth),
+            Transport::Other,
+            "built-in"
+        );
     }
 
     #[test]

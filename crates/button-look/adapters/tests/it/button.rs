@@ -352,10 +352,22 @@ fn toggle_item_flips_its_switch() -> Result<(), String> {
         button.menu_titles().first().map(String::as_str) == Some("Headset mic"),
         "the item is at the top of the menu",
     )?;
+    check(
+        button.menu_checks().first() == Some(&false),
+        "off: no check mark",
+    )?;
     button.choose_menu_item(0);
     check(on.get(), "a click turns the switch on")?;
+    check(
+        button.menu_checks().first() == Some(&true),
+        "on: the check mark shows when the menu opens again",
+    )?;
     button.choose_menu_item(0);
-    check(!on.get(), "a second click turns it off")
+    check(!on.get(), "a second click turns it off")?;
+    check(
+        button.menu_checks().first() == Some(&false),
+        "off again: the check mark goes away",
+    )
 }
 
 fn notes_item_shows_status_and_asks_before_it_turns_on() -> Result<(), String> {
