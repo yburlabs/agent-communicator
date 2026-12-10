@@ -36,9 +36,13 @@ note-taker-adapters = { path = "../../crates/note-taker/adapters", version = "0.
 note-taker-contract = { path = "../../crates/note-taker/contract", version = "0.1.0" }
 notes-feed = { path = "../../crates/notes-feed/core", version = "0.1.0" }
 notes-feed-adapters = { path = "../../crates/notes-feed/adapters", version = "0.1.0" }
+speech-out-contract = { path = "../../crates/speech-out/contract", version = "0.1.0" }
 transcript-journal = { path = "../../crates/transcript-journal/core", version = "0.1.0" }
 transcript-journal-adapters = { path = "../../crates/transcript-journal/adapters", version = "0.1.0" }
 transcript-journal-contract = { path = "../../crates/transcript-journal/contract", version = "0.1.0" }
+voice-commands = { path = "../../crates/voice-commands/core", version = "0.1.0" }
+voice-commands-adapters = { path = "../../crates/voice-commands/adapters", version = "0.1.0" }
+voice-commands-contract = { path = "../../crates/voice-commands/contract", version = "0.1.0" }
 voice-notes = { path = "../../crates/voice-notes/core", version = "0.1.0" }
 voice-notes-adapters = { path = "../../crates/voice-notes/adapters", version = "0.1.0" }
 voice-notes-contract = { path = "../../crates/voice-notes/contract", version = "0.1.0" }

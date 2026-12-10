@@ -23,6 +23,7 @@ use dictation_contract::{
 use transcript_journal::{SessionInfo, music_event, record};
 use transcript_journal_adapters::SqliteJournal;
 use transcript_journal_contract::Journal;
+use voice_commands_contract::Listener;
 
 /// How often the product reads the list of channels.
 const POLL: Duration = Duration::from_secs(2);
@@ -46,6 +47,8 @@ pub struct Ports {
     pub now_ms: Box<dyn Fn() -> i64 + Send + Sync>,
     /// How often to read the list of channels.
     pub poll: Duration,
+    /// Hears the words as they come. The voice commands use it.
+    pub listener: Option<Arc<dyn Listener>>,
 }
 
 impl std::fmt::Debug for Ports {
@@ -91,18 +94,38 @@ struct Recorder {
     assembler: TurnAssembler,
     journal: Arc<dyn Journal>,
     info: SessionInfo,
+    /// Hears the words as they come, for the voice commands.
+    listener: Option<Arc<dyn Listener>>,
+    /// The id of the channel, such as `input:<uid>`.
+    channel: String,
+}
+
+/// The time now, in milliseconds since the Unix epoch.
+fn clock_ms() -> i64 {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
 }
 
 impl Recorder {
     fn handle(&mut self, events: Vec<dictation_contract::TranscriptEvent>, last: bool) {
-        let mut turns: Vec<_> = events
-            .into_iter()
-            .filter_map(|e| self.assembler.push(e))
-            .collect();
+        let mut turns = Vec::new();
+        for event in events {
+            if let (Some(listener), dictation_contract::TranscriptEvent::Partial { text }) =
+                (&self.listener, &event)
+            {
+                listener.partial(&self.channel, text, clock_ms());
+            }
+            turns.extend(self.assembler.push(event));
+        }
         if last {
             turns.extend(self.assembler.finish());
         }
         for turn in turns {
+            if let Some(listener) = &self.listener {
+                listener.turn(&self.channel, &turn.text, clock_ms());
+            }
             if let Some(utterance) = record(&self.info, &turn)
                 && let Err(error) = self.journal.append(utterance)
             {
@@ -269,7 +292,12 @@ impl Voice {
     ///
     /// `bluetooth_inputs` says if the microphone of a Bluetooth headset counts as a
     /// channel. The menu changes it, and the next channel poll follows it.
-    pub fn product(places: &Locations, bluetooth_inputs: Arc<AtomicBool>) -> Result<Self, String> {
+    /// `listener` hears the words of each channel as they come.
+    pub fn product(
+        places: &Locations,
+        bluetooth_inputs: Arc<AtomicBool>,
+        listener: Option<Arc<dyn Listener>>,
+    ) -> Result<Self, String> {
         std::fs::create_dir_all(&places.data_dir)
             .map_err(|e| format!("{}: {e}", places.data_dir.display()))?;
         let journal = SqliteJournal::open(places.data_dir.join("transcripts.sqlite"))
@@ -299,13 +327,9 @@ impl Voice {
                 )
             }),
             journal: Arc::new(journal),
-            now_ms: Box::new(|| {
-                let elapsed = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default();
-                i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
-            }),
+            now_ms: Box::new(clock_ms),
             poll: POLL,
+            listener,
         }))
     }
 }
@@ -370,6 +394,8 @@ fn open(
             started_at_ms,
             engine: format!("{} {}", info.engine, info.model),
         },
+        listener: ports.listener.clone(),
+        channel: channel.id(),
     }));
     let mut source = (ports.source)(channel);
     let sink_recorder = Arc::clone(&recorder);
@@ -547,6 +573,15 @@ mod tests {
     }
 
     fn voice(channels: Vec<Channel>, journal: Arc<dyn Journal>, broken: &'static str) -> Voice {
+        listening(channels, journal, broken, None)
+    }
+
+    fn listening(
+        channels: Vec<Channel>,
+        journal: Arc<dyn Journal>,
+        broken: &'static str,
+        listener: Option<Arc<dyn Listener>>,
+    ) -> Voice {
         Voice::new(Ports {
             recognizer: Box::new(|| Box::new(Scripted)),
             source: Box::new(move |channel| {
@@ -560,6 +595,7 @@ mod tests {
             journal,
             now_ms: Box::new(|| 1_000_000),
             poll: Duration::from_millis(10),
+            listener,
         })
     }
 
@@ -617,6 +653,46 @@ mod tests {
         );
     }
 
+    /// Remembers each turn that it hears.
+    #[derive(Default)]
+    struct Heard(Mutex<Vec<(String, String)>>);
+
+    impl Listener for Heard {
+        fn partial(&self, _channel: &str, _text: &str, _now_ms: i64) {}
+
+        fn turn(&self, channel: &str, text: &str, _now_ms: i64) {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((channel.to_owned(), text.to_owned()));
+        }
+    }
+
+    #[test]
+    fn the_listener_hears_each_turn_with_its_channel() {
+        let journal: Arc<dyn Journal> = Arc::new(SqliteJournal::open_in_memory().unwrap());
+        let heard = Arc::new(Heard::default());
+        let voice = listening(
+            vec![mic("a")],
+            Arc::clone(&journal),
+            "none",
+            Some(Arc::<Heard>::clone(&heard)),
+        );
+        voice.start();
+        let all = wait_for(journal.as_ref(), 2);
+        voice.shutdown();
+        let turns = heard
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert_eq!(turns.len(), all.len(), "one call for each journal row");
+        assert!(
+            turns.iter().all(|(channel, _)| channel == "input:a"),
+            "{turns:?}"
+        );
+    }
+
     #[test]
     fn music_is_recorded_as_a_fact_and_never_recognized() {
         let journal: Arc<dyn Journal> = Arc::new(SqliteJournal::open_in_memory().unwrap());
@@ -643,6 +719,7 @@ mod tests {
                 i64::try_from(clock.load(Ordering::Relaxed)).unwrap_or(0) * 1_200_000
             }),
             poll: Duration::from_millis(10),
+            listener: None,
         });
         voice.start();
         let all = wait_for(journal.as_ref(), 1);
@@ -693,6 +770,7 @@ mod tests {
             journal: Arc::clone(&journal),
             now_ms: Box::new(|| 0),
             poll: Duration::from_millis(10),
+            listener: None,
         });
         voice.start();
         let all = wait_for(journal.as_ref(), 2);

@@ -73,6 +73,35 @@ app="$HOME/Applications/AgentCommunicator Dev.app/Contents/MacOS"
 claude mcp add agent-communicator-dev -- "$app/agent-communicator" mcp
 ```
 
+## Voice commands
+
+The app runs exactly 2 commands, and nothing else. The module is
+`voice-commands`.
+
+- «Покажи погоду» («какая погода в Казани», "what's the weather in London"):
+  the app opens Chrome on a fixed Google weather address, gets the forecast
+  from Open-Meteo, and speaks one sentence in the language of the request.
+  There is no approval bubble.
+- «Стоп» («остановись», «хватит», «не делай этого», "stop"): the app cancels
+  the running and waiting actions and silences the speaker. It reacts to
+  partial words, so it needs about 1 second. A second stop within 2 s is ignored.
+- A command comes only from an `input:*` channel. A video or a call never
+  starts or stops anything. The app decides this, not a model.
+- The place is the spoken one, else the city of the menu item «Город для
+  погоды…» (file `weather-city`). With neither, the app says «Скажите город»
+  and does nothing else. No CoreLocation and no IP lookup.
+- Detection is local (`detect.rs`): at most 12 words, with a weather word and
+  a cue word, or at most 3 words. The weather waits for the final turn.
+- The list of actions is the constant `ACTIONS` in the core crate, and a test
+  fails when it changes. A new action needs a review of what it can reach.
+  The browser adapter opens only `https://` addresses.
+- Each command is a row in the table `command_audit` of the journal file. A
+  weather request is also a note of kind `task`: `done` if the app spoke,
+  else `archived`.
+- The requests use `/usr/bin/curl` with fixed arguments, and a stop kills it.
+  The speaker is `Speaker` from `speech-out-contract`. Until the app has one,
+  it stays silent.
+
 ## Connect to Claude
 
 The right-click item «Подключить к Claude…» has 3 choices. Each one asks the

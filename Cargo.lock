@@ -127,10 +127,14 @@ dependencies = [
  "note-taker-contract",
  "notes-feed",
  "notes-feed-adapters",
+ "speech-out-contract",
  "tempfile",
  "transcript-journal",
  "transcript-journal-adapters",
  "transcript-journal-contract",
+ "voice-commands",
+ "voice-commands-adapters",
+ "voice-commands-contract",
  "voice-notes",
  "voice-notes-adapters",
  "voice-notes-contract",
@@ -1856,6 +1860,29 @@ name = "vcpkg"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
+
+[[package]]
+name = "voice-commands"
+version = "0.1.0"
+dependencies = [
+ "speech-out-contract",
+ "voice-commands-contract",
+]
+
+[[package]]
+name = "voice-commands-adapters"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "voice-commands",
+ "voice-commands-contract",
+]
+
+[[package]]
+name = "voice-commands-contract"
+version = "0.1.0"
 
 [[package]]
 name = "voice-notes"
