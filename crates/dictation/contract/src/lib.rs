@@ -1,0 +1,190 @@
+//! The public contract of the `dictation` module.
+//!
+//! Other modules use only this crate. It holds plain data types and the
+//! traits that the module offers, with no I/O and no `serde` derives.
+
+// A pure crate never needs unsafe code, so no #[expect] can let it in.
+#![forbid(unsafe_code)]
+
+use std::fmt;
+
+/// The sample rate of all audio in this module: 16 kHz, mono, `f32`.
+pub const SAMPLE_RATE_HZ: u32 = 16_000;
+
+/// Where dictation is, from the click that starts it to the end of the turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListeningState {
+    /// Nothing runs.
+    Idle,
+    /// The microphone and the recognizer start.
+    Starting,
+    /// The app hears the user.
+    Listening,
+    /// The microphone is off. The recognizer gives its last words.
+    Finishing,
+    /// Dictation cannot run. The reason is for the user.
+    Unavailable {
+        /// Why dictation cannot run.
+        reason: String,
+    },
+}
+
+/// One recognized word, with its time in seconds from the start of the session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Word {
+    /// The word as written, with its punctuation.
+    pub text: String,
+    /// When the word starts.
+    pub start: f64,
+    /// When the word ends.
+    pub end: f64,
+}
+
+/// What a recognizer reports while it hears audio.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TranscriptEvent {
+    /// Words that are not final. They replace the previous partial text.
+    Partial {
+        /// The open text.
+        text: String,
+    },
+    /// Final words. They are appended to the session text.
+    Commit {
+        /// The final words.
+        words: Vec<Word>,
+    },
+    /// Words that replace all the committed words that are not yet in a turn.
+    Replace {
+        /// The new words.
+        words: Vec<Word>,
+    },
+    /// The recognizer switched to another language.
+    Language {
+        /// The language code, such as `ru`.
+        code: String,
+    },
+    /// The speaker paused. A probability above 0.5 means the sentence ended.
+    EndOfTurn {
+        /// When the pause started, in seconds from the start of the session.
+        at: f64,
+        /// How sure the recognizer is that the sentence ended, from 0 to 1.
+        probability: f32,
+    },
+}
+
+/// A finished piece of speech: one sentence or one thought.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turn {
+    /// The text of the turn.
+    pub text: String,
+    /// The language code, if the recognizer reported one.
+    pub language: Option<String>,
+    /// When the turn starts, in seconds from the start of the session.
+    pub started_at: f64,
+    /// When the turn ends, in seconds from the start of the session.
+    pub ended_at: f64,
+}
+
+/// Which engine and model gave a transcript.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineInfo {
+    /// The engine name, such as `tinyasr`.
+    pub engine: String,
+    /// The model name, such as `en-ru-uk`.
+    pub model: String,
+    /// The SHA-256 of the model file, in hex.
+    pub model_sha256: String,
+}
+
+/// Why dictation failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DictationError {
+    /// The user did not allow the microphone.
+    PermissionDenied,
+    /// There is no microphone or no model.
+    Unavailable(String),
+    /// A part failed while it ran.
+    Failed(String),
+}
+
+impl fmt::Display for DictationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PermissionDenied => f.write_str("microphone access is not allowed"),
+            Self::Unavailable(reason) => write!(f, "dictation is unavailable: {reason}"),
+            Self::Failed(reason) => write!(f, "dictation failed: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for DictationError {}
+
+/// Receives audio frames: 16 kHz mono `f32`. It can run on any thread.
+pub type AudioSink = Box<dyn FnMut(&[f32]) + Send>;
+
+/// A microphone, or a file that plays like one.
+pub trait AudioSource: Send {
+    /// Start to give frames to the sink.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the user denied access or the device does not work.
+    fn start(&mut self, sink: AudioSink) -> Result<(), DictationError>;
+
+    /// Stop. No frame reaches the sink after this returns.
+    fn stop(&mut self);
+}
+
+/// A speech engine. A new engine implements this trait and nothing else changes.
+pub trait Recognizer: Send {
+    /// Which engine and model this is.
+    fn info(&self) -> EngineInfo;
+
+    /// Open a session for one run of dictation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the engine cannot start.
+    fn start_session(&mut self) -> Result<Box<dyn RecognitionSession>, DictationError>;
+}
+
+/// One run of dictation in a recognizer.
+pub trait RecognitionSession: Send {
+    /// Give audio to the engine and get the events that follow.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the engine failed.
+    fn push(&mut self, frames: &[f32]) -> Result<Vec<TranscriptEvent>, DictationError>;
+
+    /// End the session and get the last events.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the engine failed.
+    fn finish(&mut self) -> Result<Vec<TranscriptEvent>, DictationError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_say_what_failed() {
+        assert_eq!(
+            DictationError::PermissionDenied.to_string(),
+            "microphone access is not allowed",
+            "permission message"
+        );
+        assert_eq!(
+            DictationError::Unavailable("no model".into()).to_string(),
+            "dictation is unavailable: no model",
+            "unavailable message"
+        );
+        assert_eq!(
+            DictationError::Failed("boom".into()).to_string(),
+            "dictation failed: boom",
+            "failed message"
+        );
+    }
+}
