@@ -1,16 +1,16 @@
 //! The voice commands: «покажи погоду» and «стоп». The app runs these two and
 //! nothing else, and only from the user's own microphone (`input:*` channels).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use button_look_adapters::appkit::TextMenu;
-use speech_out_contract::Speaker;
+use speech_out_contract::{Speaker, SpeechError, SpeechHandler};
 use transcript_journal_adapters::SqliteJournal;
 use transcript_journal_contract::{Cursor, Journal};
 use voice_commands::{Commander, Ears, Ports};
 use voice_commands_adapters::{ChromeBrowser, FileSettings, OpenMeteo, SqliteAudit, Worker};
-use voice_commands_contract::{AuditEntry, Listener, Memo};
+use voice_commands_contract::{AuditEntry, Browser, CommandError, Listener, Memo};
 use voice_notes::ValidatedNotes;
 use voice_notes_adapters::SqliteNotes;
 use voice_notes_contract::{Author, Content, Kind, NewNote, Notes, Patch, Status};
@@ -121,6 +121,44 @@ impl Memo for TaskNotes {
     }
 }
 
+/// The browser of the dev app. With the file `dev-no-browser` in the data
+/// folder, it only logs the address, so a test does not open Chrome.
+struct DevBrowser {
+    marker: PathBuf,
+}
+
+impl Browser for DevBrowser {
+    fn open(&self, url: &str) -> Result<(), CommandError> {
+        if self.marker.exists() {
+            crate::voice_log::trace(&format!("browser would open {url}"));
+            return Ok(());
+        }
+        ChromeBrowser.open(url)
+    }
+}
+
+/// The speaker of the dev app: it logs what it says and each stop, in `voice.log`.
+struct LoggedSpeaker(Arc<dyn Speaker>);
+
+impl Speaker for LoggedSpeaker {
+    fn speak(&self, text: &str, language: &str, events: SpeechHandler) -> Result<(), SpeechError> {
+        crate::voice_log::trace(&format!("speaker says ({language}): {text}"));
+        self.0.speak(
+            text,
+            language,
+            Box::new(move |event| {
+                crate::voice_log::trace(&format!("speaker event {event:?}"));
+                events(event);
+            }),
+        )
+    }
+
+    fn stop(&self) {
+        crate::voice_log::trace("speaker stop");
+        self.0.stop();
+    }
+}
+
 /// The commands for the app `app_id`. Without them the button still works, so a failure only logs.
 pub(crate) fn for_app(app_id: &str, speaker: Option<Arc<dyn Speaker>>) -> Option<Commands> {
     let built = crate::voice::Locations::bundle(app_id).and_then(|places| {
@@ -154,10 +192,20 @@ pub(crate) fn open(
 ) -> Result<Commands, String> {
     let audit = SqliteAudit::open(data_dir.join("transcripts.sqlite"))?;
     let settings = FileSettings::new(data_dir.join("weather-city"));
+    let speaker: Option<Arc<dyn Speaker>> = match speaker {
+        Some(real) if crate::voice_log::is_dev(data_dir) => Some(Arc::new(LoggedSpeaker(real))),
+        other => other,
+    };
     let commander = Arc::new(Commander::new(Ports {
         speaker,
         weather: Arc::new(OpenMeteo),
-        browser: Arc::new(ChromeBrowser),
+        browser: if crate::voice_log::is_dev(data_dir) {
+            Arc::new(DevBrowser {
+                marker: data_dir.join("dev-no-browser"),
+            })
+        } else {
+            Arc::new(ChromeBrowser)
+        },
         settings: Arc::new(settings.clone()),
         audit: Arc::new(audit),
         memo: Arc::new(TaskNotes { notes, journal }),

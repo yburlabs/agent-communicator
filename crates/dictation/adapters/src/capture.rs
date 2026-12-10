@@ -1,6 +1,7 @@
 //! Live audio from the Mac: an input device, or everything that the Mac plays.
 
 use std::collections::HashSet;
+use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
@@ -20,6 +21,11 @@ use crate::transport;
 const BUFFER_SECONDS: u32 = 2;
 /// How long the worker thread sleeps when the ring buffer is empty.
 const IDLE_SLEEP: Duration = Duration::from_millis(5);
+
+fn log(message: &str) {
+    // Nothing more can be done if stderr is closed.
+    let _ignored: std::io::Result<()> = writeln!(std::io::stderr(), "capture: {message}");
+}
 
 /// The channels that exist now: every input device, and the system output.
 /// Each input says if it connects over Bluetooth.
@@ -120,6 +126,8 @@ struct Running {
 pub struct CpalAudioSource {
     channel: Channel,
     running: Option<RunningHandle>,
+    /// Set by the stream's error callback: cpal pauses the stream and never resumes it.
+    broken: Arc<AtomicBool>,
 }
 
 /// `Running` holds a `cpal::Stream`, which is not `Debug`.
@@ -134,10 +142,11 @@ impl std::fmt::Debug for RunningHandle {
 impl CpalAudioSource {
     /// A source for `channel`. Nothing runs until `start`.
     #[must_use]
-    pub const fn new(channel: Channel) -> Self {
+    pub fn new(channel: Channel) -> Self {
         Self {
             channel,
             running: None,
+            broken: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -173,10 +182,8 @@ fn run_capture(
         }
         if block.is_empty() {
             thread::sleep(IDLE_SLEEP);
-        } else if downsampler
-            .push(&block, &mut |frames| sink(frames))
-            .is_err()
-        {
+        } else if let Err(error) = downsampler.push(&block, &mut |frames| sink(frames)) {
+            log(&format!("the converter failed: {error}"));
             break;
         }
     }
@@ -205,6 +212,8 @@ impl AudioSource for CpalAudioSource {
         let capacity = usize::try_from(rate.saturating_mul(BUFFER_SECONDS))
             .map_err(|e| DictationError::Failed(e.to_string()))?;
         let (mut producer, consumer) = RingBuffer::<f32>::new(capacity);
+        self.broken.store(false, Ordering::Release);
+        let broken = Arc::clone(&self.broken);
         let mut mono = Vec::new();
         let stream = device
             .build_input_stream(
@@ -218,7 +227,12 @@ impl AudioSource for CpalAudioSource {
                         }
                     }
                 },
-                |_| {},
+                // cpal pauses a stream when its device changes rate or goes away, and
+                // then reports it here. The controller sees the silence and reopens the channel.
+                move |error| {
+                    broken.store(true, Ordering::Release);
+                    log(&format!("the audio stream stopped: {error}"));
+                },
                 None,
             )
             .map_err(|e| map_error(&e))?;
@@ -243,6 +257,10 @@ impl AudioSource for CpalAudioSource {
             thread,
         }));
         Ok(())
+    }
+
+    fn failed(&self) -> bool {
+        self.broken.load(Ordering::Acquire)
     }
 
     fn stop(&mut self) {

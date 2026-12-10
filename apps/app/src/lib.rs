@@ -6,12 +6,15 @@
 
 mod commands;
 mod connect;
+mod dev_mic;
+mod echo;
 mod feed;
 mod looks;
 mod mcp;
 mod notes_agent;
 mod speech;
 mod voice;
+mod voice_log;
 
 use agent_gateway_adapters::Mode;
 use std::io::Write as _;
@@ -26,7 +29,7 @@ use button_look_adapters::appkit;
 use button_look_adapters::{FileLedger, app_id};
 use button_look_contract::{LedgerError, LookKey};
 pub use looks::{LedgerLooks, PreviewLooks, fallback_look};
-pub use voice::{Locations, Ports, Voice};
+pub use voice::{Locations, Ports, Voice, Watch};
 
 /// The most serials that one snapshot run draws.
 const MAX_SNAPSHOT_SERIALS: u64 = 500;
@@ -147,9 +150,15 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         return Ok(Vec::new());
     }
     let app_id = ledgers.app_id();
-    let speaker = speech::bundle_speaker();
+    // The microphone hears the speaker, so the voice input must know when it plays.
+    let echo = echo::Echo::new();
+    let speaker = speech::bundle_speaker().map(|real| echo::EchoSpeaker::wrap(real, &echo));
     let commands = commands::for_app(&app_id, speaker.clone());
-    let voice = open_voice(&app_id, commands.as_ref().map(|c| Arc::clone(&c.listener)));
+    let voice = open_voice(
+        &app_id,
+        commands.as_ref().map(|c| Arc::clone(&c.listener)),
+        &echo,
+    );
     let notes = open_notes(&app_id);
     let data_dir = Locations::bundle(&app_id).map(|places| places.data_dir);
     let setup: Box<dyn FnOnce(&appkit::FloatingButton)> = Box::new(move |button| {
@@ -252,6 +261,7 @@ fn open_notes(app_id: &str) -> Option<Rc<notes_agent::NoteAgent>> {
 fn open_voice(
     app_id: &str,
     listener: Option<Arc<dyn voice_commands_contract::Listener>>,
+    echo: &Arc<echo::Echo>,
 ) -> Option<VoiceParts> {
     let places = match Locations::bundle(app_id) {
         Ok(places) => places,
@@ -262,12 +272,20 @@ fn open_voice(
     };
     let bluetooth_file = places.data_dir.join("bluetooth-input");
     let bluetooth = Arc::new(AtomicBool::new(load_flag(&bluetooth_file)));
-    match Voice::product(&places, Arc::clone(&bluetooth), listener) {
-        Ok(voice) => Some(VoiceParts {
-            voice: Rc::new(voice),
-            bluetooth,
-            bluetooth_file,
-        }),
+    let heard = Arc::clone(echo);
+    let speaking: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || heard.playing());
+    match Voice::product(&places, Arc::clone(&bluetooth), listener, Some(speaking)) {
+        Ok(voice) => {
+            // With the fake microphone of the dev app, listening starts at once: nobody clicks.
+            if dev_mic::folder(&places.data_dir).is_some() {
+                voice.start();
+            }
+            Some(VoiceParts {
+                voice: Rc::new(voice),
+                bluetooth,
+                bluetooth_file,
+            })
+        }
         Err(error) => {
             looks::log(&format!("voice input is off: {error}"));
             None

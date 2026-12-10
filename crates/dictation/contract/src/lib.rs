@@ -204,6 +204,12 @@ pub trait AudioSource: Send {
 
     /// Stop. No frame reaches the sink after this returns.
     fn stop(&mut self);
+
+    /// True if the device stopped the stream, so no more frames will come
+    /// until the source starts again. A file source never fails this way.
+    fn failed(&self) -> bool {
+        false
+    }
 }
 
 /// A speech engine. A new engine implements this trait and nothing else changes.

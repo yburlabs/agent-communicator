@@ -20,6 +20,10 @@ const MAX_TURN_WORDS: usize = 120;
 /// A turn with final words ends after this many seconds with no event.
 const QUIET_END_SECONDS: f64 = 2.5;
 
+/// How long after a sentence end the engine may still send the last words, in seconds of audio.
+/// The engine sends the end 0.24 s into the pause and the words at 0.48 s.
+const LAST_WORDS_WITHIN: f64 = 0.8;
+
 /// What the caller does after a click.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClickAction {
@@ -106,6 +110,8 @@ pub struct TurnAssembler {
     last_at: f64,
     /// Seconds of audio since the last event.
     quiet: f64,
+    /// The time of a sentence end that came before the last words of the sentence.
+    ended_at: Option<f64>,
 }
 
 impl TurnAssembler {
@@ -119,6 +125,7 @@ impl TurnAssembler {
             language: None,
             last_at: 0.0,
             quiet: 0.0,
+            ended_at: None,
         }
     }
 
@@ -128,25 +135,34 @@ impl TurnAssembler {
         &self.partial
     }
 
-    /// Take one event. Returns the turn that the event ends, if any.
+    /// Take one event. Returns the turn that the event ends, if any. A sentence
+    /// end gives its turn with the words that follow it, or from [`Self::settle`].
     pub fn push(&mut self, event: TranscriptEvent) -> Option<Turn> {
         self.quiet = 0.0;
         match event {
             TranscriptEvent::Partial { text } => {
+                // New words after the end mean that the speaker went on.
+                if self.ended_at.is_some() && text != self.partial {
+                    self.ended_at = None;
+                }
                 self.partial = text;
                 None
             }
             TranscriptEvent::Commit { words } => {
+                let turn = self.words_after_end(&words);
                 self.note_end(&words);
                 self.committed.extend(words);
                 self.partial.clear();
-                self.take_if_long()
+                turn.or_else(|| self.close_if_ended())
+                    .or_else(|| self.take_if_long())
             }
             TranscriptEvent::Replace { words } => {
+                let turn = self.words_after_end(&words);
                 self.note_end(&words);
                 self.committed = words;
                 self.partial.clear();
-                self.take_if_long()
+                turn.or_else(|| self.close_if_ended())
+                    .or_else(|| self.take_if_long())
             }
             TranscriptEvent::Language { code } => {
                 self.language = Some(code);
@@ -154,11 +170,12 @@ impl TurnAssembler {
             }
             TranscriptEvent::EndOfTurn { at, probability } => {
                 self.last_at = self.last_at.max(at);
+                // The engine sends the end 0.24 s into the pause, before the last
+                // words of the sentence. The turn closes with those words.
                 if probability > SENTENCE_END {
-                    self.take_turn(false)
-                } else {
-                    None
+                    self.ended_at = Some(at);
                 }
+                None
             }
         }
     }
@@ -175,8 +192,36 @@ impl TurnAssembler {
         }
     }
 
+    /// Call as the audio goes on, with the seconds of audio so far. A sentence
+    /// end whose last words never came gives its turn, from the live text.
+    pub fn settle(&mut self, now: f64) -> Option<Turn> {
+        let at = self.ended_at?;
+        if now < at + LAST_WORDS_WITHIN {
+            return None;
+        }
+        self.ended_at = None;
+        self.take_turn(true)
+    }
+
+    /// Words that start after the sentence end belong to the next sentence.
+    /// Gives the turn of the words before them, if any.
+    fn words_after_end(&mut self, words: &[Word]) -> Option<Turn> {
+        let at = self.ended_at?;
+        if words.first().is_some_and(|w| w.start >= at) {
+            self.ended_at = None;
+            return self.take_turn(false);
+        }
+        None
+    }
+
+    fn close_if_ended(&mut self) -> Option<Turn> {
+        self.ended_at.take()?;
+        self.take_turn(false)
+    }
+
     /// The session ended. Returns the words that no turn holds yet.
     pub fn finish(&mut self) -> Option<Turn> {
+        self.ended_at = None;
         self.take_turn(true)
     }
 
@@ -388,7 +433,9 @@ mod tests {
             word("мир.", 1.0, 1.4),
         ]));
         assert_eq!(a.partial(), "", "commit clears the partial");
-        let turn = a.push(end_of_turn(1.9, 0.93));
+        assert_eq!(a.push(end_of_turn(1.9, 0.93)), None, "the words may follow");
+        assert_eq!(a.settle(2.0), None, "not yet");
+        let turn = a.settle(2.8);
         assert_eq!(
             turn,
             Some(Turn {
@@ -455,13 +502,80 @@ mod tests {
             text: "Hello.".to_owned(),
         });
         assert_eq!(a.push(end_of_turn(1.0, 0.8)), None, "no final words yet");
-        a.push(commit(vec![word("Hello.", 0.1, 0.6)]));
+        let turn = a.push(commit(vec![word("Hello.", 0.1, 0.6)]));
+        assert_eq!(turn.map(|t| t.text), Some("Hello.".to_owned()), "one turn");
+        assert_eq!(a.finish(), None, "no second turn");
+    }
+
+    #[test]
+    fn the_last_words_after_the_sentence_end_close_the_turn_at_once() {
+        // The engine sends the end 0.24 s into the pause and the words 0.24 s later.
+        let mut a = TurnAssembler::new(mic());
+        assert_eq!(a.push(end_of_turn(4.12, 0.58)), None, "no words yet");
+        let turn = a.push(commit(vec![
+            word("Покажи", 2.88, 3.2),
+            word("погоду.", 3.48, 3.88),
+        ]));
         assert_eq!(
-            a.finish().map(|t| t.text),
-            Some("Hello.".to_owned()),
-            "one turn"
+            turn.map(|t| t.text),
+            Some("Покажи погоду.".to_owned()),
+            "the turn waits for no later speech"
         );
         assert_eq!(a.finish(), None, "no second turn");
+    }
+
+    #[test]
+    fn a_sentence_whose_end_had_a_low_chance_joins_the_next_one() {
+        // The first end is 0.49, so the speaker goes on. The second end comes
+        // before the words of the second sentence, which close the turn.
+        let mut a = TurnAssembler::new(mic());
+        a.push(commit(vec![word("Привет.", 0.0, 0.5)]));
+        assert_eq!(a.push(end_of_turn(0.8, 0.49)), None, "not an end");
+        assert_eq!(a.push(end_of_turn(2.0, 0.82)), None, "words follow");
+        let turn = a.push(commit(vec![word("Хочу.", 1.2, 1.7)]));
+        assert_eq!(
+            turn.map(|t| t.text),
+            Some("Привет. Хочу.".to_owned()),
+            "one turn"
+        );
+    }
+
+    #[test]
+    fn words_that_start_after_the_end_belong_to_the_next_turn() {
+        // The end at 1.0 came first, then new speech began at 1.2.
+        let mut a = TurnAssembler::new(mic());
+        a.push(end_of_turn(1.0, 0.9));
+        assert_eq!(a.push(commit(vec![word("two", 1.2, 1.5)])), None, "kept");
+        assert_eq!(a.finish().map(|t| t.text), Some("two".to_owned()), "later");
+    }
+
+    #[test]
+    fn an_end_with_no_last_words_settles_from_the_live_text() {
+        let mut a = TurnAssembler::new(mic());
+        a.push(TranscriptEvent::Partial {
+            text: "Стоп".to_owned(),
+        });
+        a.push(end_of_turn(2.0, 0.9));
+        assert_eq!(a.settle(2.5), None, "the words may still come");
+        assert_eq!(
+            a.settle(2.9).map(|t| t.text),
+            Some("Стоп".to_owned()),
+            "settled"
+        );
+        assert_eq!(a.settle(9.0), None, "once");
+    }
+
+    #[test]
+    fn new_live_words_cancel_a_waiting_end() {
+        let mut a = TurnAssembler::new(mic());
+        a.push(TranscriptEvent::Partial {
+            text: "раз".to_owned(),
+        });
+        a.push(end_of_turn(1.0, 0.9));
+        a.push(TranscriptEvent::Partial {
+            text: "раз два".to_owned(),
+        });
+        assert_eq!(a.settle(5.0), None, "the speaker went on");
     }
 
     #[test]
