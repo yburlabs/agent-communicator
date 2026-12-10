@@ -116,6 +116,9 @@ fn choose(
     chosen
 }
 
+/// The level (RMS) above which an app channel carries sound, about -80 dB: a tap is silent when nothing plays.
+const APP_SOUND: f32 = 0.0001;
+
 fn log(message: &str) {
     crate::voice_log::line(message);
 }
@@ -362,7 +365,10 @@ impl Recorder {
                     "{} copy of an app dropped: {}",
                     self.channel, turn.text
                 )),
-                Mic::Held => {}
+                Mic::Held => crate::voice_log::trace(&format!(
+                    "{} held for an app turn: {}",
+                    self.channel, turn.text
+                )),
             }
         } else {
             emitter.emit(turn);
@@ -373,6 +379,11 @@ impl Recorder {
         let began = Instant::now();
         let from = self.seconds_heard();
         self.audio_samples = self.audio_samples.saturating_add(frames.len());
+        // The sound of an app is heard before its words come: the microphone
+        // engine may end the same sentence first, and its turn must wait.
+        if self.channel.starts_with("output:") && level(frames) > APP_SOUND {
+            lock(&self.duplicates).app_heard(clock_ms());
+        }
         if self.speaking.as_ref().is_some_and(|speaking| speaking()) {
             let to = self.seconds_heard();
             self.note_echo(from, to);
@@ -614,7 +625,16 @@ impl Voice {
             channels: Box::new(move || {
                 // The dev app can listen to a folder of files in place of every device.
                 if crate::dev_mic::folder(&data_dir).is_some() {
-                    return vec![crate::dev_mic::channel()];
+                    // A test copy also hears what `live-audio` plays with `afplay`: a
+                    // process with no bundle id, which is no app of the user.
+                    let mut all = vec![crate::dev_mic::channel()];
+                    all.extend(
+                        available_channels(true)
+                            .into_iter()
+                            .map(|info| info.channel)
+                            .filter(|c| matches!(c, Channel::App { bundle } if bundle.starts_with("pid:"))),
+                    );
+                    return all;
                 }
                 choose(
                     // A test copy also hears what `live-audio` plays with `afplay`.

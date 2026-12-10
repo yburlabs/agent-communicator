@@ -22,10 +22,10 @@ const COVERAGE_TENTHS: usize = 7;
 
 /// An app turn and a microphone turn are the same sentence if they commit
 /// this close in time. The microphone engine is slower and less sure.
-const MATCH_MS: i64 = 3_000;
+const MATCH_MS: i64 = 6_000;
 
 /// A microphone turn waits this long for the app turn that may come later.
-const HOLD_MS: i64 = 3_000;
+const HOLD_MS: i64 = 4_000;
 
 /// An app channel counts as active for this long after it was heard.
 const ACTIVE_MS: i64 = 5_000;
@@ -248,8 +248,8 @@ mod tests {
         f.app_heard(9_500);
         let own = "remind me to call the bank tomorrow morning";
         assert_eq!(f.mic_turn(10_000, own, 3), Mic::Held);
-        assert!(f.release(12_900).is_empty(), "still waiting");
-        assert_eq!(f.release(13_000), vec![3]);
+        assert!(f.release(13_900).is_empty(), "still waiting");
+        assert_eq!(f.release(14_000), vec![3]);
     }
 
     #[test]

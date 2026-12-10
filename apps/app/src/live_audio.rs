@@ -13,6 +13,11 @@
 //! 2. Echo: a copy with the fake microphone and the silent speaker speaks a
 //!    text. Speech on the fake microphone during it is dropped as echo. The
 //!    same speech after it is a turn.
+//! 3. Duplicate: a copy with the fake microphone hears `afplay` through its
+//!    tap, and the fake microphone plays the same speech at the same time, as
+//!    laptop speakers make a real microphone do. The app turn stays and the
+//!    microphone copy is dropped. The same speech on the microphone after the
+//!    player ended is the user's and stays.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -38,6 +43,10 @@ const SILENCE_MS: u64 = 10_000;
 const SPOKEN: &str = "This is a test of the echo guard. The app reads this text aloud, and the microphone must not keep it as words of the user. It ends in a few seconds.";
 /// The speech on the fake microphone in the echo test.
 const HEARD: &str = "Please remember to buy milk and bread on the way home tonight.";
+/// The speech that the player and the fake microphone share in the duplicate test.
+const SHARED: &str = "In my lab we study how memory works and why people forget names so quickly.";
+/// The user's own words in the duplicate test: not in the video.
+const OWN: &str = "Please remember to order flowers for my mother on Friday afternoon.";
 /// The uid prefix of the aggregate of our own tap.
 const OWN_TAP: &str = "com.yburlabs.agent-communicator.tap";
 
@@ -224,6 +233,59 @@ pub(crate) fn judge_echo(lines: &[Line], run: EchoRun) -> Vec<Check> {
             "the same speech after our voice is a turn",
             overlap(HEARD, &late.join(" ")) >= MIN_OVERLAP,
             format!("kept {late:?}"),
+        ),
+    ]
+}
+
+/// When the duplicate test played.
+#[derive(Debug, Clone)]
+pub(crate) struct DuplicateRun {
+    /// The channel of the player, `output:pid:<pid>`.
+    pub player: String,
+    /// The player and the fake microphone started the shared speech.
+    pub shared_ms: u64,
+    /// The fake microphone got the user's own speech, after the player ended.
+    pub own_ms: u64,
+}
+
+/// Judge the log of the duplicate test.
+pub(crate) fn judge_duplicate(lines: &[Line], run: &DuplicateRun) -> Vec<Check> {
+    let mic = crate::dev_mic::channel().id();
+    let app: Vec<&str> = commits(lines, &run.player)
+        .into_iter()
+        .map(|(_, words)| words)
+        .collect();
+    let kept: Vec<(u64, &str)> = commits(lines, &mic);
+    let kept_shared: Vec<&str> = kept
+        .iter()
+        .filter(|(ms, _)| *ms >= run.shared_ms && *ms < run.own_ms)
+        .map(|(_, words)| *words)
+        .collect();
+    let dropped: Vec<&str> = lines
+        .iter()
+        .filter(|line| line.ms >= run.shared_ms && line.ms < run.own_ms)
+        .filter_map(|line| line.text.strip_prefix(&format!("{mic} copy of ")))
+        .collect();
+    let own: Vec<&str> = kept
+        .iter()
+        .filter(|(ms, _)| *ms >= run.own_ms)
+        .map(|(_, words)| *words)
+        .collect();
+    vec![
+        check(
+            "the app channel keeps the shared speech",
+            overlap(SHARED, &app.join(" ")) >= MIN_OVERLAP,
+            format!("overlap {:.2}: {app:?}", overlap(SHARED, &app.join(" "))),
+        ),
+        check(
+            "the microphone copy of it is dropped",
+            !dropped.is_empty() && overlap(SHARED, &kept_shared.join(" ")) < 0.3,
+            format!("dropped {dropped:?}; kept {kept_shared:?}"),
+        ),
+        check(
+            "the user's own speech on the microphone is kept",
+            overlap(OWN, &own.join(" ")) >= MIN_OVERLAP,
+            format!("kept {own:?}"),
         ),
     ]
 }
@@ -470,6 +532,53 @@ fn echo(bundle: &Path, work: &Path) -> Result<(Vec<Check>, Vec<Line>), String> {
     ))
 }
 
+/// The duplicate test. It gives its checks and the log of the copy.
+fn duplicate(bundle: &Path, work: &Path) -> Result<(Vec<Check>, Vec<Line>), String> {
+    let shared = work.join("shared.wav");
+    // The channel of the player opens at the next scan, up to 2 s after its sound starts.
+    speech(&shared, &format!("[[slnc 3000]] {SHARED}"))?;
+    let own = work.join("own.wav");
+    speech(&own, OWN)?;
+    let mic = work.join("duplicate-mic");
+    std::fs::create_dir_all(&mic).map_err(|e| e.to_string())?;
+    let copy = TestCopy::start(bundle, &work.join("duplicate"), Some(&mic))?;
+    copy.send("listen", "")?;
+    let channel = crate::dev_mic::channel().id();
+    let opened = format!("open {channel}");
+    copy.wait_for(Duration::from_secs(10), |line| line.text == opened)?;
+    let mut afplay = Command::new("/usr/bin/afplay")
+        .args(["-v", VOLUME])
+        .arg(&shared)
+        .spawn()
+        .map_err(|e| format!("afplay: {e}"))?;
+    let player = format!("output:pid:{}", afplay.id());
+    let shared_ms = play_on_mic(&shared, &mic, "shared")?;
+    let status = afplay.wait().map_err(|e| format!("afplay: {e}"))?;
+    if !status.success() {
+        return Err(format!("afplay failed: {status}"));
+    }
+    // The player is gone, so its channel closes with its last words at the next scan.
+    let closed = format!("close {player}:");
+    let _closed = copy.wait_for(Duration::from_secs(8), |line| {
+        line.text.starts_with(&closed)
+    });
+    // The microphone turn waits 3 s for an app turn, and an app counts as heard for 5 s.
+    thread::sleep(Duration::from_secs(8));
+    let own_ms = play_on_mic(&own, &mic, "own")?;
+    let committed = format!("{channel} commits: ");
+    let _kept = copy.wait_for(Duration::from_secs(15), |line| {
+        line.ms >= own_ms && line.text.starts_with(&committed)
+    });
+    copy.send("stop", "")?;
+    let lines = copy.lines();
+    let run = DuplicateRun {
+        player,
+        shared_ms,
+        own_ms,
+    };
+    Ok((judge_duplicate(&lines, &run), lines))
+}
+
 /// One part of the live test: its checks and the log of its copy.
 type LiveTest = fn(&Path, &Path) -> Result<(Vec<Check>, Vec<Line>), String>;
 
@@ -481,7 +590,11 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let mut report = Vec::new();
     let mut failed = false;
-    let tests: [(&str, LiveTest); 2] = [("capture", capture), ("echo", echo)];
+    let tests: [(&str, LiveTest); 3] = [
+        ("capture", capture),
+        ("echo", echo),
+        ("duplicate", duplicate),
+    ];
     for (name, test) in tests {
         match test(&bundle, &work) {
             Ok((checks, lines)) => {
@@ -616,5 +729,32 @@ mod tests {
         assert!(judge_echo(&good, run).iter().all(|c| c.pass));
         let leaked = vec![line(2_000, &format!("{mic} commits: {HEARD}"))];
         assert!(judge_echo(&leaked, run).iter().all(|c| !c.pass));
+    }
+
+    #[test]
+    fn a_dropped_copy_and_a_kept_own_speech_pass() {
+        let mic = crate::dev_mic::channel().id();
+        let run = DuplicateRun {
+            player: PLAYER.to_owned(),
+            shared_ms: 1_000,
+            own_ms: 20_000,
+        };
+        let good = vec![
+            line(6_000, &format!("{PLAYER} commits: {SHARED}")),
+            line(6_200, &format!("{mic} copy of {PLAYER} dropped: {SHARED}")),
+            line(25_000, &format!("{mic} commits: {OWN}")),
+        ];
+        assert!(judge_duplicate(&good, &run).iter().all(|c| c.pass));
+        let leaked = vec![
+            line(6_000, &format!("{PLAYER} commits: {SHARED}")),
+            line(6_200, &format!("{mic} commits: {SHARED}")),
+            line(25_000, &format!("{mic} commits: {OWN}")),
+        ];
+        let failed: Vec<&str> = judge_duplicate(&leaked, &run)
+            .iter()
+            .filter(|c| !c.pass)
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(failed, vec!["the microphone copy of it is dropped"]);
     }
 }

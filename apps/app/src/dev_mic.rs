@@ -81,6 +81,9 @@ fn run(dir: &Path, stop: &AtomicBool, sink: AudioSink) {
                 let forward = Arc::clone(&sink);
                 let played = FileAudioSource::new(&done).start(Box::new(move |frames| {
                     (forward.lock().unwrap_or_else(PoisonError::into_inner))(frames);
+                    // A real microphone gives sound as fast as it is spoken, so a
+                    // test can place it beside an app that plays the same speech.
+                    thread::sleep(FRAME);
                 }));
                 if let Err(error) = played {
                     crate::voice_log::line(&format!("dev-mic: {error}"));
