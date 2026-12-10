@@ -30,6 +30,10 @@ fn main() -> ExitCode {
     libtest_mimic::run(&args, trials).exit_code()
 }
 
+/// The app id of the test ledgers. No app has it, so a hand-over never
+/// brings the user's own copy forward.
+const NO_SUCH_APP: &str = "com.example.no-such-app";
+
 /// A fresh folder for one test.
 fn folder(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("agent-communicator-{name}-{}", std::process::id()))
@@ -46,6 +50,10 @@ impl Ledgers for At {
     fn read_key(&self) -> Result<Option<LookKey>, LedgerError> {
         FileLedger::read_key(&self.0)
     }
+
+    fn app_id(&self) -> String {
+        NO_SUCH_APP.to_owned()
+    }
 }
 
 /// A ledger that always fails with its error.
@@ -58,6 +66,10 @@ impl Ledgers for Failing {
 
     fn read_key(&self) -> Result<Option<LookKey>, LedgerError> {
         Err(self.0.clone())
+    }
+
+    fn app_id(&self) -> String {
+        NO_SUCH_APP.to_owned()
     }
 }
 
@@ -126,7 +138,9 @@ fn wrong_arguments_fail() -> Result<(), Failed> {
 }
 
 fn self_test_passes() -> Result<(), Failed> {
-    if run(&["--self-test"], &Failing(LedgerError::new("unused"))) == ExitCode::SUCCESS {
+    // --invisible: the panel shows nothing on the user's screen.
+    let args = ["--self-test", "--invisible"];
+    if run(&args, &Failing(LedgerError::new("unused"))) == ExitCode::SUCCESS {
         Ok(())
     } else {
         Err("the self-test failed".into())

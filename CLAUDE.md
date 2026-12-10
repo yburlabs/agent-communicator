@@ -25,9 +25,17 @@ Create a module only with the `new-module` skill, never by hand.
 
 ## Build and release the app
 
-- To test the app on this Mac, run `mise run app:install`. It runs
-  `app:bundle` and copies `target/release/AgentCommunicator.app` to
-  `/Applications`.
+- The user runs the release app `/Applications/AgentCommunicator.app`.
+  Never install, quit or change it. Never touch its data in
+  `~/Library/Application Support/com.yburlabs.agent-communicator/`.
+- To test the app on this Mac, run `mise run app:install`. It builds the
+  dev app `AgentCommunicator Dev` and installs it in `~/Applications`. It
+  restarts only that copy.
+- The dev app has the bundle id `com.yburlabs.agent-communicator.dev`.
+  It keeps its own ledger and never updates itself.
+- `app:bundle` builds the release app only if `DEVELOPER_ID_IDENTITY` is
+  set. Only the release workflow sets it.
+- Tests show no window to the user: each test panel has alpha 0.
 - If the user asks to release the app, read
   `.claude/skills/release/SKILL.md` and follow it. The user can also type
   `/release`. Release only when the user asks: a tag push publishes the app.

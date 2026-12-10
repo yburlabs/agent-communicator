@@ -14,6 +14,14 @@ release. Installed apps read `appcast.xml` and offer the update.
 The user's request to release is the approval to push the tag. Release
 only `main`, and only when the user asks.
 
+Never build, install or quit the release app on this Mac. The user runs
+it from `/Applications/AgentCommunicator.app`. Its data is in
+`~/Library/Application Support/com.yburlabs.agent-communicator/`. Only
+the release workflow builds a release app: `app:bundle` builds one only
+when `DEVELOPER_ID_IDENTITY` is set. For local tests, use
+`mise run app:install`. It installs the dev app
+`~/Applications/AgentCommunicator Dev.app`, which never updates itself.
+
 ## Steps
 
 1. Run `git fetch --tags origin`.

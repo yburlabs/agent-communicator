@@ -5,8 +5,10 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-/// The folder of the app's data inside the home folder.
-const APP_FOLDER: &str = "Library/Application Support/com.yburlabs.agent-communicator";
+use crate::identity::app_id;
+
+/// The folder inside the home folder that holds one folder for each app id.
+const SUPPORT_FOLDER: &str = "Library/Application Support";
 /// The name of the ledger file in the app folder.
 const FILE_NAME: &str = "button-look.ledger";
 /// The first line of every ledger file.
@@ -33,7 +35,9 @@ pub struct FileLedger {
 }
 
 impl FileLedger {
-    /// Open the ledger in `~/Library/Application Support/com.yburlabs.agent-communicator/`.
+    /// Open the ledger in `~/Library/Application Support/<app id>/`, with
+    /// the id from [`app_id`]. So a dev build never opens the ledger of a
+    /// release build.
     ///
     /// # Errors
     ///
@@ -173,7 +177,12 @@ impl LookLedger for FileLedger {
 }
 
 fn default_folder() -> Option<PathBuf> {
-    std::env::home_dir().map(|home| home.join(APP_FOLDER))
+    std::env::home_dir().map(|home| folder_for(&home, &app_id()))
+}
+
+/// Gives the data folder of the app with `app_id` in the `home` folder.
+fn folder_for(home: &Path, app_id: &str) -> PathBuf {
+    home.join(SUPPORT_FOLDER).join(app_id)
 }
 
 fn failure(action: &str, path: &Path, error: &std::io::Error) -> LedgerError {
@@ -217,10 +226,11 @@ fn parse(text: &str) -> Option<(LookKey, u64)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FILE_NAME, FileLedger, LOCK_NAME, default_folder, parse, render};
+    use super::{FILE_NAME, FileLedger, LOCK_NAME, default_folder, folder_for, parse, render};
+    use crate::identity::RELEASE_APP_ID;
     use button_look_contract::{LedgerError, LookKey, LookLedger};
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn folder(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!("button-look-{}-{name}", std::process::id()));
@@ -359,9 +369,26 @@ mod tests {
     fn the_default_folder_is_in_application_support() {
         let folder = default_folder().unwrap();
         assert!(
-            folder.ends_with("Library/Application Support/com.yburlabs.agent-communicator"),
-            "the folder is {}",
+            folder.ends_with(Path::new("Library/Application Support").join(RELEASE_APP_ID)),
+            "with no bundle, the folder is the release folder, not {}",
             folder.display()
+        );
+    }
+
+    #[test]
+    fn each_app_id_has_its_own_folder() {
+        let home = Path::new("/Users/someone");
+        assert_eq!(
+            folder_for(home, "com.yburlabs.agent-communicator.dev"),
+            Path::new(
+                "/Users/someone/Library/Application Support/com.yburlabs.agent-communicator.dev"
+            ),
+            "a dev build keeps its ledger apart from a release build"
+        );
+        assert_ne!(
+            folder_for(home, "com.yburlabs.agent-communicator.dev"),
+            folder_for(home, RELEASE_APP_ID),
+            "the dev and release folders differ"
         );
     }
 }

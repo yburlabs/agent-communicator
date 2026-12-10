@@ -53,10 +53,13 @@ pub(crate) fn trials() -> Vec<Trial> {
     ]
 }
 
+/// A button that the user cannot see or hit, so a test run shows nothing
+/// on the user's screen.
 fn button() -> Result<FloatingButton, String> {
     let mtm = main_thread()?;
     objc2_app_kit::NSApplication::sharedApplication(mtm);
     let button = FloatingButton::new(mtm, Box::new(TestLooks::default()));
+    button.hide_from_user();
     button.set_reduce_motion(Some(false));
     Ok(button)
 }
@@ -71,6 +74,10 @@ fn shows_a_floating_panel() -> Result<(), String> {
     check(!button.is_visible(), "the panel is hidden before show")?;
     button.show();
     check(button.is_visible(), "the panel is on screen after show")?;
+    check(
+        button.is_hidden_from_user(),
+        "a test panel is invisible and lets the mouse through",
+    )?;
     let size = button.frame().size;
     check(
         same(size.width, 132.0) && same(size.height, 132.0),

@@ -47,15 +47,21 @@ impl Report {
 /// events and checks the state after each step: rest, hover, click, drag
 /// and rest again.
 ///
+/// The user sees the panel only if `seen`. A test passes `false`, so no
+/// panel shows on the user's screen.
+///
 /// # Errors
 ///
 /// Gives an error if it is not on the main thread or `AppKit` refuses to
 /// make an event.
-pub fn self_test(source: Box<dyn LookSource>) -> Result<Report, String> {
+pub fn self_test(source: Box<dyn LookSource>, seen: bool) -> Result<Report, String> {
     let mtm = main_thread()?;
     NSApplication::sharedApplication(mtm)
         .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let button = FloatingButton::new(mtm, source);
+    if !seen {
+        button.hide_from_user();
+    }
     // Test the full motion, whatever the system setting.
     button.set_reduce_motion(Some(false));
     button.show();
