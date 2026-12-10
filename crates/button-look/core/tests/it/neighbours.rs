@@ -9,7 +9,7 @@ fn hue_step(first: f64, second: f64) -> f64 {
 }
 
 #[test]
-fn neighbours_differ_in_hue_symbol_and_loop_kind() {
+fn neighbours_differ_in_hue_figure_and_loop_kind() {
     let mut stream = Stream(3);
     for _ in 0..20 {
         let key = stream.key();
@@ -26,9 +26,9 @@ fn neighbours_differ_in_hue_symbol_and_loop_kind() {
                 "serial {serial}: the hue moved {step}"
             );
             assert_ne!(
-                previous.glyph.symbol.trim_end_matches(".fill"),
-                look.glyph.symbol.trim_end_matches(".fill"),
-                "serial {serial} repeats the symbol"
+                previous.figure.curve.name(),
+                look.figure.curve.name(),
+                "serial {serial} repeats the figure family"
             );
             assert_ne!(
                 previous.animation.primary.kind, look.animation.primary.kind,
@@ -45,7 +45,8 @@ fn the_last_serial_follows_its_neighbour() {
     let last = look_for(key, u64::MAX);
     let before = look_for(key, u64::MAX - 1);
     assert_ne!(
-        last.glyph.symbol, before.glyph.symbol,
+        last.figure.curve.name(),
+        before.figure.curve.name(),
         "the last serial still differs"
     );
 }

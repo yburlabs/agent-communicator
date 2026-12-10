@@ -13,11 +13,11 @@ use crate::gradient;
 use crate::permute::{high32, mix64};
 use button_look_contract::{AURORA_BLOBS, Aurora, Blob, Color, Drift, Palette};
 
-/// The lowest contrast of the hover glyph to a blob. The margin above 3:1
+/// The lowest contrast of the hover line to a blob. The margin above 3:1
 /// covers the blend of a blob with the gradient under it.
 pub(crate) const BLOB_CONTRAST: f64 = 3.2;
 /// The shares of the hue turn and lightness change that a blob tries, from
-/// the full change down to none, until its glyph contrast holds.
+/// the full change down to none, until its line contrast holds.
 const SHRINKS: [f64; 5] = [1.0, 0.7, 0.45, 0.2, 0.0];
 
 /// The turns of a drift path on x and y. Ratios such as 1:2 and 2:3 give
@@ -54,7 +54,7 @@ impl Draws {
 
 /// The rest and hover colors of a blob from gradient sample `sample`: the
 /// hue turns by `turn` degrees and the hover lightness moves by `lift`.
-/// Both shrink until the hover glyph keeps `BLOB_CONTRAST` to the blob.
+/// Both shrink until the hover line keeps `BLOB_CONTRAST` to the blob.
 fn blob_colors(palette: &Palette, sample: usize, turn: f64, lift: f64) -> (Color, Color) {
     let pick = |stops: &[Color; 3]| {
         gradient::colors::<GRADIENT_SAMPLES>(stops)
@@ -72,7 +72,7 @@ fn blob_colors(palette: &Palette, sample: usize, turn: f64, lift: f64) -> (Color
     };
     let share = SHRINKS
         .into_iter()
-        .find(|&share| contrast(palette.glyph_hover, shifted(share)) >= BLOB_CONTRAST)
+        .find(|&share| contrast(palette.line_hover, shifted(share)) >= BLOB_CONTRAST)
         .unwrap_or(0.0);
     let hover = if share > 0.0 { shifted(share) } else { hover };
     (rotated(rest, turn * share), hover)
@@ -141,7 +141,7 @@ mod tests {
     use button_look_contract::LookKey;
 
     #[test]
-    fn blobs_keep_the_hover_glyph_readable() {
+    fn blobs_keep_the_hover_line_readable() {
         let key = LookKey([3, 1, 4, 1]);
         for serial in 0..2_000 {
             let look = look_for(key, serial);
@@ -149,7 +149,7 @@ mod tests {
                 // A blob that cannot turn keeps its gradient sample, which
                 // has 3:1.
                 assert!(
-                    contrast(look.palette.glyph_hover, blob.hover) >= 3.0,
+                    contrast(look.palette.line_hover, blob.hover) >= 3.0,
                     "serial {serial}: {blob:?}"
                 );
             }

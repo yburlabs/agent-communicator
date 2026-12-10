@@ -48,13 +48,12 @@ skip = [
 # other: AppKit uses Core Animation and Core Graphics.
 deny = [
   # The audio bindings (cpal, AVFoundation) are used only by the dictation adapters.
-  { crate = "objc2", wrappers = ["block2", "button-look-adapters", "cpal", "dictation-adapters", "dispatch2", "objc2-app-kit", "objc2-audio-toolbox", "objc2-av-foundation", "objc2-avf-audio", "objc2-core-audio", "objc2-core-audio-types", "objc2-core-foundation", "objc2-core-graphics", "objc2-foundation", "objc2-quartz-core", "objc2-symbols"] },
-  { crate = "objc2-foundation", wrappers = ["button-look-adapters", "cpal", "objc2-app-kit", "objc2-audio-toolbox", "objc2-av-foundation", "objc2-avf-audio", "objc2-core-audio", "objc2-quartz-core", "objc2-symbols"] },
+  { crate = "objc2", wrappers = ["block2", "button-look-adapters", "cpal", "dictation-adapters", "dispatch2", "objc2-app-kit", "objc2-audio-toolbox", "objc2-av-foundation", "objc2-avf-audio", "objc2-core-audio", "objc2-core-audio-types", "objc2-core-foundation", "objc2-core-graphics", "objc2-foundation", "objc2-quartz-core"] },
+  { crate = "objc2-foundation", wrappers = ["button-look-adapters", "cpal", "objc2-app-kit", "objc2-audio-toolbox", "objc2-av-foundation", "objc2-avf-audio", "objc2-core-audio", "objc2-quartz-core"] },
   { crate = "cpal", wrappers = ["dictation-adapters"] },
   { crate = "objc2-app-kit", wrappers = ["button-look-adapters"] },
   { crate = "objc2-core-graphics", wrappers = ["button-look-adapters", "objc2-app-kit", "objc2-quartz-core"] },
   { crate = "objc2-quartz-core", wrappers = ["button-look-adapters", "objc2-app-kit"] },
-  { crate = "objc2-symbols", wrappers = ["button-look-adapters"] },
   # SQLite reads and writes the journal file and the notes in it, so only the adapters crates of those modules use it.
   { crate = "rusqlite", wrappers = ["transcript-journal-adapters", "voice-notes-adapters"] },
 ]

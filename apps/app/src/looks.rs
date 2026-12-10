@@ -88,14 +88,10 @@ pub(crate) fn preview_key(read: Result<Option<LookKey>, LedgerError>) -> LookKey
     PREVIEW_KEY
 }
 
-/// The look to show when the ledger fails: serial 0 of the fixed key, with
-/// the `sparkles` symbol.
+/// The look to show when the ledger fails: serial 0 of the fixed key.
 #[must_use]
 pub fn fallback_look() -> ButtonLook {
-    let mut look = look_for(PREVIEW_KEY, 0);
-    look.glyph.symbol = "sparkles";
-    look.glyph.filled = false;
-    look
+    look_for(PREVIEW_KEY, 0)
 }
 
 /// Reports a ledger error. The button still works, so it only logs.
@@ -122,9 +118,9 @@ mod tests {
         );
         assert_eq!(looks.next_look(), None, "a click keeps the current look");
         assert_eq!(
-            fallback_look().glyph.symbol,
-            "sparkles",
-            "the fallback shows sparkles"
+            fallback_look(),
+            button_look::look_for(super::PREVIEW_KEY, 0),
+            "the fallback is serial 0 of the preview key"
         );
     }
 

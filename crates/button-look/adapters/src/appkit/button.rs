@@ -1,12 +1,14 @@
 //! The floating Liquid Glass button: a small panel that floats above all
 //! windows on every Space and draws one `ButtonLook`.
 //!
-//! At rest the glass is clear and half transparent, with the rest stops and
-//! a still aurora as a faint tint. On hover it turns regular, fades to the
-//! opaque hover stops, scales with a spring, plays the symbol effect once,
-//! runs the loops and lets the aurora flow. A click fires a particle burst
-//! and shows the next look: the aurora blobs flow to their new places. Reduce
-//! Motion leaves only 0.2 s crossfades. A drag moves the panel. A
+//! The middle of the button holds an abstract figure: a curve from a small
+//! formula that morphs. At rest the glass is clear and half transparent,
+//! with the rest stops and a slow aurora as a faint tint, and the figure
+//! morphs a little. On hover the glass turns regular, fades to the opaque
+//! hover stops and scales with a spring; the loops run, the aurora flows and
+//! a comet runs along the figure. A click fires a particle burst and shows
+//! the next look: the blobs flow to their new places and the old figure
+//! melts into the new one. Reduce Motion leaves only 0.2 s crossfades. A drag moves the panel. A
 //! right-click opens a menu.
 #![expect(
     unsafe_code,
@@ -16,7 +18,7 @@
 use core::cell::{Cell, OnceCell, RefCell};
 
 use block2::RcBlock;
-use button_look_contract::{ButtonLook, SymbolRendering, SymbolScale, SymbolWeight};
+use button_look_contract::ButtonLook;
 use objc2::Message as _;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -27,44 +29,41 @@ use objc2::{
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityWindowRole,
     NSAnimatablePropertyContainer, NSAnimationContext, NSBackingStoreType, NSBitmapImageFileType,
-    NSBox, NSBoxType, NSColor, NSEvent, NSEventModifierFlags, NSFloatingWindowLevel, NSFontWeight,
-    NSFontWeightBlack, NSFontWeightBold, NSFontWeightHeavy, NSFontWeightLight, NSFontWeightMedium,
-    NSFontWeightRegular, NSFontWeightSemibold, NSFontWeightThin, NSFontWeightUltraLight,
-    NSGlassEffectView, NSGlassEffectViewStyle, NSImage, NSImageSymbolConfiguration,
-    NSImageSymbolScale, NSImageView, NSMenu, NSMenuDelegate, NSPanel, NSResponder, NSScreen,
-    NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior,
-    NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSBox, NSBoxType, NSColor, NSEvent, NSEventModifierFlags, NSFloatingWindowLevel,
+    NSGlassEffectView, NSGlassEffectViewStyle, NSMenu, NSMenuDelegate, NSPanel, NSResponder,
+    NSScreen, NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
     NSWorkspaceScreensDidSleepNotification, NSWorkspaceSessionDidResignActiveNotification,
 };
 use objc2_core_foundation::CGPoint;
 use objc2_foundation::{
-    NSArray, NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNumber,
-    NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer, ns_string,
+    NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNumber, NSObjectProtocol,
+    NSPoint, NSRect, NSSize, NSString, NSTimer, ns_string,
 };
-use objc2_quartz_core::{CAGradientLayer, CALayer, CAShapeLayer, CATransform3D};
+use objc2_quartz_core::{CAGradientLayer, CALayer, CATransform3D};
 
 use super::LookSource;
 use super::aurora::{AuroraLayers, Mode, Placement};
+use super::figure::FigureLayers;
 use super::geometry::{
     GLASS_INSET, GLASS_SIDE, PANEL_SIDE, dragged_origin, is_drag, resting_origin,
 };
 use super::menu::{add_check_for_updates, context_menu};
 use super::notes_menu::{self, NotesMenu, NotesTarget, add_items};
 use super::render::{
-    Burst, LoopTargets, animation_keys, aura_layer, burst, burst_size, end_symbol_effects,
-    fade_opacity, gradient_layer, jump_to, ns_color, paint_aura, paint_gradient, paint_shadow,
-    play_symbol_effect, replace_symbol, scale_about_center, shown_transform, spring_to, start_loop,
+    Burst, LoopTargets, animation_keys, burst, burst_size, fade_opacity, gradient_layer, jump_to,
+    paint_gradient, paint_shadow, scale_about_center, shown_transform, spring_to, start_loop,
     stop_loops_from_shown,
 };
-use super::style::{SYMBOL_POINT_SIZE, burst_shape};
+use super::style::burst_shape;
 use super::toggle_menu::{self, ToggleMenu, ToggleTarget, add_item};
 use super::trace;
 use super::updater::Updates;
 
 /// The panel title, for assistive apps and window lists. It stays hidden.
 const PANEL_TITLE: &str = "AgentCommunicator";
-/// What assistive apps call the button, before the symbol name.
+/// What assistive apps call the button, before the figure name.
 const ACCESSIBILITY_LABEL: &str = "Magic button";
 
 /// The glass alpha at rest: the screen behind shows through.
@@ -130,14 +129,16 @@ struct Press {
 /// The views, layers and state that the button view owns.
 #[derive(Debug)]
 struct Ivars {
-    /// Holds the glass and the symbol, so the hover spring scales both,
+    /// Holds the glass and the figure, so the hover spring scales both,
     /// while only the glass dims at rest.
     stage: Retained<NSView>,
     glass: Retained<NSGlassEffectView>,
     content: Retained<NSView>,
-    symbol: Retained<NSImageView>,
+    /// The view above the glass that holds the figure. The loops move it.
+    shape: Retained<NSView>,
+    /// The curve and its echo and comet.
+    figure: FigureLayers,
     gradient: Retained<CAGradientLayer>,
-    aura: Retained<CAShapeLayer>,
     /// The soft color blobs inside the gradient.
     aurora: AuroraLayers,
     particles: Retained<CALayer>,
@@ -156,8 +157,6 @@ struct Ivars {
     toggle_targets: RefCell<Vec<Retained<ToggleTarget>>>,
     /// The target of the notes items in the menu. The items hold it weakly.
     notes_target: RefCell<Option<Retained<NotesTarget>>>,
-    /// What assistive apps call the current symbol.
-    symbol_name: RefCell<String>,
     press: Cell<Option<Press>>,
     /// Overrides the system Reduce Motion setting, for tests.
     reduce_motion: Cell<Option<bool>>,
@@ -284,8 +283,8 @@ pub(crate) struct ButtonState {
     pub(crate) glass_alpha: f64,
     /// The opacity of the tint gradient.
     pub(crate) tint_alpha: f64,
-    pub(crate) glyph_alpha: f64,
-    /// The scale of the glass and symbol on screen now.
+    pub(crate) figure_alpha: f64,
+    /// The scale of the glass and figure on screen now.
     pub(crate) shown_scale: f64,
     /// The scale that the hover spring goes to.
     pub(crate) model_scale: f64,
@@ -294,16 +293,20 @@ pub(crate) struct ButtonState {
     /// Tells if the hover spring still runs.
     pub(crate) springing: bool,
     pub(crate) serial: u64,
-    pub(crate) symbol: &'static str,
-    pub(crate) has_image: bool,
+    /// The family name of the figure.
+    pub(crate) figure: &'static str,
+    /// Tells if the figure has a path.
+    pub(crate) drawn: bool,
     pub(crate) loops: usize,
     /// Idle, hover or listening.
     pub(crate) mode: Mode,
     /// The number of aurora animations that flow now.
     pub(crate) flows: usize,
+    /// The number of figure animations that loop now.
+    pub(crate) figure_flows: usize,
 }
 
-/// Builds the glass circle: a stage with the glass, its tint and the symbol.
+/// Builds the glass circle: a stage with the glass, its tint and the figure.
 fn build_glass(mtm: MainThreadMarker) -> Parts {
     let size = NSSize::new(GLASS_SIDE, GLASS_SIDE);
     let bounds = NSRect::new(NSPoint::ZERO, size);
@@ -317,25 +320,25 @@ fn build_glass(mtm: MainThreadMarker) -> Parts {
     let content = NSView::initWithFrame(NSView::alloc(mtm), bounds);
     content.setWantsLayer(true);
     glass.setContentView(Some(&content));
-    let symbol = NSImageView::initWithFrame(NSImageView::alloc(mtm), bounds);
-    symbol.setWantsLayer(true);
+    let shape = NSView::initWithFrame(NSView::alloc(mtm), bounds);
+    shape.setWantsLayer(true);
     stage.addSubview(&glass);
-    stage.addSubview(&symbol);
+    stage.addSubview(&shape);
     Parts {
         stage,
         glass,
         content,
-        symbol,
+        shape,
     }
 }
 
 /// The views of the glass circle: the stage holds the glass, whose content
-/// view holds the tint layers, and the symbol above the glass.
+/// view holds the tint layers, and the figure view above the glass.
 struct Parts {
     stage: Retained<NSView>,
     glass: Retained<NSGlassEffectView>,
     content: Retained<NSView>,
-    symbol: Retained<NSImageView>,
+    shape: Retained<NSView>,
 }
 
 impl ButtonView {
@@ -344,7 +347,7 @@ impl ButtonView {
             stage,
             glass,
             content,
-            symbol,
+            shape,
         } = build_glass(mtm);
         let size = NSSize::new(GLASS_SIDE, GLASS_SIDE);
         let look = source.first_look();
@@ -352,9 +355,9 @@ impl ButtonView {
             stage,
             glass,
             content,
-            symbol,
+            shape,
+            figure: FigureLayers::new(size),
             gradient: gradient_layer(size),
-            aura: aura_layer(size),
             aurora: AuroraLayers::new(size),
             particles: CALayer::new(),
             look: Cell::new(look),
@@ -366,7 +369,6 @@ impl ButtonView {
             level_timer: RefCell::new(None),
             toggle_targets: RefCell::new(Vec::new()),
             notes_target: RefCell::new(None),
-            symbol_name: RefCell::new(String::new()),
             press: Cell::new(None),
             reduce_motion: Cell::new(None),
             trace: Cell::new(false),
@@ -377,7 +379,7 @@ impl ButtonView {
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: bounds] };
         this.setWantsLayer(true);
         // One button for assistive apps, such as VoiceOver; its label names
-        // the current symbol, see `apply_look`.
+        // the current figure, see `update_label`.
         this.setAccessibilityElement(true);
         // SAFETY: the role constants are strings that AppKit sets at load time.
         this.setAccessibilityRole(Some(unsafe { NSAccessibilityButtonRole }));
@@ -390,12 +392,11 @@ impl ButtonView {
         // to it, so it lives as long as the view.
         unsafe { this.setMenu(Some(&menu)) };
         this.observe_screen();
-        this.apply_look(&look, false);
         this.show_mode(Mode::Idle, false);
         this
     }
 
-    /// Puts the gradient and aura under the symbol, and the particles on top.
+    /// Puts the gradient under the figure, and the particles on top.
     fn add_layers(&self, bounds: NSRect) {
         let ivars = self.ivars();
         if let Some(content) = ivars.content.layer() {
@@ -403,7 +404,9 @@ impl ButtonView {
             // The gradient clips the field to the circle and fades it with
             // the tint.
             ivars.gradient.addSublayer(ivars.aurora.field());
-            content.insertSublayer_atIndex(&ivars.aura, 1);
+        }
+        if let Some(shape) = ivars.shape.layer() {
+            shape.addSublayer(ivars.figure.root());
         }
         ivars.particles.setFrame(bounds);
         if let Some(layer) = self.layer() {
@@ -497,12 +500,12 @@ impl ButtonView {
     /// Runs `body` with the layers that the loops move.
     fn with_targets(&self, body: impl FnOnce(&LoopTargets<'_>)) {
         let ivars = self.ivars();
-        let (Some(glyph), Some(glass)) = (ivars.symbol.layer(), ivars.stage.layer()) else {
+        let (Some(figure), Some(glass)) = (ivars.shape.layer(), ivars.stage.layer()) else {
             return;
         };
         let look = ivars.look.get();
         body(&LoopTargets {
-            glyph: &glyph,
+            figure: &figure,
             glass: &glass,
             gradient: &ivars.gradient,
             stops: &look.palette.hover_stops,
@@ -510,14 +513,14 @@ impl ButtonView {
         });
     }
 
-    /// Starts the glyph loops. The glyph anchor moves to its center first,
+    /// Starts the figure loops. The figure anchor moves to its center first,
     /// so the loops turn and scale it in place.
     fn start_loops(&self) {
         let look = self.ivars().look.get();
         self.with_targets(|targets| {
-            targets.glyph.setAnchorPoint(CGPoint::new(0.5, 0.5));
+            targets.figure.setAnchorPoint(CGPoint::new(0.5, 0.5));
             targets
-                .glyph
+                .figure
                 .setPosition(CGPoint::new(GLASS_SIDE / 2.0, GLASS_SIDE / 2.0));
             start_loop(targets, 0, look.animation.primary);
             if let Some(secondary) = look.animation.secondary {
@@ -526,8 +529,8 @@ impl ButtonView {
         });
     }
 
-    /// Stops the glyph loops from where they are on screen, so nothing
-    /// snaps: the glyph springs back, or jumps back with `reduce`.
+    /// Stops the figure loops from where they are on screen, so nothing
+    /// snaps: the figure springs back, or jumps back with `reduce`.
     fn stop_loops_smoothly(&self, reduce: bool) {
         let spring = self.ivars().look.get().animation.hover_out;
         let seconds = if reduce { 0.0 } else { FADE_SECONDS };
@@ -535,9 +538,9 @@ impl ButtonView {
             stop_loops_from_shown(targets, seconds);
             let rest = CATransform3D::new_scale(1.0, 1.0, 1.0);
             if reduce {
-                jump_to(targets.glyph, rest);
+                jump_to(targets.figure, rest);
             } else {
-                spring_to(targets.glyph, rest, spring);
+                spring_to(targets.figure, rest, spring);
             }
         });
     }
@@ -584,7 +587,6 @@ impl ButtonView {
         };
         let look = ivars.look.get();
         if from == Mode::Hover {
-            end_symbol_effects(&ivars.symbol);
             self.stop_loops_smoothly(reduce);
         }
         self.paint_state(fade);
@@ -621,11 +623,14 @@ impl ButtonView {
         if !reduce {
             ivars.aurora.start_flow(&look.aurora, mode);
         }
+        ivars
+            .figure
+            .show(&look.figure, mode, reduce, REDUCED_FADE_SECONDS);
         if mode != Mode::Listening {
             ivars.aurora.swell(0.0, !reduce);
+            ivars.figure.swell(0.0, !reduce);
         }
         if mode == Mode::Hover && !reduce {
-            play_symbol_effect(&ivars.symbol, look.animation.symbol_effect);
             self.start_loops();
         }
         self.update_label();
@@ -651,7 +656,7 @@ impl ButtonView {
     }
 
     /// Paints the colors of the current mode: the gradient stops and
-    /// opacity, the aurora, the glyph color and the symbol colors. It fades
+    /// opacity, the aurora and the figure color. It fades
     /// in `seconds`, or changes at once with 0.
     fn paint_state(&self, seconds: f64) {
         let ivars = self.ivars();
@@ -659,17 +664,17 @@ impl ButtonView {
         let palette = look.palette;
         let mode = self.mode();
         let active = mode != Mode::Idle;
-        let (stops, opacity_value, glyph) = if active {
+        let (stops, opacity_value, line) = if active {
             (
                 palette.hover_stops,
                 look.material.hover_opacity,
-                palette.glyph_hover,
+                palette.line_hover,
             )
         } else {
             (
                 palette.rest_stops,
                 look.material.rest_tint_alpha,
-                palette.glyph_rest,
+                palette.line_rest,
             )
         };
         paint_gradient(&ivars.gradient, &stops, palette.gradient_angle_deg, seconds);
@@ -679,50 +684,15 @@ impl ButtonView {
         } else {
             ivars.gradient.setOpacity(opacity(opacity_value));
         }
-        ivars
-            .symbol
-            .setSymbolConfiguration(Some(&symbol_configuration(&look, active)));
-        paint_aura(
-            &ivars.aura,
-            look.glyph.aura,
-            glyph.srgb,
-            ivars.stage.bounds().size,
-        );
-        if let Some(layer) = ivars.symbol.layer() {
-            // The shadow lifts the white glyph off a light background at rest.
-            paint_shadow(&layer, palette.glyph_shadow, !active, seconds);
+        ivars.figure.paint(&look.figure, line.srgb, seconds);
+        if let Some(layer) = ivars.shape.layer() {
+            // The shadow lifts the white line off a light background at rest.
+            paint_shadow(&layer, palette.line_shadow, !active, seconds);
         }
-        ivars
-            .symbol
-            .setContentTintColor(Some(&ns_color(glyph.srgb, 1.0)));
         self.paint_fill();
     }
 
-    /// Sets the look and its symbol. With `animated`, the symbol changes
-    /// with the replace transition, or a crossfade under Reduce Motion.
-    /// The caller shows the mode, which paints the rest.
-    fn apply_look(&self, look: &ButtonLook, animated: bool) {
-        let ivars = self.ivars();
-        ivars.look.set(*look);
-        let image = symbol_image(look.glyph.symbol);
-        let symbol = image
-            .as_ref()
-            .and_then(|image| image.accessibilityDescription())
-            .map_or_else(
-                || look.glyph.symbol.replace('.', " "),
-                |text| text.to_string(),
-            );
-        ivars.symbol_name.replace(symbol);
-        if let Some(image) = image {
-            if animated {
-                replace_symbol(&ivars.symbol, &image, self.reduce_motion());
-            } else {
-                ivars.symbol.setImage(Some(&image));
-            }
-        }
-    }
-
-    /// Names the button, its state and its symbol for assistive apps.
+    /// Names the button, its state and its figure for assistive apps.
     fn update_label(&self) {
         let ivars = self.ivars();
         let state = if ivars.listening.get() {
@@ -730,9 +700,9 @@ impl ButtonView {
         } else {
             ""
         };
-        let symbol = ivars.symbol_name.borrow();
+        let figure = ivars.look.get().figure.curve.name();
         self.setAccessibilityLabel(Some(&NSString::from_str(&format!(
-            "{ACCESSIBILITY_LABEL}, {state}{symbol}"
+            "{ACCESSIBILITY_LABEL}, {state}{figure}"
         ))));
     }
 
@@ -795,7 +765,8 @@ impl ButtonView {
             Some(look) => trace::event(
                 &format!(
                     "click, listening on, serial {serial} -> {} ({})",
-                    look.serial, look.glyph.symbol
+                    look.serial,
+                    look.figure.curve.name()
                 ),
                 trace_on,
             ),
@@ -804,8 +775,9 @@ impl ButtonView {
                 trace_on,
             ),
         }
-        if let Some(look) = &next {
-            self.apply_look(look, true);
+        if let Some(look) = next {
+            // `show_mode` blends the old figure into the new one.
+            ivars.look.set(look);
         }
         ivars.listening.set(true);
         self.show_mode(from, next.is_some());
@@ -870,11 +842,12 @@ impl ButtonView {
         }
     }
 
-    /// Swells the aurora with the sound `level`, 0 to 1, while the button
-    /// listens. Reduce Motion keeps the aurora still.
+    /// Swells the aurora and the figure with the sound `level`, 0 to 1,
+    /// while the button listens. Reduce Motion keeps both still.
     fn set_level(&self, level: f32) {
         if self.ivars().listening.get() && !self.reduce_motion() {
             self.ivars().aurora.swell(level, true);
+            self.ivars().figure.swell(level, true);
         }
     }
 
@@ -899,10 +872,10 @@ impl ButtonView {
         let below = NSWindowOrderingMode::Below;
         ivars
             .stage
-            .addSubview_positioned_relativeTo(&fill, below, Some(&ivars.symbol));
+            .addSubview_positioned_relativeTo(&fill, below, Some(&ivars.shape));
         ivars
             .stage
-            .addSubview_positioned_relativeTo(&ivars.content, below, Some(&ivars.symbol));
+            .addSubview_positioned_relativeTo(&ivars.content, below, Some(&ivars.shape));
         if ivars.fill.set(fill).is_ok() {
             self.paint_fill();
         }
@@ -922,77 +895,6 @@ impl ButtonView {
 /// does the narrowing, so no lossy cast is needed.
 fn opacity(value: f64) -> f32 {
     NSNumber::new_f64(value.clamp(0.0, 1.0)).as_f32()
-}
-
-/// Gives the image of the SF Symbol `name`, or of `sparkles` if the system
-/// has no symbol with that name.
-fn symbol_image(name: &str) -> Option<Retained<NSImage>> {
-    let image = |symbol: &str| {
-        NSImage::imageWithSystemSymbolName_accessibilityDescription(
-            &NSString::from_str(symbol),
-            None,
-        )
-    };
-    image(name).or_else(|| image("sparkles"))
-}
-
-/// Gives the `NSFontWeight` value of `weight`.
-fn font_weight(weight: SymbolWeight) -> NSFontWeight {
-    // SAFETY: the NSFontWeight values are constants that AppKit sets at load time.
-    unsafe {
-        match weight {
-            SymbolWeight::UltraLight => NSFontWeightUltraLight,
-            SymbolWeight::Thin => NSFontWeightThin,
-            SymbolWeight::Light => NSFontWeightLight,
-            SymbolWeight::Regular => NSFontWeightRegular,
-            SymbolWeight::Medium => NSFontWeightMedium,
-            SymbolWeight::Semibold => NSFontWeightSemibold,
-            SymbolWeight::Bold => NSFontWeightBold,
-            SymbolWeight::Heavy => NSFontWeightHeavy,
-            SymbolWeight::Black => NSFontWeightBlack,
-        }
-    }
-}
-
-/// Builds the symbol weight, scale and colors of `look` for the rest or
-/// hover state.
-fn symbol_configuration(look: &ButtonLook, hovered: bool) -> Retained<NSImageSymbolConfiguration> {
-    let scale = match look.glyph.scale {
-        SymbolScale::Small => NSImageSymbolScale::Small,
-        SymbolScale::Medium => NSImageSymbolScale::Medium,
-        SymbolScale::Large => NSImageSymbolScale::Large,
-    };
-    let base = NSImageSymbolConfiguration::configurationWithPointSize_weight_scale(
-        SYMBOL_POINT_SIZE,
-        font_weight(look.glyph.weight),
-        scale,
-    );
-    let palette = look.palette;
-    let glyph = if hovered {
-        palette.glyph_hover
-    } else {
-        palette.glyph_rest
-    };
-    let colors = match look.glyph.rendering {
-        SymbolRendering::Monochrome => return base,
-        SymbolRendering::Hierarchical => {
-            NSImageSymbolConfiguration::configurationWithHierarchicalColor(&ns_color(
-                glyph.srgb, 1.0,
-            ))
-        }
-        SymbolRendering::Palette => {
-            // Tones of the glyph color: the stops would blend into the
-            // background and hide layers 2 and 3.
-            let layers = [1.0, 0.7, 0.45].map(|alpha| ns_color(glyph.srgb, alpha));
-            NSImageSymbolConfiguration::configurationWithPaletteColors(
-                &NSArray::from_retained_slice(&layers),
-            )
-        }
-        SymbolRendering::Multicolor => {
-            NSImageSymbolConfiguration::configurationPreferringMulticolor()
-        }
-    };
-    base.configurationByApplyingConfiguration(&colors)
 }
 
 /// Fades the alpha of `view` to `alpha` in `seconds`.
@@ -1089,7 +991,11 @@ impl FloatingButton {
         self.view.ivars().trace.set(trace);
         let look = self.look();
         trace::detail(
-            &format!("launch, serial {} ({})", look.serial, look.glyph.symbol),
+            &format!(
+                "launch, serial {} ({})",
+                look.serial,
+                look.figure.curve.name()
+            ),
             trace,
         );
     }
@@ -1120,7 +1026,7 @@ impl FloatingButton {
     }
 
     /// Takes the sound level while the button listens: an RMS from 0 to 1,
-    /// about 30 times a second. The aurora swells with it. Outside
+    /// about 30 times a second. The aurora and the figure swell with it. Outside
     /// listening, or with Reduce Motion, it does nothing.
     pub fn set_level(&self, level: f32) {
         self.view.set_level(level);
@@ -1130,6 +1036,12 @@ impl FloatingButton {
     #[must_use]
     pub fn aurora_swell(&self) -> f64 {
         self.view.ivars().aurora.swell_target()
+    }
+
+    /// Gives the scale that the figure swells to now.
+    #[must_use]
+    pub fn figure_swell(&self) -> f64 {
+        self.view.ivars().figure.swell_target()
     }
 
     /// Sets the hover look, as when the mouse enters or leaves the button.
@@ -1161,10 +1073,10 @@ impl FloatingButton {
         self.view.ivars().look.get()
     }
 
-    /// Tells if the button shows an image for its symbol.
+    /// Tells if the button draws its figure.
     #[must_use]
-    pub fn has_symbol_image(&self) -> bool {
-        self.view.ivars().symbol.image().is_some()
+    pub fn has_figure(&self) -> bool {
+        self.view.ivars().figure.is_drawn()
     }
 
     /// Gives the number of loops that run now.
@@ -1172,7 +1084,7 @@ impl FloatingButton {
     pub fn running_loops(&self) -> usize {
         let ivars = self.view.ivars();
         let mut keys = animation_keys(&ivars.gradient);
-        for layer in [ivars.symbol.layer(), ivars.stage.layer()]
+        for layer in [ivars.shape.layer(), ivars.stage.layer()]
             .into_iter()
             .flatten()
         {
@@ -1192,6 +1104,14 @@ impl FloatingButton {
         self.view.ivars().aurora.flows()
     }
 
+    /// Gives the number of figure animations that loop now: the morph of
+    /// the line and the echo, the comet on hover and while listening, and
+    /// the turn while listening.
+    #[must_use]
+    pub fn figure_flows(&self) -> usize {
+        self.view.ivars().figure.flows()
+    }
+
     /// Gives the state that the self-test checks.
     pub(crate) fn state(&self) -> ButtonState {
         let ivars = self.view.ivars();
@@ -1200,7 +1120,7 @@ impl FloatingButton {
             glass_regular: self.is_glass_regular(),
             glass_alpha: self.glass_alpha(),
             tint_alpha: f64::from(ivars.gradient.opacity()),
-            glyph_alpha: ivars.symbol.alphaValue(),
+            figure_alpha: ivars.shape.alphaValue(),
             shown_scale: ivars
                 .stage
                 .layer()
@@ -1222,11 +1142,12 @@ impl FloatingButton {
                 .layer()
                 .is_some_and(|layer| animation_keys(&layer).iter().any(|key| key == "hover")),
             serial: look.serial,
-            symbol: look.glyph.symbol,
-            has_image: self.has_symbol_image(),
+            figure: look.figure.curve.name(),
+            drawn: self.has_figure(),
             loops: self.running_loops(),
             mode: self.view.mode(),
             flows: self.aurora_flows(),
+            figure_flows: self.figure_flows(),
         }
     }
 

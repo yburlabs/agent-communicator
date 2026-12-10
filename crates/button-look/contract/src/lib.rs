@@ -3,7 +3,7 @@
 //! Other modules use only this crate. It holds plain data types and the
 //! traits that the module offers, with no I/O and no `serde` derives.
 //!
-//! A *look* is everything that the floating button shows: its glyph, its
+//! A *look* is everything that the floating button shows: its figure, its
 //! colors, its glass and its motion. Each click that starts listening gets
 //! a new look. No two serials below `button_look::LOOK_COUNT` give the same
 //! look.
@@ -18,15 +18,15 @@ pub struct ButtonLook {
     /// The number of the start of listening that made this look. It starts
     /// at 0.
     pub serial: u64,
-    /// The SF Symbol on the button.
-    pub glyph: Glyph,
-    /// The colors of the glass, the hover fill and the glyph.
+    /// The abstract figure on the button.
+    pub figure: Figure,
+    /// The colors of the glass, the hover fill and the figure line.
     pub palette: Palette,
     /// The opacity and scale of the button at rest and on hover.
     pub material: Material,
     /// The springs, the effect and the loops that move the button on hover.
     pub animation: Animation,
-    /// The soft color field under the glyph, in its 3 modes.
+    /// The soft color field under the figure, in its 3 modes.
     pub aurora: Aurora,
 }
 
@@ -69,7 +69,7 @@ pub struct Blob {
     /// The color at rest, near the rest stops.
     pub rest: Color,
     /// The color on hover and while listening, near the hover stops. Its
-    /// contrast to the hover glyph is at least 3:1.
+    /// contrast to the hover line color is at least 3:1.
     pub hover: Color,
     /// The opacity at the blob center, 0.6 to 0.95.
     pub opacity: f64,
@@ -106,88 +106,108 @@ pub struct Drift {
     pub breath_period_s: f64,
 }
 
-/// The SF Symbol on the button.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Glyph {
-    /// The full SF Symbol name, such as `leaf` or `leaf.fill`. It ends with
-    /// `.fill` when `filled` is true. If the system has no symbol with this
-    /// name, draw `sparkles`.
-    pub symbol: &'static str,
-    /// True if `symbol` is the filled variant.
-    pub filled: bool,
-    /// The stroke weight of the symbol.
-    pub weight: SymbolWeight,
-    /// How the symbol uses the palette colors.
-    pub rendering: SymbolRendering,
-    /// The symbol scale relative to the button size.
-    pub scale: SymbolScale,
-    /// A soft shape behind the glyph. The generator always sets it.
-    pub aura: Option<Aura>,
-}
-
-/// The stroke weight of an SF Symbol, from the thinnest to the heaviest.
-/// The generator uses only `Regular` to `Heavy`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SymbolWeight {
-    /// `NSFont.Weight.ultraLight`.
-    UltraLight,
-    /// `NSFont.Weight.thin`.
-    Thin,
-    /// `NSFont.Weight.light`.
-    Light,
-    /// `NSFont.Weight.regular`.
-    Regular,
-    /// `NSFont.Weight.medium`.
-    Medium,
-    /// `NSFont.Weight.semibold`.
-    Semibold,
-    /// `NSFont.Weight.bold`.
-    Bold,
-    /// `NSFont.Weight.heavy`.
-    Heavy,
-    /// `NSFont.Weight.black`.
-    Black,
-}
-
-/// How an SF Symbol uses colors. The generator never uses `Multicolor`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SymbolRendering {
-    /// One color: the glyph color of the current state.
-    Monochrome,
-    /// One color in several opacities.
-    Hierarchical,
-    /// The glyph color, then the stops of the current state, in layer order.
-    Palette,
-    /// The symbol's own colors.
-    Multicolor,
-}
-
-/// The size of the symbol relative to the button.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SymbolScale {
-    /// `NSImage.SymbolScale.small`.
-    Small,
-    /// `NSImage.SymbolScale.medium`.
-    Medium,
-    /// `NSImage.SymbolScale.large`.
-    Large,
-}
-
-/// A soft superformula shape behind the glyph.
+/// The abstract figure in the middle of the button: one curve from a
+/// small formula, drawn as a line. It morphs back and forth between 2
+/// shapes of its curve, and a short bright comet runs along it.
 ///
-/// The radius at angle `t` is
-/// `(|cos(m t / 4)|^n2 + |sin(m t / 4)|^n2)^(-1 / n1)`, with `a = b = 1`
-/// and `n3 = n2`. The ranges keep the shape round, with no spikes.
+/// - Idle: the figure morphs a small part of the way, very slowly, at a
+///   low frame rate.
+/// - Hover: it morphs the whole way, an echo follows it, and the comet
+///   runs.
+/// - Listening: it morphs fast, turns, and the sound level makes it swell.
+///
+/// If the user turns on Reduce Motion, the figure holds still in every
+/// mode, and the sound level does not move it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Aura {
-    /// The symmetry `m`: the number of lobes, 3 to 8.
-    pub symmetry: u8,
-    /// The exponent `n1`, 6 to 12.
-    pub n1: f64,
-    /// The exponents `n2` and `n3`, which are equal, 2 to 4.
-    pub n2: f64,
-    /// The opacity of the shape over the glass, 0.08 to 0.14.
-    pub opacity: f64,
+pub struct Figure {
+    /// The curve and the 2 shapes that it morphs between.
+    pub curve: Curve,
+    /// The line width as a share of the circle radius, 0.05 to 0.08.
+    pub line_width: f64,
+    /// The time of one morph there and back on hover, 3 to 7 seconds.
+    pub morph_period_s: f64,
+    /// The share of the curve that the comet covers, 0.06 to 0.15.
+    pub comet: f64,
+    /// How far the echo lags behind the line, as a share of one morph,
+    /// 0.04 to 0.12.
+    pub echo_lag: f64,
+}
+
+/// A curve family and its shape. Each `Span` names the parameter that
+/// morphs: the figure goes from `from` to `to` and back.
+///
+/// Every curve is closed. The points come from
+/// `button_look::figure_frames`, which scales them into the unit circle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Curve {
+    /// The Gielis superformula with `n1 = n2 = n3 = n`:
+    /// `r(t) = (|cos(m t / 4)|^n + |sin(m t / 4)|^n)^(-1 / n)`, with
+    /// `m = 2 * lobes`. Below `n = 2` it is a star, at 2 a circle, and
+    /// above 2 a soft polygon.
+    Superformula {
+        /// The number of lobes or points, 3 to 10.
+        lobes: u8,
+        /// The exponent `n`, from a soft polygon (2.5 to 6) to a star
+        /// (0.35 to 0.9).
+        n: Span,
+    },
+    /// A rose: `r(t) = (1 - depth) + depth * cos(petals / loops * t)`,
+    /// with `t` over `loops` full turns.
+    Rose {
+        /// The numerator of the petal ratio, 3 to 8.
+        petals: u8,
+        /// The denominator of the petal ratio, 1 to 3. It shares no factor
+        /// with `petals`.
+        loops: u8,
+        /// The petal depth, from a wavy ring (0.15 to 0.5) to a full rose
+        /// (0.7 to 1.0).
+        depth: Span,
+    },
+    /// A hypotrochoid, as a spirograph draws: a wheel of radius `wheel`
+    /// rolls inside a ring of radius `ring`, and the pen sits `pen *
+    /// wheel` from the wheel center.
+    Spirograph {
+        /// The ring radius, 5 to 9.
+        ring: u8,
+        /// The wheel radius, 2 to 5. It shares no factor with `ring`.
+        wheel: u8,
+        /// The pen distance as a share of the wheel radius, from 0.3 to 0.9
+        /// up to 1.0 to 1.6.
+        pen: Span,
+    },
+    /// A Lissajous curve: `x = sin(x_turns * t + phase)`,
+    /// `y = sin(y_turns * t)`. A phase that moves makes it look as if it
+    /// turns in space.
+    Lissajous {
+        /// The turns on x, 1 to 5.
+        x_turns: u8,
+        /// The turns on y, 2 to 6. It shares no factor with `x_turns`.
+        y_turns: u8,
+        /// The phase in degrees: from 0 to 78.75, up 45 to 180 more.
+        phase_deg: Span,
+    },
+}
+
+/// The 2 ends of a parameter that morphs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Span {
+    /// The value at rest, where each morph starts.
+    pub from: f64,
+    /// The value at the far end of the morph.
+    pub to: f64,
+}
+
+impl Curve {
+    /// The family name, for assistive apps and logs.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Superformula { .. } => "superformula",
+            Self::Rose { .. } => "rose",
+            Self::Spirograph { .. } => "spirograph",
+            Self::Lissajous { .. } => "lissajous",
+        }
+    }
 }
 
 /// A color in `OKLCH`, the perceptual color space, with its sRGB value.
@@ -247,14 +267,14 @@ pub struct Palette {
     pub hover_stops: [Color; 3],
     /// The direction of the gradient in degrees, 0 up to 360.
     pub gradient_angle_deg: f64,
-    /// The glyph color at rest: white, at alpha 1. The glass behind it is
-    /// clear, so `glyph_shadow` gives it contrast on any desktop.
-    pub glyph_rest: Color,
-    /// The soft shadow under the glyph at rest. Draw no shadow on hover.
-    pub glyph_shadow: Shadow,
-    /// The glyph color on hover. Its contrast to each of 7 gradient
+    /// The figure line color at rest: white, at alpha 1. The glass behind
+    /// it is clear, so `line_shadow` gives it contrast on any desktop.
+    pub line_rest: Color,
+    /// The soft shadow under the figure at rest. Draw no shadow on hover.
+    pub line_shadow: Shadow,
+    /// The figure line color on hover. Its contrast to each of 7 gradient
     /// samples of the hover stops is at least 3:1.
-    pub glyph_hover: Color,
+    pub line_hover: Color,
 }
 
 /// A soft drop shadow, as `CALayer` shadow values.
@@ -285,15 +305,13 @@ pub struct Material {
 /// The motion of the button.
 ///
 /// If the user turns on Reduce Motion, use only a 0.2 s crossfade. Ignore
-/// the springs, the symbol effect and the loops.
+/// the springs and the loops.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Animation {
     /// The spring from rest to hover.
     pub hover_in: Spring,
     /// The spring from hover back to rest.
     pub hover_out: Spring,
-    /// The SF Symbol effect that plays once when hover starts.
-    pub symbol_effect: SymbolEffect,
     /// The first loop, which runs while the pointer is on the button.
     pub primary: Loop,
     /// A second loop of another kind, in 2 of 3 looks, or none.
@@ -313,23 +331,6 @@ pub struct Spring {
     pub damping: f64,
 }
 
-/// An SF Symbol effect.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SymbolEffect {
-    /// `NSSymbolBounceEffect`.
-    Bounce,
-    /// `NSSymbolPulseEffect`.
-    Pulse,
-    /// `NSSymbolWiggleEffect`.
-    Wiggle,
-    /// `NSSymbolBreatheEffect`.
-    Breathe,
-    /// `NSSymbolScaleEffect`.
-    Scale,
-    /// `NSSymbolVariableColorEffect`.
-    VariableColor,
-}
-
 /// A repeating motion while the pointer is on the button.
 ///
 /// Every loop runs back and forth (autoreverse) with an ease-in-out curve.
@@ -347,15 +348,15 @@ pub struct Loop {
 /// What a loop moves, and the unit of its amplitude.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LoopKind {
-    /// Rotate the glyph by ± `amplitude` degrees, 4 to 10.
+    /// Rotate the figure by ± `amplitude` degrees, 4 to 10.
     Wobble,
-    /// Move the glyph on a circle of radius `amplitude` points, 1 to 3.
+    /// Move the figure on a circle of radius `amplitude` points, 1 to 3.
     Orbit,
     /// Scale the button by 1 ± `amplitude`, 0.02 to 0.06.
     Pulse,
     /// Turn the hue of every hover stop by ± `amplitude` degrees, at most
     /// 40. Draw it with the frames of `button_look::hue_drift_frames`, each
-    /// through `button_look::gradient_colors`. The glyph contrast is at
+    /// through `button_look::gradient_colors`. The line contrast is at
     /// least 3:1 at each frame.
     HueDrift,
     /// Turn the gradient direction by ± `amplitude` degrees, 30 to 90.

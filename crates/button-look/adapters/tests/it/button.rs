@@ -47,8 +47,8 @@ pub(crate) fn trials() -> Vec<Trial> {
             drag_moves_the_panel_and_is_no_click,
         ),
         trial(
-            "button::unknown_symbol_falls_back",
-            unknown_symbol_falls_back,
+            "button::every_figure_family_draws",
+            every_figure_family_draws,
         ),
         trial("button::right_click_has_a_menu", right_click_has_a_menu),
         trial(
@@ -130,11 +130,15 @@ fn hover_runs_loops_and_rest_stops_them() -> Result<(), String> {
     let button = button()?;
     check(
         !button.is_glass_regular() && button.running_loops() == 0,
-        "at rest: clear glass, no glyph loops",
+        "at rest: clear glass, no hover loops",
     )?;
     check(
         button.aurora_flows() == 5,
         "at rest the aurora drifts: 4 blobs and the turn, with no breath",
+    )?;
+    check(
+        button.figure_flows() == 2,
+        "at rest the line and the echo morph, with no comet",
     )?;
     button.set_hovered(true);
     check(
@@ -149,13 +153,18 @@ fn hover_runs_loops_and_rest_stops_them() -> Result<(), String> {
         button.aurora_flows() == 9,
         "on hover 4 blobs drift and breathe, and the field turns",
     )?;
+    check(
+        button.figure_flows() == 5,
+        "on hover the line, the echo and the comet morph, and the comet runs",
+    )?;
     button.set_hovered(true);
     button.set_hovered(false);
     check(
         !button.is_glass_regular(),
         "the glass is clear again after hover",
     )?;
-    check(button.running_loops() == 0, "no glyph loop runs at rest")?;
+    check(button.running_loops() == 0, "no hover loop runs at rest")?;
+    check(button.figure_flows() == 2, "the comet leaves at rest")?;
     check(
         same(button.glass_alpha(), 0.6),
         "the glass fades back to 60 percent",
@@ -192,7 +201,11 @@ fn click_listens_with_the_next_look() -> Result<(), String> {
     )?;
     check(
         button.running_loops() == 0 && button.aurora_flows() == 9,
-        "while listening the glyph holds still and the aurora swirls",
+        "while listening no hover loop runs and the aurora swirls",
+    )?;
+    check(
+        button.figure_flows() == 6,
+        "while listening the figure morphs, runs its comet and turns",
     )?;
     check(button.is_glass_regular(), "the glass stays lit")?;
     button.set_hovered(false);
@@ -223,15 +236,18 @@ fn level_swells_only_while_listening() -> Result<(), String> {
     click(&button);
     button.set_level(1.0);
     check(
-        button.aurora_swell() > 1.2,
-        "a loud level swells the listening aurora",
+        button.aurora_swell() > 1.2 && button.figure_swell() > 1.2,
+        "a loud level swells the listening aurora and figure",
     )?;
     button.set_level(0.0);
-    check(same(button.aurora_swell(), 1.0), "silence brings it back")?;
+    check(
+        same(button.aurora_swell(), 1.0) && same(button.figure_swell(), 1.0),
+        "silence brings them back",
+    )?;
     button.set_level(0.8);
     click(&button);
     check(
-        same(button.aurora_swell(), 1.0),
+        same(button.aurora_swell(), 1.0) && same(button.figure_swell(), 1.0),
         "the end of listening brings the size back",
     )
 }
@@ -256,21 +272,22 @@ fn reduce_motion_only_crossfades() -> Result<(), String> {
     check(button.is_glass_regular(), "the hover look still shows")?;
     check(button.running_loops() == 0, "Reduce Motion runs no loops")?;
     check(
-        button.aurora_flows() == 0,
-        "Reduce Motion keeps the aurora still",
+        button.aurora_flows() == 0 && button.figure_flows() == 0,
+        "Reduce Motion keeps the aurora and the figure still",
     )?;
+    check(button.has_figure(), "Reduce Motion still draws the figure")?;
     click(&button);
     check(
         button.burst_particles() == 0,
         "Reduce Motion fires no burst",
     )?;
     check(
-        button.is_listening() && button.aurora_flows() == 0,
-        "Reduce Motion listens with a still aurora",
+        button.is_listening() && button.aurora_flows() == 0 && button.figure_flows() == 0,
+        "Reduce Motion listens with a still aurora and figure",
     )?;
     button.set_level(1.0);
     check(
-        same(button.aurora_swell(), 1.0),
+        same(button.aurora_swell(), 1.0) && same(button.figure_swell(), 1.0),
         "Reduce Motion does not pulse with the level",
     )?;
     click(&button);
@@ -299,19 +316,21 @@ fn drag_moves_the_panel_and_is_no_click() -> Result<(), String> {
     )
 }
 
-fn unknown_symbol_falls_back() -> Result<(), String> {
+fn every_figure_family_draws() -> Result<(), String> {
     let button = button()?;
-    for _ in 0..7 {
+    let mut families = std::collections::HashSet::new();
+    for _ in 0..4 {
+        families.insert(button.look().figure.curve.name());
+        button.set_hovered(true);
+        check(button.has_figure(), "each figure has a path")?;
+        check(
+            button.figure_flows() == 5,
+            "each figure morphs and runs its comet on hover",
+        )?;
+        button.set_hovered(false);
         next_look(&button);
     }
-    check(
-        button.look().glyph.symbol == "no.such.symbol",
-        "the test look names a missing symbol",
-    )?;
-    check(
-        button.has_symbol_image(),
-        "the button draws sparkles instead",
-    )
+    check(families.len() == 4, "the test looks cover all 4 families")
 }
 
 fn toggle_item_flips_its_switch() -> Result<(), String> {
@@ -435,7 +454,7 @@ fn assistive_apps_see_a_button() -> Result<(), String> {
     )?;
     check(
         label.starts_with("Magic button, ") && label.len() > "Magic button, ".len(),
-        &format!("the label names the button and its symbol: {label}"),
+        &format!("the label names the button and its figure: {label}"),
     )?;
     check(
         title == "AgentCommunicator",
