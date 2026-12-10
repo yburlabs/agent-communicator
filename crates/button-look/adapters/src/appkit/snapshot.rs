@@ -1,4 +1,4 @@
-//! The verification mode: draws the button in 3 states to PNG files, so a
+//! The verification mode: draws the button in its states to PNG files, so a
 //! person or a test can see it with no screen. Liquid Glass does not draw
 //! offscreen, so the snapshots show a solid circle in its place.
 
@@ -10,8 +10,8 @@ use button_look_contract::ButtonLook;
 
 use super::{FloatingButton, LookSource, main_thread};
 
-/// Writes `rest.png`, `hover.png` and `after-click.png` into `dir` and gives
-/// their paths. The button takes its looks from `source`.
+/// Writes `rest.png`, `hover.png` and `after-click.png`, which shows the
+/// button listening, into `dir` and gives their paths. The button takes its looks from `source`.
 ///
 /// # Errors
 ///
@@ -46,8 +46,9 @@ impl LookSource for Still {
     }
 }
 
-/// Writes `<serial>-rest.png` and `<serial>-hover.png` into `dir` for each
-/// look, and gives their paths.
+/// Writes `<serial>-rest.png`, `<serial>-hover.png` and
+/// `<serial>-listening.png` into `dir` for each look, and gives their
+/// paths.
 ///
 /// # Errors
 ///
@@ -64,6 +65,9 @@ pub fn snapshot_looks(looks: &[ButtonLook], dir: &Path) -> Result<Vec<PathBuf>, 
         paths.push(write(&button, dir, &format!("{}-rest", look.serial))?);
         button.set_hovered(true);
         paths.push(write(&button, dir, &format!("{}-hover", look.serial))?);
+        button.press_at(NSPoint::ZERO);
+        button.release();
+        paths.push(write(&button, dir, &format!("{}-listening", look.serial))?);
     }
     Ok(paths)
 }

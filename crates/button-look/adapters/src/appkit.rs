@@ -4,6 +4,7 @@
 //! [`run`] starts the app and its event loop. [`snapshot()`] draws the
 //! button states to PNG files with no screen.
 
+mod aurora;
 mod button;
 mod geometry;
 mod menu;

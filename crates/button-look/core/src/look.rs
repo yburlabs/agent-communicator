@@ -24,10 +24,11 @@
 //! # Why 2 neighbours look different
 //!
 //! The serial alone sets the hue, the symbol and the primary loop kind.
-//! The hue moves by the golden angle, about 137.5 degrees, on each click.
+//! The hue moves by the golden angle, about 137.5 degrees, on each look.
 //! The symbol and the loop kind come from `spread`, which never gives the
 //! same item to 2 neighbours.
 
+use crate::aurora::aurora;
 use crate::color::{color, contrast, max_chroma};
 use crate::drift;
 use crate::gradient;
@@ -191,6 +192,7 @@ struct Seeds {
     calm: u64,
     calm_code: u64,
     busy_code: u64,
+    aurora: u64,
 }
 
 impl Seeds {
@@ -205,6 +207,7 @@ impl Seeds {
             calm: mix64(base ^ 0x63),
             calm_code: mix64(base ^ 0x43),
             busy_code: mix64(base ^ 0x42),
+            aurora: mix64(base ^ 0x61),
         }
     }
 }
@@ -266,6 +269,7 @@ fn decode(key: LookKey, serial: u64) -> (ButtonLook, u128) {
         palette,
         material,
         animation,
+        aurora: aurora(serial, seeds.aurora, &palette),
     };
     (look, digits.used)
 }

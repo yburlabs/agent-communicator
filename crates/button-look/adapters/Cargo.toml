@@ -86,6 +86,7 @@ objc2-quartz-core = {
   default-features = false,
   features = [
     "CAAnimation",
+    "CAFrameRateRange",
     "CAGradientLayer",
     "CALayer",
     "CAMediaTiming",

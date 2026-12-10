@@ -1,4 +1,5 @@
-//! The floating button: its panel, hover look, loops, clicks, drags and menu.
+//! The floating button: its panel, its idle, hover and listening modes,
+//! loops, clicks, drags and menu.
 
 use button_look_adapters::appkit::{FloatingButton, main_thread};
 use libtest_mimic::Trial;
@@ -18,8 +19,16 @@ pub(crate) fn trials() -> Vec<Trial> {
         ),
         trial("button::every_loop_kind_runs", every_loop_kind_runs),
         trial(
-            "button::click_bursts_and_shows_the_next_look",
-            click_bursts_and_shows_the_next_look,
+            "button::click_listens_with_the_next_look",
+            click_listens_with_the_next_look,
+        ),
+        trial(
+            "button::level_swells_only_while_listening",
+            level_swells_only_while_listening,
+        ),
+        trial(
+            "button::listening_hook_hears_each_click",
+            listening_hook_hears_each_click,
         ),
         trial(
             "button::reduce_motion_only_crossfades",
@@ -64,6 +73,18 @@ fn button() -> Result<FloatingButton, String> {
     Ok(button)
 }
 
+/// Clicks the button.
+fn click(button: &FloatingButton) {
+    button.press_at(NSPoint::ZERO);
+    button.release();
+}
+
+/// Starts and ends listening: the button shows its next look.
+fn next_look(button: &FloatingButton) {
+    click(button);
+    click(button);
+}
+
 /// Tells if two lengths in points are equal within a rounding error.
 fn same(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
@@ -101,7 +122,11 @@ fn hover_runs_loops_and_rest_stops_them() -> Result<(), String> {
     let button = button()?;
     check(
         !button.is_glass_regular() && button.running_loops() == 0,
-        "at rest: clear glass, no loops",
+        "at rest: clear glass, no glyph loops",
+    )?;
+    check(
+        button.aurora_flows() == 5,
+        "at rest the aurora drifts: 4 blobs and the turn, with no breath",
     )?;
     button.set_hovered(true);
     check(
@@ -112,16 +137,17 @@ fn hover_runs_loops_and_rest_stops_them() -> Result<(), String> {
         button.running_loops() >= 2,
         "hover runs the primary and secondary loops",
     )?;
+    check(
+        button.aurora_flows() == 9,
+        "on hover 4 blobs drift and breathe, and the field turns",
+    )?;
     button.set_hovered(true);
     button.set_hovered(false);
     check(
         !button.is_glass_regular(),
         "the glass is clear again after hover",
     )?;
-    check(
-        button.running_loops() == 0,
-        "no loop runs at rest, so the idle CPU is 0",
-    )?;
+    check(button.running_loops() == 0, "no glyph loop runs at rest")?;
     check(
         same(button.glass_alpha(), 0.6),
         "the glass fades back to 60 percent",
@@ -137,29 +163,81 @@ fn every_loop_kind_runs() -> Result<(), String> {
             "each loop kind adds its animation",
         )?;
         button.set_hovered(false);
-        button.press_at(NSPoint::ZERO);
-        button.release();
+        next_look(&button);
     }
     Ok(())
 }
 
-fn click_bursts_and_shows_the_next_look() -> Result<(), String> {
+fn click_listens_with_the_next_look() -> Result<(), String> {
     let button = button()?;
     let first = button.look().serial;
     button.set_hovered(true);
-    button.press_at(NSPoint::new(10.0, 10.0));
-    button.release();
+    click(&button);
+    check(button.is_listening(), "a click starts listening")?;
     check(
         button.look().serial == first + 1,
-        "a click shows the next look",
+        "listening starts with the next look",
     )?;
     check(
         (20..=40).contains(&button.burst_particles()),
-        "a click fires 20 to 40 particles",
+        "the click fires 20 to 40 particles",
+    )?;
+    check(
+        button.running_loops() == 0 && button.aurora_flows() == 9,
+        "while listening the glyph holds still and the aurora swirls",
+    )?;
+    check(button.is_glass_regular(), "the glass stays lit")?;
+    button.set_hovered(false);
+    check(
+        button.is_listening() && button.is_glass_regular(),
+        "the pointer leaving does not end listening",
+    )?;
+    button.set_hovered(true);
+    click(&button);
+    check(!button.is_listening(), "the next click ends listening")?;
+    check(
+        button.look().serial == first + 1,
+        "the end of listening keeps the look",
     )?;
     check(
         button.running_loops() >= 2,
-        "the new look's loops run while hovered",
+        "the hover loops run again after listening",
+    )
+}
+
+fn level_swells_only_while_listening() -> Result<(), String> {
+    let button = button()?;
+    button.set_level(1.0);
+    check(
+        same(button.aurora_swell(), 1.0),
+        "a level outside listening does nothing",
+    )?;
+    click(&button);
+    button.set_level(1.0);
+    check(
+        button.aurora_swell() > 1.2,
+        "a loud level swells the listening aurora",
+    )?;
+    button.set_level(0.0);
+    check(same(button.aurora_swell(), 1.0), "silence brings it back")?;
+    button.set_level(0.8);
+    click(&button);
+    check(
+        same(button.aurora_swell(), 1.0),
+        "the end of listening brings the size back",
+    )
+}
+
+fn listening_hook_hears_each_click() -> Result<(), String> {
+    let button = button()?;
+    let heard = std::rc::Rc::new(core::cell::RefCell::new(Vec::new()));
+    let sink = std::rc::Rc::clone(&heard);
+    button.set_on_listening(Box::new(move |listening| sink.borrow_mut().push(listening)));
+    next_look(&button);
+    click(&button);
+    check(
+        *heard.borrow() == [true, false, true],
+        &format!("the hook hears on, off, on: {:?}", heard.borrow()),
     )
 }
 
@@ -169,12 +247,25 @@ fn reduce_motion_only_crossfades() -> Result<(), String> {
     button.set_hovered(true);
     check(button.is_glass_regular(), "the hover look still shows")?;
     check(button.running_loops() == 0, "Reduce Motion runs no loops")?;
-    button.press_at(NSPoint::ZERO);
-    button.release();
+    check(
+        button.aurora_flows() == 0,
+        "Reduce Motion keeps the aurora still",
+    )?;
+    click(&button);
     check(
         button.burst_particles() == 0,
         "Reduce Motion fires no burst",
     )?;
+    check(
+        button.is_listening() && button.aurora_flows() == 0,
+        "Reduce Motion listens with a still aurora",
+    )?;
+    button.set_level(1.0);
+    check(
+        same(button.aurora_swell(), 1.0),
+        "Reduce Motion does not pulse with the level",
+    )?;
+    click(&button);
     button.set_hovered(false);
     check(!button.is_glass_regular(), "the rest look comes back")
 }
@@ -203,8 +294,7 @@ fn drag_moves_the_panel_and_is_no_click() -> Result<(), String> {
 fn unknown_symbol_falls_back() -> Result<(), String> {
     let button = button()?;
     for _ in 0..7 {
-        button.press_at(NSPoint::ZERO);
-        button.release();
+        next_look(&button);
     }
     check(
         button.look().glyph.symbol == "no.such.symbol",
@@ -226,16 +316,18 @@ fn right_click_has_a_menu() -> Result<(), String> {
 fn no_new_look_keeps_the_look() -> Result<(), String> {
     let button = button()?;
     for _ in 0..8 {
-        button.press_at(NSPoint::ZERO);
-        button.release();
+        next_look(&button);
     }
-    check(button.look().serial == 8, "8 clicks show serial 8")?;
-    button.press_at(NSPoint::ZERO);
-    button.release();
     check(
         button.look().serial == 8,
-        "a click with no new look keeps the current look",
-    )
+        "8 starts of listening show serial 8",
+    )?;
+    click(&button);
+    check(
+        button.look().serial == 8,
+        "a start with no new look keeps the current look",
+    )?;
+    check(button.is_listening(), "the button listens all the same")
 }
 
 fn no_other_copy_to_bring_forward() -> Result<(), String> {
@@ -293,7 +385,7 @@ fn assistive_apps_see_a_button() -> Result<(), String> {
     )?;
     let (_, after, _) = button.accessibility();
     check(
-        after.starts_with("Magic button, "),
-        "the label follows the new look",
+        after.starts_with("Magic button, listening, "),
+        &format!("the label tells that the button listens: {after}"),
     )
 }

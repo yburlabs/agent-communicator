@@ -80,7 +80,7 @@ pub fn run() -> ExitCode {
 /// - `--self-test --invisible`: the same, with the panel invisible to the
 ///   user, for tests.
 /// - `--snapshot <dir>`: draw the rest, hover and after-click states.
-/// - `--snapshot <dir> --serials A..B`: draw the rest and hover states of
+/// - `--snapshot <dir> --serials A..B`: draw the rest, hover and listening states of
 ///   serials A up to B, without B, with the ledger key. The ledger does not
 ///   move.
 pub fn run_with(args: &[String], ledgers: &dyn Ledgers) -> ExitCode {

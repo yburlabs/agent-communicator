@@ -102,6 +102,36 @@ fn look_ok(look: &ButtonLook) {
     within(look.material.hover_scale, 1.04, 1.10, "the hover scale");
     motion_ok(look);
     glyph_ok(look);
+    aurora_ok(look);
+}
+
+fn aurora_ok(look: &ButtonLook) {
+    let aurora = look.aurora;
+    within(aurora.turn_period_s, 24.0, 48.0, "the turn period");
+    within(aurora.gather, 0.3, 0.55, "the gather share");
+    within(aurora.listen_turn_period_s, 5.0, 9.0, "the listening turn");
+    for blob in aurora.blobs {
+        color_ok(blob.rest);
+        color_ok(blob.hover);
+        assert!(
+            contrast(look.palette.glyph_hover, blob.hover) >= 3.0,
+            "a blob hides the hover glyph: {look:?}"
+        );
+        within(blob.opacity, 0.6, 0.95, "a blob opacity");
+        within(blob.radius, 0.6, 1.0, "a blob radius");
+        within(
+            blob.center.0.hypot(blob.center.1),
+            0.0,
+            0.7,
+            "a blob distance",
+        );
+        let drift = blob.drift;
+        within(drift.amplitude, 0.15, 0.4, "a drift amplitude");
+        assert!((1..=3).contains(&drift.x_turns) && (1..=3).contains(&drift.y_turns));
+        within(drift.period_s, 7.0, 14.0, "a drift period");
+        within(drift.breath, 0.05, 0.15, "a breath");
+        within(drift.breath_period_s, 4.0, 9.0, "a breath period");
+    }
 }
 
 fn motion_ok(look: &ButtonLook) {

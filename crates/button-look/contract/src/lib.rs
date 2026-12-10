@@ -4,17 +4,19 @@
 //! traits that the module offers, with no I/O and no `serde` derives.
 //!
 //! A *look* is everything that the floating button shows: its glyph, its
-//! colors, its glass and its motion. Each click gets a new look. No two
-//! serials below `button_look::LOOK_COUNT` give the same look.
+//! colors, its glass and its motion. Each click that starts listening gets
+//! a new look. No two serials below `button_look::LOOK_COUNT` give the same
+//! look.
 
 #![forbid(unsafe_code)]
 
 use core::fmt;
 
-/// The full look of the button for one click.
+/// The full look of the button for one start of listening.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ButtonLook {
-    /// The click number that made this look. It starts at 0.
+    /// The number of the start of listening that made this look. It starts
+    /// at 0.
     pub serial: u64,
     /// The SF Symbol on the button.
     pub glyph: Glyph,
@@ -24,6 +26,84 @@ pub struct ButtonLook {
     pub material: Material,
     /// The springs, the effect and the loops that move the button on hover.
     pub animation: Animation,
+    /// The soft color field under the glyph, in its 3 modes.
+    pub aurora: Aurora,
+}
+
+/// The number of blobs in an aurora.
+pub const AURORA_BLOBS: usize = 4;
+
+/// A soft color field: blobs that blend into each other inside the
+/// circle. It has 3 modes, one for each state of the button.
+///
+/// - Idle: the blobs drift very slowly on their paths, at a low frame
+///   rate, so the field looks alive and costs almost nothing.
+/// - Hover: the blobs drift faster, breathe, and the field turns.
+/// - Listening: the blobs gather near the center and swirl fast. The
+///   sound level makes the whole field swell.
+///
+/// If the user turns on Reduce Motion, the field holds still in every
+/// mode, and the sound level does not move it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Aurora {
+    /// The blobs, from the bottom one to the top one.
+    pub blobs: [Blob; AURORA_BLOBS],
+    /// The time of one full turn of the field on hover, 24 to 48 seconds.
+    pub turn_period_s: f64,
+    /// True if the field turns clockwise.
+    pub clockwise: bool,
+    /// The share of its rest distance that each blob keeps from the
+    /// center while listening, 0.3 to 0.55.
+    pub gather: f64,
+    /// The time of one full turn of the field while listening, 5 to 9
+    /// seconds.
+    pub listen_turn_period_s: f64,
+}
+
+/// One blob of an aurora: a radial gradient from its color to clear.
+///
+/// Lengths are shares of the circle radius, and positions are from the
+/// circle center, with y up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Blob {
+    /// The color at rest, near the rest stops.
+    pub rest: Color,
+    /// The color on hover and while listening, near the hover stops. Its
+    /// contrast to the hover glyph is at least 3:1.
+    pub hover: Color,
+    /// The opacity at the blob center, 0.6 to 0.95.
+    pub opacity: f64,
+    /// The blob radius, 0.6 to 1.0.
+    pub radius: f64,
+    /// The rest position, `(x, y)`, at most 0.7 from the center.
+    pub center: (f64, f64),
+    /// The drift on hover. Idle uses the same path, slower and smaller.
+    pub drift: Drift,
+}
+
+/// A Lissajous path that a blob moves on, from its rest position.
+///
+/// `x = amplitude * (sin(x_turns * t + phase) - sin(phase))` and
+/// `y = amplitude * sin(y_turns * t)`, with `t` from 0 to a full turn
+/// over one period. It starts and ends at the rest position, so the
+/// drift starts with no jump.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Drift {
+    /// How far the blob moves from its rest position, 0.15 to 0.4.
+    pub amplitude: f64,
+    /// The turns on x in one period: 1 to 3.
+    pub x_turns: u8,
+    /// The turns on y in one period: 1 to 3.
+    pub y_turns: u8,
+    /// The x phase in degrees, 0 up to 360.
+    pub phase_deg: f64,
+    /// The length of one path, 7 to 14 seconds.
+    pub period_s: f64,
+    /// How much the blob grows and shrinks: its scale is 1 ± `breath`,
+    /// 0.05 to 0.15.
+    pub breath: f64,
+    /// The length of one breath, 4 to 9 seconds.
+    pub breath_period_s: f64,
 }
 
 /// The SF Symbol on the button.
@@ -287,7 +367,7 @@ pub enum LoopKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LookKey(pub [u32; 4]);
 
-/// The store of the click counter and the key.
+/// The store of the look counter and the key.
 pub trait LookLedger {
     /// The key of this installation. It never changes.
     fn key(&self) -> LookKey;
