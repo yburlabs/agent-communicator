@@ -31,6 +31,10 @@ pub(crate) fn trials() -> Vec<Trial> {
             listening_hook_hears_each_click,
         ),
         trial(
+            "button::toggle_item_flips_its_switch",
+            toggle_item_flips_its_switch,
+        ),
+        trial(
             "button::reduce_motion_only_crossfades",
             reduce_motion_only_crossfades,
         ),
@@ -304,6 +308,31 @@ fn unknown_symbol_falls_back() -> Result<(), String> {
         button.has_symbol_image(),
         "the button draws sparkles instead",
     )
+}
+
+fn toggle_item_flips_its_switch() -> Result<(), String> {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use button_look_adapters::appkit::ToggleMenu;
+
+    let button = button()?;
+    let on = Rc::new(Cell::new(false));
+    let (reader, writer) = (Rc::clone(&on), Rc::clone(&on));
+    button.add_toggle_menu(ToggleMenu {
+        title: "Headset mic".to_owned(),
+        tooltip: "Lowers the sound in the headphones".to_owned(),
+        is_on: Box::new(move || reader.get()),
+        set: Box::new(move |value| writer.set(value)),
+    });
+    check(
+        button.menu_titles().first().map(String::as_str) == Some("Headset mic"),
+        "the item is at the top of the menu",
+    )?;
+    button.choose_menu_item(0);
+    check(on.get(), "a click turns the switch on")?;
+    button.choose_menu_item(0);
+    check(!on.get(), "a second click turns it off")
 }
 
 fn right_click_has_a_menu() -> Result<(), String> {

@@ -12,6 +12,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use button_look::look_for;
 use button_look_adapters::appkit;
@@ -130,7 +132,7 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
     let voice = open_voice(&ledgers.app_id());
     let setup: Box<dyn FnOnce(&appkit::FloatingButton)> = Box::new(move |button| {
         let Some(voice) = voice else { return };
-        let starter = Rc::clone(&voice);
+        let starter = Rc::clone(&voice.voice);
         button.set_on_listening(Box::new(move |listening| {
             if listening {
                 starter.start();
@@ -138,17 +140,77 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
                 starter.stop();
             }
         }));
-        button.set_level_source(Box::new(move || voice.take_level()));
+        let level = Rc::clone(&voice.voice);
+        button.set_level_source(Box::new(move || level.take_level()));
+        let flag = Arc::clone(&voice.bluetooth);
+        let file = voice.bluetooth_file;
+        button.add_toggle_menu(appkit::ToggleMenu {
+            title: BLUETOOTH_TITLE.to_owned(),
+            tooltip: BLUETOOTH_TOOLTIP.to_owned(),
+            is_on: Box::new({
+                let flag = Arc::clone(&flag);
+                move || flag.load(Ordering::Acquire)
+            }),
+            set: Box::new(move |on| {
+                flag.store(on, Ordering::Release);
+                save_flag(&file, on);
+            }),
+        });
     });
     appkit::run_with_setup(Box::new(LedgerLooks::new(ledger)), trace, setup).map(|()| Vec::new())
 }
 
+/// The menu item that lets the app open the microphone of a Bluetooth headset.
+const BLUETOOTH_TITLE: &str = "Микрофон Bluetooth-наушников";
+/// Why the item is off by default.
+const BLUETOOTH_TOOLTIP: &str =
+    "Включение ухудшает звук в наушниках: macOS переключает их на режим звонка.";
+
+/// What the button needs from voice input.
+struct VoiceParts {
+    voice: Rc<Voice>,
+    bluetooth: Arc<AtomicBool>,
+    bluetooth_file: PathBuf,
+}
+
+/// Reads the saved choice about Bluetooth microphones. The file exists when it is on.
+fn load_flag(file: &Path) -> bool {
+    file.exists()
+}
+
+/// Saves the choice about Bluetooth microphones: the file exists when it is on.
+fn save_flag(file: &Path, on: bool) {
+    let result = if on {
+        std::fs::write(file, b"on")
+    } else {
+        match std::fs::remove_file(file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    };
+    if let Err(error) = result {
+        looks::log(&format!("{}: {error}", file.display()));
+    }
+}
+
 /// Opens voice input in the app bundle. Without it the button still works,
 /// so a failure only logs.
-fn open_voice(app_id: &str) -> Option<Rc<Voice>> {
-    let opened = Locations::bundle(app_id).and_then(|places| Voice::product(&places));
-    match opened {
-        Ok(voice) => Some(Rc::new(voice)),
+fn open_voice(app_id: &str) -> Option<VoiceParts> {
+    let places = match Locations::bundle(app_id) {
+        Ok(places) => places,
+        Err(error) => {
+            looks::log(&format!("voice input is off: {error}"));
+            return None;
+        }
+    };
+    let bluetooth_file = places.data_dir.join("bluetooth-input");
+    let bluetooth = Arc::new(AtomicBool::new(load_flag(&bluetooth_file)));
+    match Voice::product(&places, Arc::clone(&bluetooth)) {
+        Ok(voice) => Some(VoiceParts {
+            voice: Rc::new(voice),
+            bluetooth,
+            bluetooth_file,
+        }),
         Err(error) => {
             looks::log(&format!("voice input is off: {error}"));
             None

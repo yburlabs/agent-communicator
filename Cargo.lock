@@ -423,6 +423,8 @@ dependencies = [
  "objc2",
  "objc2-av-foundation",
  "objc2-avf-audio",
+ "objc2-core-audio",
+ "objc2-core-foundation",
  "rtrb",
  "serde",
  "serde_json",

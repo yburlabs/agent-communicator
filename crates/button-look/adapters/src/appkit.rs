@@ -12,6 +12,7 @@ mod render;
 mod self_test;
 mod snapshot;
 mod style;
+mod toggle_menu;
 mod trace;
 mod updater;
 
@@ -25,6 +26,7 @@ use objc2_app_kit::{
 use objc2_foundation::NSString;
 pub use self_test::{Report, self_test};
 pub use snapshot::{snapshot, snapshot_looks};
+pub use toggle_menu::ToggleMenu;
 
 /// Gives looks one at a time: the first look, then one for each click.
 pub trait LookSource: core::fmt::Debug {

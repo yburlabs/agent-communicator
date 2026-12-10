@@ -377,3 +377,71 @@ mod tests {
         );
     }
 }
+
+use dictation_contract::{ChannelInfo, Transport};
+
+/// The channels to listen to. The system output always counts. An input
+/// device on Bluetooth counts only if `bluetooth_inputs` is true, because
+/// opening its microphone lowers the sound in the headphones.
+#[must_use]
+pub fn wanted(found: &[ChannelInfo], bluetooth_inputs: bool) -> Vec<Channel> {
+    found
+        .iter()
+        .filter(|info| match (&info.channel, info.transport) {
+            (Channel::Input { .. }, Transport::Bluetooth) => bluetooth_inputs,
+            _ => true,
+        })
+        .map(|info| info.channel.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod wanted_tests {
+    use super::*;
+
+    fn input(uid: &str, transport: Transport) -> ChannelInfo {
+        ChannelInfo {
+            channel: Channel::Input {
+                device: uid.to_owned(),
+            },
+            transport,
+        }
+    }
+
+    fn found() -> Vec<ChannelInfo> {
+        vec![
+            input("BuiltInMicrophoneDevice", Transport::Other),
+            input("AirPods", Transport::Bluetooth),
+            ChannelInfo {
+                channel: Channel::SystemOutput,
+                transport: Transport::Other,
+            },
+        ]
+    }
+
+    #[test]
+    fn a_bluetooth_microphone_stays_closed_by_default() {
+        let ids: Vec<String> = wanted(&found(), false).iter().map(Channel::id).collect();
+        assert_eq!(
+            ids,
+            vec!["input:BuiltInMicrophoneDevice", "output:system"],
+            "no headset mic"
+        );
+    }
+
+    #[test]
+    fn the_user_can_turn_the_bluetooth_microphone_on() {
+        let ids: Vec<String> = wanted(&found(), true).iter().map(Channel::id).collect();
+        assert_eq!(ids.len(), 3, "all channels");
+        assert!(ids.contains(&"input:AirPods".to_owned()), "the headset mic");
+    }
+
+    #[test]
+    fn the_system_output_is_never_dropped() {
+        let only = vec![ChannelInfo {
+            channel: Channel::SystemOutput,
+            transport: Transport::Other,
+        }];
+        assert_eq!(wanted(&only, false), vec![Channel::SystemOutput], "kept");
+    }
+}
