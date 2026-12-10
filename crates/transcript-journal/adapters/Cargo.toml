@@ -1,0 +1,18 @@
+[package]
+name = "transcript-journal-adapters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The I/O of the transcript-journal module: trait implementations"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.43", features = ["bundled"] }
+transcript-journal-contract = { path = "../contract", version = "0.1.0" }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true
