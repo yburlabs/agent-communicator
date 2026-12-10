@@ -42,6 +42,12 @@ Create a module only with the `new-module` skill, never by hand.
 - The release tag `v<version>` is the app version. The workspace version
   in the root `Cargo.toml` is only the version of local builds.
 
+## CI
+
+The `check` job runs on a self-hosted runner on the owner's MacBook.
+Before you change CI or debug a CI job that waits or fails, read
+`.claude/rules/ci.md`.
+
 ## Done means checked
 
 - Work is done only when `mise run check` passes.
