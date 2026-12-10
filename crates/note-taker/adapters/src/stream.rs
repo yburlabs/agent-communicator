@@ -3,6 +3,7 @@
 use note_taker_contract::{BatchReport, ReportStatus, SessionEvent};
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// The tool through which the agent ends a batch.
 pub(crate) const REPORT_TOOL: &str = "report_batch";
@@ -31,9 +32,63 @@ fn number(value: &Value, key: &str) -> u64 {
     value.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
 
+/// The tools that write notes. A refused call must keep the batch in the queue.
+const WRITE_TOOLS: [&str; 3] = ["write_note", "update_note", "link_notes"];
+
+/// Reads the output lines of one session. A tool call and its result come in
+/// separate lines, so it remembers the calls that wait for a result.
+#[derive(Debug, Default)]
+pub(crate) struct Parser {
+    writes: HashSet<String>,
+}
+
+impl Parser {
+    /// The events in one output line.
+    pub(crate) fn line(&mut self, line: &str) -> Vec<SessionEvent> {
+        let mut events = parse_line(line);
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return events;
+        };
+        let blocks = value
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        match value.get("type").and_then(Value::as_str) {
+            Some("assistant") => {
+                for block in blocks {
+                    let is_write = block.get("type").and_then(Value::as_str) == Some("tool_use")
+                        && block
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .is_some_and(|name| WRITE_TOOLS.iter().any(|t| name.ends_with(t)));
+                    if let (true, Some(id)) = (is_write, block.get("id").and_then(Value::as_str)) {
+                        self.writes.insert(id.to_owned());
+                    }
+                }
+            }
+            Some("user") => {
+                for block in blocks {
+                    let waiting = block
+                        .get("tool_use_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| self.writes.remove(id));
+                    if waiting {
+                        events.push(SessionEvent::Write {
+                            refused: block.get("is_error").and_then(Value::as_bool) == Some(true),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+        events
+    }
+}
+
 /// The events in one output line. A line that is not JSON, or that holds
 /// nothing the app needs, gives no events.
-pub(crate) fn parse_line(line: &str) -> Vec<SessionEvent> {
+fn parse_line(line: &str) -> Vec<SessionEvent> {
     let Ok(value) = serde_json::from_str::<Value>(line) else {
         return Vec::new();
     };
@@ -148,6 +203,26 @@ mod tests {
                 delay_ms: 2_000
             }],
             "retry"
+        );
+    }
+
+    #[test]
+    fn a_refused_write_is_told_when_its_result_comes() {
+        let mut parser = Parser::default();
+        let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__agent-communicator__write_note","input":{}},{"type":"tool_use","id":"t2","name":"mcp__agent-communicator__search_notes","input":{}}]}}"#;
+        assert!(parser.line(call).is_empty(), "a call alone says nothing");
+        let result = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"x"},{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"bad"}]}}"#;
+        assert_eq!(
+            parser.line(result),
+            vec![SessionEvent::Write { refused: true }],
+            "only the write counts"
+        );
+        let done = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"update_note","input":{}}]}}"#;
+        parser.line(done);
+        let ok = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":"{}"}]}}"#;
+        assert_eq!(
+            parser.line(ok),
+            vec![SessionEvent::Write { refused: false }]
         );
     }
 
