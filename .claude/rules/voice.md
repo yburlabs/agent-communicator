@@ -20,8 +20,9 @@ stops. The app keeps only text, never audio.
 - Each channel has its own audio source and `asr-worker` process. A turn ends
   at the end-of-turn event, at a commit once its words span 25 s or 120
   words, and after 2.5 s of audio with no event (`TurnAssembler::tick`).
-- Every 2 seconds the app reads the list of channels. A new device or an app
-  that plays sound opens its channel. A removed device or a silent app closes it.
+- Core Audio tells at once when a device comes or goes, or an app starts or
+  stops its output (`AudioChanges`). Then, and every 10 s as a fallback, the
+  app reads the list: a new device or app opens its channel, a gone one closes.
 - The scan skips the aggregate of our own tap (uid prefix
   `com.yburlabs.agent-communicator.tap`) and hidden devices: they hear nothing.
 - Only a microphone closes for silence: a paused video is no failure.

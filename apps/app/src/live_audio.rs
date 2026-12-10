@@ -37,6 +37,10 @@ const MIN_OVERLAP: f64 = 0.7;
 const FIRST: &str = "The weather in the mountains was cold and windy, so we stayed inside and read books by the fire.";
 const SECOND: &str =
     "Tomorrow morning I will call the bank and ask about the new account for the company.";
+/// How soon after its sound starts a new app must have its channel, in milliseconds.
+/// Core Audio tells of the new player at once. The player needs some 100 ms to
+/// start, and the tap some 100 ms to open.
+const OPEN_WITHIN_MS: u64 = 1_500;
 /// The silence between the two parts, in milliseconds.
 const SILENCE_MS: u64 = 10_000;
 /// What the app says in the echo test: longer than the speech on the microphone.
@@ -127,6 +131,27 @@ pub(crate) struct CaptureRun {
     pub ended_ms: u64,
 }
 
+/// The check that the channel of the player opens soon after its sound starts.
+fn opens_at_once(lines: &[Line], run: &CaptureRun) -> Check {
+    let opened_ms = lines
+        .iter()
+        .find(|line| line.text.strip_prefix("open ") == Some(run.player.as_str()))
+        .map(|line| line.ms);
+    check(
+        "a new app's channel opens at once",
+        opened_ms.is_some_and(|ms| ms.saturating_sub(run.played_ms) <= OPEN_WITHIN_MS),
+        opened_ms.map_or_else(
+            || "the channel never opened".to_owned(),
+            |ms| {
+                format!(
+                    "{} ms after the player started",
+                    ms.saturating_sub(run.played_ms)
+                )
+            },
+        ),
+    )
+}
+
 /// Judge the log of the capture test.
 pub(crate) fn judge_capture(lines: &[Line], run: &CaptureRun) -> Vec<Check> {
     let player = run.player.as_str();
@@ -181,6 +206,7 @@ pub(crate) fn judge_capture(lines: &[Line], run: &CaptureRun) -> Vec<Check> {
                 last_ms.saturating_sub(first_ms)
             ),
         ),
+        opens_at_once(lines, run),
         check(
             "the channel stays open through the silence",
             early_close.is_none() && turns.first().is_some_and(|(ms, _)| *ms >= run.played_ms),
@@ -446,15 +472,15 @@ fn own_bundle() -> Result<PathBuf, String> {
 /// The capture test. It gives its checks and the log of the copy.
 fn capture(bundle: &Path, work: &Path) -> Result<(Vec<Check>, Vec<Line>), String> {
     let speech_file = work.join("capture.wav");
-    // A new app's channel opens at the next scan of channels, up to 2 s
-    // after its sound starts, so the speech starts after 3 s of silence.
-    // The player keeps its stream open through the silence between the
-    // parts, so the tap gets silent frames there, not no frames.
-    let spoken = format!("[[slnc 3000]] {FIRST} [[slnc {SILENCE_MS}]] {SECOND}");
+    // The speech starts at once: a new app's channel opens when Core Audio
+    // tells of the player, so its first words are heard. The player keeps its
+    // stream open through the silence between the parts, so the tap gets
+    // silent frames there, not no frames.
+    let spoken = format!("{FIRST} [[slnc {SILENCE_MS}]] {SECOND}");
     speech(&speech_file, &spoken)?;
     let copy = TestCopy::start(bundle, &work.join("capture"), None)?;
     copy.send("listen", "")?;
-    // The scan of channels runs each 2 s: let the microphones open first.
+    // Let the microphones open first.
     thread::sleep(Duration::from_secs(3));
     let played_ms = now_ms();
     let mut afplay = Command::new("/usr/bin/afplay")
@@ -696,6 +722,16 @@ mod tests {
         let checks = judge_capture(&capture_log(8_000), &run());
         let failed: Vec<&str> = checks.iter().filter(|c| !c.pass).map(|c| c.name).collect();
         assert_eq!(failed, vec!["the channel stays open through the silence"]);
+    }
+
+    #[test]
+    fn a_late_open_fails() {
+        let mut lines = capture_log(18_000);
+        lines.retain(|l| l.text != format!("open {PLAYER}"));
+        lines.push(line(900 + OPEN_WITHIN_MS + 1, &format!("open {PLAYER}")));
+        let checks = judge_capture(&lines, &run());
+        let failed: Vec<&str> = checks.iter().filter(|c| !c.pass).map(|c| c.name).collect();
+        assert_eq!(failed, vec!["a new app's channel opens at once"]);
     }
 
     #[test]
