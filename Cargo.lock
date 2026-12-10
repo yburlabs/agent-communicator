@@ -1535,6 +1535,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "speech-out"
+version = "0.1.0"
+
+[[package]]
+name = "speech-out-adapters"
+version = "0.1.0"
+
+[[package]]
+name = "speech-out-contract"
+version = "0.1.0"
+
+[[package]]
 name = "sqlite-wasm-rs"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
