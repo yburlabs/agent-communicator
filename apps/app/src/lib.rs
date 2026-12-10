@@ -14,6 +14,7 @@ mod live_audio;
 mod looks;
 mod mcp;
 mod notes_agent;
+mod pins;
 mod remote;
 mod speech;
 mod test_copy;
