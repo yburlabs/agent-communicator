@@ -40,12 +40,10 @@ pub fn available_channels() -> Vec<ChannelInfo> {
             }
         })
         .collect();
-    if host.default_output_device().is_some() {
-        channels.push(ChannelInfo {
-            channel: Channel::SystemOutput,
-            transport: Transport::Other,
-        });
-    }
+    channels.extend(process_tap::playing_apps().into_iter().map(|app| ChannelInfo {
+        channel: Channel::App { bundle: app.bundle },
+        transport: Transport::Other,
+    }));
     channels
 }
 

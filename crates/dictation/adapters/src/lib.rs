@@ -10,6 +10,7 @@ mod file_source;
 pub mod framing;
 mod microphone;
 mod process;
+mod process_tap;
 mod resample;
 mod transport;
 pub mod wire;

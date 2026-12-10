@@ -81,8 +81,15 @@ pub enum Channel {
         /// The uid of the device.
         device: String,
     },
-    /// Everything that the Mac plays, such as a call or a video.
+    /// Everything that the Mac plays. The app no longer opens it, but old
+    /// journal rows have it.
     SystemOutput,
+    /// What one app plays, such as a video in a browser or a call. `bundle`
+    /// is the bundle id of the app, such as `com.google.Chrome`.
+    App {
+        /// The bundle id of the app.
+        bundle: String,
+    },
 }
 
 /// How an input device connects to the Mac. Only the part that matters to the app.
@@ -111,6 +118,7 @@ impl Channel {
         match self {
             Self::Input { device } => format!("input:{device}"),
             Self::SystemOutput => "output:system".to_owned(),
+            Self::App { bundle } => format!("output:{bundle}"),
         }
     }
 
@@ -119,6 +127,11 @@ impl Channel {
     pub fn parse(id: &str) -> Option<Self> {
         if id == "output:system" {
             return Some(Self::SystemOutput);
+        }
+        if let Some(bundle) = id.strip_prefix("output:") {
+            return (!bundle.is_empty()).then(|| Self::App {
+                bundle: bundle.to_owned(),
+            });
         }
         id.strip_prefix("input:")
             .filter(|device| !device.is_empty())
@@ -234,7 +247,12 @@ mod tests {
         };
         assert_eq!(mic.id(), "input:BuiltInMicrophoneDevice", "input id");
         assert_eq!(Channel::SystemOutput.id(), "output:system", "output id");
-        for channel in [mic, Channel::SystemOutput] {
+        let app = Channel::App {
+            bundle: "com.google.Chrome".to_owned(),
+        };
+        assert_eq!(app.id(), "output:com.google.Chrome", "app id");
+        assert_eq!(Channel::parse("output:"), None, "empty bundle");
+        for channel in [mic, Channel::SystemOutput, app] {
             assert_eq!(Channel::parse(&channel.id()), Some(channel), "round trip");
         }
         assert_eq!(Channel::parse("input:"), None, "no device");
