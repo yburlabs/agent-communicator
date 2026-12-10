@@ -1,0 +1,14 @@
+# The root clippy.toml without the disallowed lists: an adapters crate or app does I/O.
+# Clippy reads only the nearest clippy.toml. Change all copies together.
+
+avoid-breaking-exported-api = false
+excessive-nesting-threshold = 5
+too-many-lines-threshold = 80
+cognitive-complexity-threshold = 15
+
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-print-in-tests = true
+allow-dbg-in-tests = true

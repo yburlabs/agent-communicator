@@ -139,6 +139,30 @@ login of the user and never handles a login or a token.
   30 minutes. After a crash it waits 2 s, then longer. A rate limit pauses it.
 - Tests use stub scripts. Never run the real `claude` in a test.
 
+## Notes feed
+
+The notes feed is a Liquid Glass panel next to the button. The module is
+`notes-feed`: the rules are in its core crate and the panel is in
+`notes-feed-adapters`.
+
+- Hover on the button shows a mini card: the count for today and the newest
+  title. Hover on the mini card for 0.2 s opens the full panel. The mini card
+  hides 0.4 s after the pointer leaves both the button and the card.
+- The menu item «Лента заметок» and the shortcut ⌃⌥N open the full panel.
+  The dash in the corner and Escape collapse it.
+- The feed shows the newest notes first, in day groups. Search uses the
+  full-text index. The chips filter by kind, by source and by pin.
+- A card starts folded: the title, the source line, the play button and the
+  chevron. Expanded, it shows the summary, the body, the entities, the tags,
+  the links, «Источник» and the actions.
+- The play button reads the title and the body aloud through the `Speaker`
+  port. Only one note plays at a time. Without a speaker the button hides.
+  Under Reduce Motion the progress ring stays hidden.
+- The panel reads the revision of the store each second, only while it
+  shows. A hidden panel runs no timer.
+- Liquid Glass does not draw offscreen. To draw the panel to a file, run
+  `cargo run -p app -- --snapshot <dir>`: it uses a solid fill.
+
 ## Tests
 
 - `mise run check:test` uses fake audio and a fake engine.

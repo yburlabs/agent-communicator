@@ -7,6 +7,7 @@
 mod action_menu;
 mod aurora;
 mod button;
+mod command_menu;
 mod figure;
 mod geometry;
 mod menu;
@@ -22,6 +23,7 @@ mod updater;
 pub use action_menu::{ActionItem, ActionMenu};
 pub use button::FloatingButton;
 use button_look_contract::ButtonLook;
+pub use command_menu::CommandItem;
 pub use notes_menu::{NotesMenu, NotesStatus};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
