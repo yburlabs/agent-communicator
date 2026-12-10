@@ -11,6 +11,15 @@ use dictation_contract::{Channel, ListeningState, TranscriptEvent, Turn, Word};
 /// A probability above this value means that the sentence ended.
 const SENTENCE_END: f32 = 0.5;
 
+/// A turn that spans this many seconds of final words ends at the next commit.
+const MAX_TURN_SECONDS: f64 = 25.0;
+
+/// A turn that holds this many final words ends at the next commit.
+const MAX_TURN_WORDS: usize = 120;
+
+/// A turn with final words ends after this many seconds with no event.
+const QUIET_END_SECONDS: f64 = 2.5;
+
 /// What the caller does after a click.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClickAction {
@@ -95,6 +104,8 @@ pub struct TurnAssembler {
     partial: String,
     language: Option<String>,
     last_at: f64,
+    /// Seconds of audio since the last event.
+    quiet: f64,
 }
 
 impl TurnAssembler {
@@ -107,6 +118,7 @@ impl TurnAssembler {
             partial: String::new(),
             language: None,
             last_at: 0.0,
+            quiet: 0.0,
         }
     }
 
@@ -118,6 +130,7 @@ impl TurnAssembler {
 
     /// Take one event. Returns the turn that the event ends, if any.
     pub fn push(&mut self, event: TranscriptEvent) -> Option<Turn> {
+        self.quiet = 0.0;
         match event {
             TranscriptEvent::Partial { text } => {
                 self.partial = text;
@@ -127,13 +140,13 @@ impl TurnAssembler {
                 self.note_end(&words);
                 self.committed.extend(words);
                 self.partial.clear();
-                None
+                self.take_if_long()
             }
             TranscriptEvent::Replace { words } => {
                 self.note_end(&words);
                 self.committed = words;
                 self.partial.clear();
-                None
+                self.take_if_long()
             }
             TranscriptEvent::Language { code } => {
                 self.language = Some(code);
@@ -150,9 +163,34 @@ impl TurnAssembler {
         }
     }
 
+    /// `seconds` of audio passed with no event. Returns the turn that the
+    /// silence ends: final words and no event for 2.5 s. The host calls this
+    /// with the length of each block of audio, so the audio is the clock.
+    pub fn tick(&mut self, seconds: f64) -> Option<Turn> {
+        self.quiet += seconds;
+        if self.quiet >= QUIET_END_SECONDS && !self.committed.is_empty() {
+            self.take_turn(false)
+        } else {
+            None
+        }
+    }
+
     /// The session ended. Returns the words that no turn holds yet.
     pub fn finish(&mut self) -> Option<Turn> {
         self.take_turn(true)
+    }
+
+    /// A speaker who never pauses would make one turn that grows without end.
+    fn take_if_long(&mut self) -> Option<Turn> {
+        let span = match (self.committed.first(), self.committed.last()) {
+            (Some(first), Some(last)) => last.end - first.start,
+            _ => return None,
+        };
+        if span >= MAX_TURN_SECONDS || self.committed.len() >= MAX_TURN_WORDS {
+            self.take_turn(false)
+        } else {
+            None
+        }
     }
 
     const fn note_end(&mut self, words: &[Word]) {
@@ -266,6 +304,73 @@ mod tests {
         l.started();
         l.finished();
         assert_eq!(l.state(), &ListeningState::Idle, "still idle");
+    }
+
+    #[test]
+    fn a_commit_past_25_seconds_closes_the_turn() {
+        let mut a = TurnAssembler::new(mic());
+        assert_eq!(a.push(commit(vec![word("one", 0.0, 12.0)])), None);
+        assert_eq!(a.push(commit(vec![word("two", 12.0, 24.9)])), None);
+        let turn = a.push(commit(vec![word("three", 24.9, 25.0)]));
+        assert_eq!(turn.map(|t| t.text), Some("one two three".to_owned()));
+        assert_eq!(a.finish(), None, "the turn took every word");
+    }
+
+    #[test]
+    fn a_commit_of_120_words_closes_the_turn() {
+        let mut a = TurnAssembler::new(mic());
+        let words = (0..119)
+            .map(|n| {
+                word(
+                    "w",
+                    f64::from(n) * 0.1,
+                    f64::mul_add(f64::from(n), 0.1, 0.05),
+                )
+            })
+            .collect();
+        assert_eq!(a.push(commit(words)), None);
+        let turn = a.push(commit(vec![word("last", 12.0, 12.1)]));
+        assert_eq!(turn.map(|t| t.text.split(' ').count()), Some(120));
+    }
+
+    #[test]
+    fn a_short_run_of_words_stays_open() {
+        let mut a = TurnAssembler::new(mic());
+        assert_eq!(a.push(commit(vec![word("hi", 0.0, 10.0)])), None);
+        assert_eq!(a.push(commit(vec![word("there", 10.0, 24.0)])), None);
+    }
+
+    #[test]
+    fn two_and_a_half_seconds_with_no_event_close_the_turn() {
+        let mut a = TurnAssembler::new(mic());
+        a.push(commit(vec![word("hello", 0.0, 0.4)]));
+        assert_eq!(a.tick(1.0), None);
+        assert_eq!(a.tick(1.4), None, "2.4 s is not enough");
+        let turn = a.tick(0.1);
+        assert_eq!(turn.map(|t| t.text), Some("hello".to_owned()));
+        assert_eq!(a.tick(5.0), None, "an empty assembler has no turn");
+    }
+
+    #[test]
+    fn an_event_restarts_the_quiet_time() {
+        let mut a = TurnAssembler::new(mic());
+        a.push(commit(vec![word("hello", 0.0, 0.4)]));
+        assert_eq!(a.tick(2.0), None);
+        a.push(TranscriptEvent::Partial {
+            text: "wor".to_owned(),
+        });
+        assert_eq!(a.tick(2.0), None, "the partial restarted the count");
+        assert!(a.tick(0.6).is_some());
+    }
+
+    #[test]
+    fn quiet_with_only_a_partial_keeps_it() {
+        let mut a = TurnAssembler::new(mic());
+        a.push(TranscriptEvent::Partial {
+            text: "wor".to_owned(),
+        });
+        assert_eq!(a.tick(10.0), None);
+        assert_eq!(a.partial(), "wor");
     }
 
     #[test]
