@@ -6,7 +6,7 @@
     reason = "AppKit subclasses, targets and delegates are bound as unsafe"
 )]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, Sel};
@@ -14,13 +14,14 @@ use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel,
 };
 use objc2_app_kit::{
-    NSBackingStoreType, NSBox, NSControl, NSControlTextEditingDelegate, NSEvent, NSPanel,
-    NSResponder, NSSearchFieldDelegate, NSTextFieldDelegate, NSTextView, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask,
+    NSAccessibility, NSAccessibilityButtonRole, NSAppearanceCustomization, NSBackingStoreType,
+    NSBox, NSColor, NSControl, NSControlTextEditingDelegate, NSCursor, NSEvent, NSImage,
+    NSImageView, NSPanel, NSResponder, NSSearchFieldDelegate, NSTextFieldDelegate, NSTextView,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask,
 };
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSRect, NSSize};
+use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSRect, NSSize, NSString};
 
-/// The seconds of the morph between the mini card and the full panel.
+/// The seconds of the morph between the orb and the full panel.
 pub(crate) const MORPH_SECONDS: f64 = 0.3;
 
 /// A closure that a view or a target calls.
@@ -367,6 +368,160 @@ impl CardView {
     }
 }
 
+/// The side of the dash's hit target: large enough to hit with ease.
+pub(crate) const DASH_SIDE: f64 = 28.0;
+
+/// The state of the dash: its action and whether the pointer is on it.
+#[derive(Debug)]
+pub(crate) struct DashState {
+    action: Hook<dyn Fn()>,
+    lit: Cell<bool>,
+}
+
+define_class!(
+    // SAFETY: NSView has no subclassing rules that this class breaks.
+    #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ACFeedDash"]
+    #[ivars = DashState]
+    #[derive(Debug)]
+    pub(crate) struct DashButton;
+
+    // SAFETY: the selectors and their argument types match NSView,
+    // NSResponder and NSAccessibility.
+    impl DashButton {
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &NSEvent) {
+            self.light(true);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            self.light(false);
+        }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, _event: &NSEvent) {
+            self.press();
+        }
+
+        #[unsafe(method(resetCursorRects))]
+        fn reset_cursor_rects(&self) {
+            self.addCursorRect_cursor(self.bounds(), &NSCursor::pointingHandCursor());
+        }
+
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn view_did_change_effective_appearance(&self) {
+            // SAFETY: the superclass implements this method.
+            let () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
+            self.light(self.ivars().lit.get());
+        }
+
+        #[unsafe(method(accessibilityPerformPress))]
+        fn accessibility_perform_press(&self) -> bool {
+            self.press();
+            true
+        }
+    }
+);
+
+impl DashButton {
+    /// A [`DASH_SIDE`] square button that shows `image` in its middle and
+    /// runs `action` on a click. A soft circle shows behind it while the
+    /// pointer is on it, and the pointer turns into a hand.
+    pub(crate) fn new(
+        mtm: MainThreadMarker,
+        image: Option<&NSImage>,
+        help: &str,
+        action: Box<dyn Fn()>,
+    ) -> Retained<Self> {
+        let hook = Hook::new();
+        hook.set(action);
+        let this = Self::alloc(mtm).set_ivars(DashState {
+            action: hook,
+            lit: Cell::new(false),
+        });
+        // SAFETY: init is the designated initializer chain of NSView.
+        let dash: Retained<Self> = unsafe { msg_send![super(this), init] };
+        dash.setWantsLayer(true);
+        dash.setTranslatesAutoresizingMaskIntoConstraints(false);
+        for side in [dash.widthAnchor(), dash.heightAnchor()] {
+            side.constraintEqualToConstant(DASH_SIDE).setActive(true);
+        }
+        let glyph = NSImageView::new(mtm);
+        glyph.setImage(image);
+        glyph.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+        dash.addSubview(&glyph);
+        glyph.setTranslatesAutoresizingMaskIntoConstraints(false);
+        glyph
+            .centerXAnchor()
+            .constraintEqualToAnchor(&dash.centerXAnchor())
+            .setActive(true);
+        glyph
+            .centerYAnchor()
+            .constraintEqualToAnchor(&dash.centerYAnchor())
+            .setActive(true);
+        let label = NSString::from_str(help);
+        dash.setToolTip(Some(&label));
+        dash.setAccessibilityElement(true);
+        // SAFETY: the constant is a role name, which AppKit defines.
+        dash.setAccessibilityRole(Some(unsafe { NSAccessibilityButtonRole }));
+        dash.setAccessibilityLabel(Some(&label));
+        let options = NSTrackingAreaOptions::MouseEnteredAndExited
+            | NSTrackingAreaOptions::ActiveAlways
+            | NSTrackingAreaOptions::InVisibleRect;
+        // SAFETY: the view owns the area, and the area holds it weakly.
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                options,
+                Some(&dash),
+                None,
+            )
+        };
+        dash.addTrackingArea(&area);
+        dash
+    }
+
+    /// Runs the action, as a click does.
+    pub(crate) fn press(&self) {
+        let _alive = self.retain();
+        self.ivars().action.call();
+    }
+
+    /// Shows the soft circle behind the dash (`true`) or hides it.
+    pub(crate) fn light(&self, on: bool) {
+        self.ivars().lit.set(on);
+        let Some(layer) = self.layer() else {
+            return;
+        };
+        layer.setCornerRadius(DASH_SIDE / 2.0);
+        if !on {
+            layer.setBackgroundColor(None);
+            return;
+        }
+        let color = Cell::new(None);
+        let block = block2::StackBlock::new(|| {
+            color.set(Some(NSColor::quaternaryLabelColor().CGColor()));
+        });
+        // The color follows the panel's light or dark mode.
+        self.effectiveAppearance()
+            .performAsCurrentDrawingAppearance(&block);
+        layer.setBackgroundColor(color.take().as_deref());
+    }
+
+    /// Tells if the soft circle shows.
+    pub(crate) fn is_lit(&self) -> bool {
+        self.ivars().lit.get()
+    }
+}
+
 define_class!(
     // SAFETY: NSPanel has no subclassing rules that this class breaks.
     #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
@@ -384,7 +539,7 @@ define_class!(
             true
         }
 
-        /// The morph between the mini card and the full panel.
+        /// The morph between the orb and the full panel.
         #[unsafe(method(animationResizeTime:))]
         fn animation_resize_time(&self, _frame: NSRect) -> f64 {
             MORPH_SECONDS

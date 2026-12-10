@@ -1,0 +1,36 @@
+# Notes feed
+
+The notes feed is a Liquid Glass panel next to the button. The module is
+`notes-feed`: the rules are in its core crate and the panel is in
+`notes-feed-adapters`.
+
+- Hover on the button shows the satellite: a glass orb, a third of the
+  button, with the count for today. The newest title is its tooltip. It
+  parks on the side with more free screen space.
+- The orb circles the button while the pointer is on the button. Off the
+  button, and always under Reduce Motion, it rests where it is. One Core
+  Animation keyframe animation moves it, so the app's thread stays idle.
+- The satellite window lets clicks through, except while the pointer is on
+  the orb. Event monitors find the pointer on the orb. They run only while
+  the satellite or the full panel shows.
+- Hover on the orb for 0.2 s, or a click on it, grows the full panel out of
+  the orb. The satellite hides 0.4 s after the pointer leaves both the
+  button and the orb.
+- The menu item «Лента заметок» and the shortcut ⌃⌥N open the full panel.
+  The dash in the corner, Escape and a click outside the panel collapse it.
+  The dash has a 28 pt hit target, a soft circle under the pointer and the
+  hand cursor.
+- The feed shows the newest notes first, in day groups. Search uses the
+  full-text index. The chips filter by kind, by source and by pin.
+- A card starts folded: the title, the source line, the play button and the
+  chevron. Expanded, it shows the summary, the body, the entities, the tags,
+  the links, «Источник» and the actions.
+- The play button reads the title and the body aloud through the `Speaker`
+  trait of `speech-out-contract`. Only one note plays at a time. Without a
+  speaker the button hides. Under Reduce Motion the progress ring stays
+  hidden.
+- The panel reads the revision of the store each second, only while it
+  shows. A hidden panel runs no timer.
+- Liquid Glass does not draw offscreen. To draw the panel to a file, run
+  `cargo run -p app -- --snapshot <dir>`: it uses a solid fill, and a gray
+  disc stands in for the button.
