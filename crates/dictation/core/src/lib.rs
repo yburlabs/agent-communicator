@@ -6,7 +6,10 @@
 // A pure crate never needs unsafe code, so no #[expect] can let it in.
 #![forbid(unsafe_code)]
 
+mod duplicates;
+
 use dictation_contract::{Channel, ListeningState, TranscriptEvent, Turn, Word};
+pub use duplicates::{CAP_MS, DuplicateFilter, Mic, Settled};
 
 /// A probability above this value means that the sentence ended.
 const SENTENCE_END: f32 = 0.5;

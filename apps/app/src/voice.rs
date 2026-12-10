@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use dictation::{MusicSpell, MusicTracker, TurnAssembler, is_music, level, wanted};
+use dictation::{
+    DuplicateFilter, Mic, MusicSpell, MusicTracker, TurnAssembler, is_music, level, wanted,
+};
 use dictation_adapters::{CpalAudioSource, ProcessRecognizer, available_channels};
 use dictation_contract::{
     AudioSource, Channel, ChannelInfo, DictationError, EngineInfo, RecognitionSession, Recognizer,
@@ -114,6 +116,9 @@ fn choose(
     chosen
 }
 
+/// The level (RMS) above which an app channel carries sound, about -80 dB: a tap is silent when nothing plays.
+const APP_SOUND: f32 = 0.0001;
+
 fn log(message: &str) {
     crate::voice_log::line(message);
 }
@@ -185,6 +190,45 @@ impl Stats {
     }
 }
 
+/// What a finished turn needs to reach the commands and the journal. A held
+/// microphone turn keeps its own, because its channel can close while it waits.
+#[derive(Clone)]
+struct Emitter {
+    journal: Arc<dyn Journal>,
+    info: SessionInfo,
+    listener: Option<Arc<dyn Listener>>,
+    channel: String,
+    stats: Arc<Stats>,
+    activity: Option<Arc<dyn ActivitySink>>,
+}
+
+/// A microphone turn that waits for the app channel to say if it is a copy.
+type HeldTurn = (Emitter, dictation_contract::Turn);
+
+/// The microphone turns that may repeat an app turn, for all channels.
+type Duplicates = Arc<Mutex<DuplicateFilter<HeldTurn>>>;
+
+impl Emitter {
+    /// Give a finished turn to the commands and the journal.
+    fn emit(&self, turn: &dictation_contract::Turn) {
+        self.stats.turns.fetch_add(1, Ordering::Relaxed);
+        crate::voice_log::trace(&format!("{} commits: {}", self.channel, turn.text));
+        if let Some(listener) = &self.listener {
+            listener.turn(&self.channel, &turn.text, clock_ms());
+        }
+        if let Some(utterance) = record(&self.info, turn) {
+            match self.journal.append(utterance) {
+                Ok(_) => {
+                    if let Some(activity) = &self.activity {
+                        activity.tell(Happening::Committed);
+                    }
+                }
+                Err(error) => log(&error.to_string()),
+            }
+        }
+    }
+}
+
 /// The state of one channel's session: the recognizer, the assembler and the journal.
 struct Recorder {
     session: Box<dyn RecognitionSession>,
@@ -204,6 +248,18 @@ struct Recorder {
     echo: Vec<(f64, f64)>,
     /// Hears that words come and turns commit.
     activity: Option<Arc<dyn ActivitySink>>,
+    /// Finds the microphone turns that only repeat an app turn.
+    duplicates: Duplicates,
+    /// The wall clock time of the first sample of the audio, in milliseconds.
+    /// A block never arrives before its sound, so the smallest difference
+    /// between the arrival and the audio time is the best guess.
+    origin_ms: Option<i64>,
+}
+
+/// `seconds` of audio, in milliseconds.
+fn audio_ms(seconds: f64) -> i64 {
+    let time = Duration::try_from_secs_f64(seconds).unwrap_or_default();
+    i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// The time now, in milliseconds since the Unix epoch.
@@ -236,6 +292,7 @@ impl Recorder {
                     activity.tell(Happening::Heard);
                 }
             }
+            self.note_progress(&event);
             turns.extend(self.assembler.push(event));
         }
         turns.extend(self.assembler.tick(seconds));
@@ -244,6 +301,41 @@ impl Recorder {
         }
         for turn in turns {
             self.emit(&turn);
+        }
+        self.settle();
+    }
+
+    /// The wall clock time, in milliseconds, of `seconds` of this channel's audio.
+    fn wall_ms(&self, seconds: f64) -> i64 {
+        self.origin_ms
+            .unwrap_or_else(clock_ms)
+            .saturating_add(audio_ms(seconds))
+    }
+
+    /// An app engine that answers for audio up to a time has passed it: the
+    /// microphone turns that wait for it can be decided.
+    fn note_progress(&self, event: &dictation_contract::TranscriptEvent) {
+        if !self.channel.starts_with("output:") {
+            return;
+        }
+        let at = match event {
+            dictation_contract::TranscriptEvent::EndOfTurn { at, .. } => Some(*at),
+            dictation_contract::TranscriptEvent::Commit { words }
+            | dictation_contract::TranscriptEvent::Replace { words } => {
+                words.iter().map(|word| word.end).reduce(f64::max)
+            }
+            dictation_contract::TranscriptEvent::Partial { .. }
+            | dictation_contract::TranscriptEvent::Language { .. } => None,
+        };
+        if let Some(at) = at {
+            lock(&self.duplicates).app_progress(&self.channel, self.wall_ms(at));
+        }
+    }
+
+    /// Decide the held microphone turns that the app channels have passed.
+    fn settle(&self) {
+        if self.channel.starts_with("output:") {
+            settle_held(&self.duplicates);
         }
     }
 
@@ -271,7 +363,18 @@ impl Recorder {
         f64::from(u32::try_from(self.audio_samples).unwrap_or(u32::MAX)) / f64::from(SAMPLE_RATE_HZ)
     }
 
-    /// Give a finished turn to the commands and the journal.
+    fn emitter(&self) -> Emitter {
+        Emitter {
+            journal: Arc::clone(&self.journal),
+            info: self.info.clone(),
+            listener: self.listener.clone(),
+            channel: self.channel.clone(),
+            stats: Arc::clone(&self.stats),
+            activity: self.activity.clone(),
+        }
+    }
+
+    /// Give a finished turn to the commands and the journal, unless it is a copy.
     fn emit(&self, turn: &dictation_contract::Turn) {
         if self.is_echo(turn) {
             // Our own voice, heard by the microphone. It is no note and no command.
@@ -282,20 +385,34 @@ impl Recorder {
             }
             return;
         }
-        self.stats.turns.fetch_add(1, Ordering::Relaxed);
-        crate::voice_log::trace(&format!("{} commits: {}", self.channel, turn.text));
-        if let Some(listener) = &self.listener {
-            listener.turn(&self.channel, &turn.text, clock_ms());
-        }
-        if let Some(utterance) = record(&self.info, turn) {
-            match self.journal.append(utterance) {
-                Ok(_) => {
-                    if let Some(activity) = &self.activity {
-                        activity.tell(Happening::Committed);
-                    }
-                }
-                Err(error) => log(&error.to_string()),
+        let emitter = self.emitter();
+        let (start, end) = (self.wall_ms(turn.started_at), self.wall_ms(turn.ended_at));
+        if self.channel.starts_with("output:") {
+            // The app channel wins: the microphone turns that repeat it are dropped.
+            lock(&self.duplicates).app_turn(&self.channel, start, end, &turn.text);
+            emitter.emit(turn);
+            settle_held(&self.duplicates);
+        } else if self.channel.starts_with("input:") {
+            let verdict = lock(&self.duplicates).mic_turn(
+                clock_ms(),
+                start,
+                end,
+                &turn.text,
+                (emitter.clone(), turn.clone()),
+            );
+            match verdict {
+                Mic::Pass(_) => emitter.emit(turn),
+                Mic::Drop(_) => crate::voice_log::trace(&format!(
+                    "{} copy of an app dropped: {}",
+                    self.channel, turn.text
+                )),
+                Mic::Held => crate::voice_log::trace(&format!(
+                    "{} held for an app turn: {}",
+                    self.channel, turn.text
+                )),
             }
+        } else {
+            emitter.emit(turn);
         }
     }
 
@@ -303,6 +420,18 @@ impl Recorder {
         let began = Instant::now();
         let from = self.seconds_heard();
         self.audio_samples = self.audio_samples.saturating_add(frames.len());
+        let arrived = clock_ms();
+        let heard_ms = audio_ms(self.seconds_heard());
+        self.origin_ms = Some(
+            self.origin_ms
+                .map_or(arrived - heard_ms, |origin| origin.min(arrived - heard_ms)),
+        );
+        // The sound of an app is noted when it is captured: the app engine may
+        // be far behind, and the microphone turns must wait for it.
+        if self.channel.starts_with("output:") && level(frames) > APP_SOUND {
+            let at = self.wall_ms(self.seconds_heard());
+            lock(&self.duplicates).app_sound(&self.channel, at);
+        }
         if self.speaking.as_ref().is_some_and(|speaking| speaking()) {
             let to = self.seconds_heard();
             self.note_echo(from, to);
@@ -343,6 +472,11 @@ impl Recorder {
                 self.handle(Vec::new(), true, 0.0);
             }
         }
+        if self.channel.starts_with("output:") {
+            // Nothing more comes from this app: the turns that waited for it are the user's.
+            lock(&self.duplicates).app_closed(&self.channel);
+            settle_held(&self.duplicates);
+        }
     }
 }
 
@@ -370,6 +504,7 @@ struct Shared {
     /// The peak level since the last read, as `f32` bits. Levels are never negative, so the bits order like the numbers.
     peak: AtomicU32,
     last_error: Mutex<Option<String>>,
+    duplicates: Duplicates,
 }
 
 #[derive(Debug)]
@@ -402,6 +537,7 @@ impl Voice {
                 ports,
                 peak: AtomicU32::new(0),
                 last_error: Mutex::new(None),
+                duplicates: Arc::new(Mutex::new(DuplicateFilter::new())),
             }),
             running: Mutex::new(None),
             finishing: Mutex::new(None),
@@ -542,7 +678,16 @@ impl Voice {
             channels: Box::new(move || {
                 // The dev app can listen to a folder of files in place of every device.
                 if crate::dev_mic::folder(&data_dir).is_some() {
-                    return vec![crate::dev_mic::channel()];
+                    // A test copy also hears what `live-audio` plays with `afplay`: a
+                    // process with no bundle id, which is no app of the user.
+                    let mut all = vec![crate::dev_mic::channel()];
+                    all.extend(
+                        available_channels(true)
+                            .into_iter()
+                            .map(|info| info.channel)
+                            .filter(|c| matches!(c, Channel::App { bundle } if bundle.starts_with("pid:"))),
+                    );
+                    return all;
                 }
                 choose(
                     // A test copy also hears what `live-audio` plays with `afplay`.
@@ -636,6 +781,8 @@ fn open(
         speaking: ports.speaking.clone(),
         echo: Vec::new(),
         activity: ports.activity.clone(),
+        duplicates: Arc::clone(&shared.duplicates),
+        origin_ms: None,
     }));
     let mut source = (ports.source)(channel);
     let sink_recorder = Arc::clone(&recorder);
@@ -767,12 +914,55 @@ fn control(shared: &Arc<Shared>, stopped: &AtomicBool) {
         while slept < shared.ports.poll && !stopped.load(Ordering::Acquire) {
             thread::sleep(STOP_STEP);
             slept += STOP_STEP;
+            release_held(shared, false);
         }
     }
     for (channel, open) in channels {
         open.close(&channel);
     }
+    release_held(shared, true);
     record_music(&shared.ports, &info, &music.finish((shared.ports.now_ms)()));
+}
+
+/// Decide the held microphone turns that the app channels have passed.
+fn settle_held(duplicates: &Duplicates) {
+    let settled = lock(duplicates).settle(clock_ms());
+    for (emitter, turn) in settled.dropped {
+        crate::voice_log::trace(&format!(
+            "{} copy of an app dropped: {}",
+            emitter.channel, turn.text
+        ));
+    }
+    for (emitter, turn) in settled.passed {
+        emitter.emit(&turn);
+    }
+    for (emitter, turn) in settled.capped {
+        crate::voice_log::trace(&format!(
+            "{} waited {} s for an app engine: {}",
+            emitter.channel,
+            dictation::CAP_MS / 1000,
+            turn.text
+        ));
+        emitter.emit(&turn);
+    }
+}
+
+/// Give the microphone turns that wait for an app channel, when the listening ends.
+fn release_held(shared: &Shared, all: bool) {
+    if all {
+        let due = lock(&shared.duplicates).release_all();
+        for (emitter, turn) in due {
+            emitter.emit(&turn);
+        }
+    } else {
+        // The cap of a turn that waits for an engine far behind.
+        settle_held(&shared.duplicates);
+    }
+}
+
+/// Lock `mutex`. A poisoned lock still holds good data.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Write the journal rows for the music that stopped.
@@ -925,6 +1115,101 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         journal.read_since(Cursor(0), 100).unwrap()
+    }
+
+    fn recorder_for(
+        channel: &str,
+        journal: &Arc<dyn Journal>,
+        duplicates: &Duplicates,
+    ) -> Recorder {
+        Recorder {
+            session: Scripted.start_session().unwrap(),
+            assembler: TurnAssembler::new(Channel::Input {
+                device: "x".to_owned(),
+            }),
+            journal: Arc::clone(journal),
+            info: SessionInfo {
+                session_id: "s".to_owned(),
+                started_at_ms: 0,
+                engine: "fake".to_owned(),
+            },
+            listener: None,
+            channel: channel.to_owned(),
+            stats: Arc::new(Stats::new()),
+            audio_samples: 0,
+            speaking: None,
+            echo: Vec::new(),
+            activity: None,
+            duplicates: Arc::clone(duplicates),
+            origin_ms: None,
+        }
+    }
+
+    fn turn_of(channel: &str, text: &str) -> dictation_contract::Turn {
+        dictation_contract::Turn {
+            channel: Channel::Input {
+                device: channel.to_owned(),
+            },
+            text: text.to_owned(),
+            language: None,
+            started_at: 0.0,
+            ended_at: 1.0,
+        }
+    }
+
+    fn texts(journal: &Arc<dyn Journal>) -> Vec<String> {
+        journal
+            .read_since(Cursor(0), 100)
+            .unwrap()
+            .into_iter()
+            .map(|u| u.text)
+            .collect()
+    }
+
+    #[test]
+    fn a_microphone_turn_that_repeats_the_app_turn_is_not_written() {
+        let journal: Arc<dyn Journal> = Arc::new(SqliteJournal::open_in_memory().unwrap());
+        let duplicates: Duplicates = Arc::new(Mutex::new(DuplicateFilter::new()));
+        let app = recorder_for("output:com.google.Chrome", &journal, &duplicates);
+        let mic = recorder_for("input:mic", &journal, &duplicates);
+        app.emit(&turn_of(
+            "a",
+            "In my lab we study how memory works and why we forget",
+        ));
+        mic.emit(&turn_of(
+            "m",
+            "in my lap we study how memory works and we forget",
+        ));
+        mic.emit(&turn_of("m", "remind me to call the bank tomorrow morning"));
+        release_held_for_test(&duplicates, true);
+        let all = texts(&journal);
+        assert!(all.iter().any(|t| t.starts_with("In my lab")), "{all:?}");
+        assert!(!all.iter().any(|t| t.starts_with("in my lap")), "{all:?}");
+        assert!(all.iter().any(|t| t.starts_with("remind me")), "{all:?}");
+    }
+
+    #[test]
+    fn a_microphone_turn_that_comes_first_is_dropped_when_the_app_turn_follows() {
+        let journal: Arc<dyn Journal> = Arc::new(SqliteJournal::open_in_memory().unwrap());
+        let duplicates: Duplicates = Arc::new(Mutex::new(DuplicateFilter::new()));
+        let app = recorder_for("output:com.google.Chrome", &journal, &duplicates);
+        let mic = recorder_for("input:mic", &journal, &duplicates);
+        lock(&duplicates).app_sound("output:com.google.Chrome", clock_ms());
+        mic.emit(&turn_of("m", "in my lap we study how memory works"));
+        assert!(texts(&journal).is_empty(), "the microphone turn waits");
+        app.emit(&turn_of(
+            "a",
+            "In my lab we study how memory works and why we forget",
+        ));
+        release_held_for_test(&duplicates, true);
+        assert_eq!(texts(&journal).len(), 1, "{:?}", texts(&journal));
+    }
+
+    fn release_held_for_test(duplicates: &Duplicates, _all: bool) {
+        let due = lock(duplicates).release_all();
+        for (emitter, turn) in due {
+            emitter.emit(&turn);
+        }
     }
 
     #[test]

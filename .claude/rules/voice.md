@@ -11,24 +11,24 @@ stops. The app keeps only text, never audio.
 - An app channel is a Core Audio process tap on the processes of the app.
   The helper processes of a browser share its channel. The tap has no input
   device, so it never opens a microphone. The sound still plays. The app
-  never taps its own process.
+  never taps itself.
 - The app never recognizes music. For a music app (the list is `MUSIC_APPS`
   in `dictation` core) it opens no source and no `asr-worker`. When the music
   stops, or the user stops listening, it writes one journal row with the
   engine `event:music`: the app, the start and the end. A spell under 30 s
   is not recorded.
-- Each channel has its own audio source and `asr-worker` process.
-- A turn ends at the end-of-turn event, at a commit once its words span 25 s
-  or 120 words, and after 2.5 s of audio with no event (`TurnAssembler::tick`).
-- Every 2 seconds the app reads the list of channels. A new device or a
-  new app that plays sound opens its channel. A removed device or an app that
-  stops playing closes its channel.
+- Each channel has its own audio source and `asr-worker` process. A turn ends
+  at the end-of-turn event, at a commit once its words span 25 s or 120
+  words, and after 2.5 s of audio with no event (`TurnAssembler::tick`).
+- Every 2 seconds the app reads the list of channels. A new device or an app
+  that plays sound opens its channel. A removed device or a silent app closes it.
 - The scan skips the aggregate of our own tap (uid prefix
-  `com.yburlabs.agent-communicator.tap`) and hidden devices: they hear
-  nothing, and their channel made the app rebuild Chrome's tap again.
+  `com.yburlabs.agent-communicator.tap`) and hidden devices: they hear nothing.
 - Only a microphone closes for silence: a paused video is no failure.
-- Each journal row has the `channel` column. Use it to tell the user from the
-  other side of a call.
+- On speakers the microphone hears the video, so a microphone turn that
+  repeats an app turn (3+ content words, 70% found, same audio time ±1 s)
+  is dropped. A turn waits until each app engine has passed it, 15 s at most.
+- Each journal row has the `channel` column: it tells the user from the call.
 
 ## Bluetooth headsets
 
@@ -90,8 +90,8 @@ The app runs exactly 2 commands. The module is `voice-commands`.
   There is no CoreLocation and no IP lookup.
 - Detection is local (`detect.rs`): at most 12 words, with a weather word and
   a cue word, or at most 3 words. The weather waits for the final turn.
-  A forecast word needs a cue, and a past word («была», "was") rejects.
-  A stop holds only a stop phrase and filler words («ну всё, хватит»).
+  A forecast word needs a cue. A past word («была», "was") rejects.
+  A stop holds only a stop phrase and fillers («ну всё, хватит»).
   No line of `tests/it/corpus.txt` may start a command: add each false accept.
 - The list of actions is the constant `ACTIONS` in the core crate, and a test
   fails when it changes. A new action needs a review of what it can reach.
