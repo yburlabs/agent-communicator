@@ -190,8 +190,8 @@ exit "$status"
 # app:notarize on the .dmg, app:appcast. .github/workflows/release.yml runs it.
 
 [tasks."app:bundle"]
-description = "Build target/release/AgentCommunicator.app with Sparkle and sign it"
-# A plain Info.plist, ditto and codesign need no bundler tool. The version
+description = "Build target/release/AgentCommunicator.app with its icon and Sparkle, and sign it"
+# A plain Info.plist, actool, ditto and codesign need no bundler tool. The version
 # is APP_VERSION, which the release workflow takes from the tag; unset, it
 # is the workspace version. Sparkle compares CFBundleVersion.
 # DEVELOPER_ID_IDENTITY picks the signing identity; unset, it signs ad hoc.
@@ -203,10 +203,16 @@ bundle=target/release/AgentCommunicator.app
 version=${APP_VERSION:-$(cargo pkgid -p app | sed 's/.*[#@]//')}
 cargo build --release --locked -p app --bin agent-communicator
 rm -rf "$bundle"
-mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Frameworks"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Frameworks" "$bundle/Contents/Resources"
 plutil -convert xml1 -o "$bundle/Contents/Info.plist" apps/app/Info.plist
 plutil -insert CFBundleShortVersionString -string "$version" "$bundle/Contents/Info.plist"
 plutil -insert CFBundleVersion -string "$version" "$bundle/Contents/Info.plist"
+# actool compiles the Icon Composer bundle into Assets.car, the Liquid Glass
+# icon, and AppIcon.icns, the flat fallback. Info.plist names both.
+xcrun actool apps/app/AppIcon.icon --compile "$bundle/Contents/Resources" \
+  --platform macosx --minimum-deployment-target 26.0 --app-icon AppIcon \
+  --output-partial-info-plist target/release/AppIcon.plist \
+  --output-format human-readable-text --notices --warnings --errors
 cp target/release/agent-communicator "$bundle/Contents/MacOS/agent-communicator"
 sparkle="$bundle/Contents/Frameworks/Sparkle.framework"
 ditto "$(./bin/mise where github:sparkle-project/Sparkle)/Sparkle.framework" "$sparkle"

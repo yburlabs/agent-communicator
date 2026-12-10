@@ -2,13 +2,18 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- app:bundle adds CFBundleShortVersionString and CFBundleVersion from the workspace version in Cargo.toml. -->
+	<!-- app:bundle adds CFBundleShortVersionString and CFBundleVersion: APP_VERSION, or else the workspace version in Cargo.toml. -->
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
 	<string>AgentCommunicator</string>
 	<key>CFBundleExecutable</key>
 	<string>agent-communicator</string>
+	<!-- app:bundle compiles apps/app/AppIcon.icon with actool into Assets.car (CFBundleIconName) and AppIcon.icns (CFBundleIconFile). -->
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.yburlabs.agent-communicator</string>
 	<key>CFBundleInfoDictionaryVersion</key>
