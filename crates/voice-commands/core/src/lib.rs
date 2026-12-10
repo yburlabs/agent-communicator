@@ -209,11 +209,15 @@ impl Commander {
         let language = job.language;
         let city = self.ports.settings.city();
         let Some(place) = spoken.map(str::to_owned).or(city) else {
+            // No place: the browser shows its own local weather. The app
+            // sends no location anywhere.
+            let opened = self.ports.browser.open(&weather_url("", language));
             let said = self.say(say::ask_city(language), language);
-            return said.map_or_else(
-                |e| format!("asked for a city, not spoken: {e}"),
-                |()| "asked for a city".to_owned(),
-            );
+            return match (opened, said) {
+                (Err(e), _) => format!("asked for a city, browser failed: {e}"),
+                (_, Err(e)) => format!("asked for a city, not spoken: {e}"),
+                _ => "asked for a city".to_owned(),
+            };
         };
         if job.cancel.is_cancelled() {
             return "cancelled".to_owned();
@@ -490,8 +494,11 @@ mod tests {
         commander.run(&job);
         assert_eq!(
             log.lines(),
-            ["speak ru: Скажите город"],
-            "it speaks and does nothing else"
+            [
+                "open https://www.google.com/search?q=%D0%BF%D0%BE%D0%B3%D0%BE%D0%B4%D0%B0&hl=ru",
+                "speak ru: Назовите город или задайте его в меню, и я прочитаю прогноз"
+            ],
+            "it opens the browser without a place and asks"
         );
         assert_eq!(rows.0.lock().unwrap()[0].result, "asked for a city");
     }

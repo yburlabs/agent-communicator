@@ -31,7 +31,7 @@ pub fn weather_url(place: &str, language: Language) -> String {
     };
     format!(
         "https://www.google.com/search?q={}&hl={}",
-        encode(&format!("{word} {place}")),
+        encode(format!("{word} {place}").trim()),
         language.code()
     )
 }
@@ -53,8 +53,8 @@ pub(crate) fn place_candidates(place: &str) -> Vec<String> {
 
 pub(crate) const fn ask_city(language: Language) -> &'static str {
     match language {
-        Language::Ru => "Скажите город",
-        Language::En => "Say a city",
+        Language::Ru => "Назовите город или задайте его в меню, и я прочитаю прогноз",
+        Language::En => "Say a city or set it in the menu, and I will read the forecast",
     }
 }
 
