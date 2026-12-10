@@ -88,8 +88,9 @@ The app runs exactly 2 commands, and nothing else. The module is
 - A command comes only from an `input:*` channel. A video or a call never
   starts or stops anything. The app decides this, not a model.
 - The place is the spoken one, else the city of the menu item «Город для
-  погоды…» (file `weather-city`). With neither, the app says «Скажите город»
-  and does nothing else. No CoreLocation and no IP lookup.
+  погоды…» (file `weather-city`). With neither, the app opens Chrome with
+  no place, so the browser shows its own local weather, and asks for a city.
+  The app sends no location. No CoreLocation and no IP lookup.
 - Detection is local (`detect.rs`): at most 12 words, with a weather word and
   a cue word, or at most 3 words. The weather waits for the final turn.
 - The list of actions is the constant `ACTIONS` in the core crate, and a test
