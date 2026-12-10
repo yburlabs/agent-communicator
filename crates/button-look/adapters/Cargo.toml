@@ -78,7 +78,9 @@ objc2-foundation = {
     "NSObject",
     "NSRunLoop",
     "NSString",
+    "NSTimer",
     "NSValue",
+    "block2",
     "std",
   ]
 }

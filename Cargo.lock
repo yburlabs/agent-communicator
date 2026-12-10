@@ -87,7 +87,13 @@ dependencies = [
  "button-look",
  "button-look-adapters",
  "button-look-contract",
+ "dictation",
+ "dictation-adapters",
+ "dictation-contract",
  "libtest-mimic",
+ "transcript-journal",
+ "transcript-journal-adapters",
+ "transcript-journal-contract",
 ]
 
 [[package]]

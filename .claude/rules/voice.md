@@ -1,0 +1,46 @@
+# Voice input
+
+One click on the button listens to every audio channel. The next click
+stops. The app keeps only text, never audio.
+
+## Channels
+
+- A channel is an input device (`input:<device uid>`) or everything that the
+  Mac plays (`output:system`).
+- Each channel has its own audio source and its own `asr-worker` process.
+- Every 2 seconds the app reads the list of channels. A new device opens its
+  channel. A removed device closes its channel. The others keep running.
+- Each journal row has the `channel` column. Use it to tell the user from the
+  other side of a call.
+
+## Files
+
+- The journal is `transcripts.sqlite` in
+  `~/Library/Application Support/<bundle id>/`. The dev app and the release
+  app have different bundle ids, so they have different journals.
+- The models are in `Contents/Resources/models/`. `mise run models:fetch`
+  downloads them and checks their sha256 from `models.toml`.
+
+## Try it
+
+1. Run `mise run app:install`.
+2. Click the button. Allow the microphone, and allow the system audio
+   when macOS asks.
+3. Speak, or play a video. Click the button again.
+4. Show the last 10 turns with the commands below.
+
+```sh
+dir=~/Library/Application\ Support/com.yburlabs.agent-communicator.dev
+sqlite3 -readonly "$dir"/transcripts.sqlite \
+  "select seq, channel, text from utterances order by seq desc limit 10"
+```
+
+To ask for the permissions again, run
+`tccutil reset Microphone com.yburlabs.agent-communicator.dev` and
+`tccutil reset AudioCapture com.yburlabs.agent-communicator.dev`.
+
+## Tests
+
+- `mise run check:test` uses fake audio and a fake engine.
+- `mise run check:asr` runs the real model on speech from `say`. Run it
+  when you change the engine, the model or the protocol.
