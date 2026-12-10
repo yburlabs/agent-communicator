@@ -131,7 +131,11 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         return Ok(Vec::new());
     }
     let voice = open_voice(&ledgers.app_id());
+    let notes = open_notes(&ledgers.app_id());
     let setup: Box<dyn FnOnce(&appkit::FloatingButton)> = Box::new(move |button| {
+        if let Some(notes) = notes {
+            button.add_notes_menu(notes_agent::menu(&notes));
+        }
         let Some(voice) = voice else { return };
         let starter = Rc::clone(&voice.voice);
         button.set_on_listening(Box::new(move |listening| {
@@ -191,6 +195,18 @@ fn save_flag(file: &Path, on: bool) {
     };
     if let Err(error) = result {
         looks::log(&format!("{}: {error}", file.display()));
+    }
+}
+
+/// Opens the note taker. Without it the button still works, so a failure only logs.
+fn open_notes(app_id: &str) -> Option<Rc<notes_agent::NoteAgent>> {
+    let opened = Locations::bundle(app_id).and_then(|places| notes_agent::open(&places.data_dir));
+    match opened {
+        Ok(agent) => Some(Rc::new(agent)),
+        Err(error) => {
+            looks::log(&format!("notes are off: {error}"));
+            None
+        }
     }
 }
 

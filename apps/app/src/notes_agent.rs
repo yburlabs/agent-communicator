@@ -6,19 +6,22 @@
 //! The agent never starts unless the user agreed, see [`Switch`].
 
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use button_look_adapters::appkit::{NotesMenu, NotesStatus};
 use note_taker::{
     BATCH_PROMPT, BatchPolicy, Click, RestartPolicy, Switch, accept, backoff_ms, state,
 };
-use note_taker_adapters::save_switch;
+use note_taker_adapters::{ClaudeCode, RunnerConfig, load_switch, prepare, save_switch};
 use note_taker_contract::{
     AgentState, Availability, CONSUMER, NoteTaker, NoteTakerSession, PauseReason, SessionEvent,
 };
+use transcript_journal_adapters::SqliteJournal;
 use transcript_journal_contract::{Cursor, Journal};
 
 /// How long the agent waits for an event in one step.
@@ -205,7 +208,7 @@ impl Agent {
                 }
             }
             SessionEvent::Exited { reason } => {
-                self.fail(now, &format!("the agent ended: {reason}"))
+                self.fail(now, &format!("the agent ended: {reason}"));
             }
         }
     }
@@ -379,13 +382,96 @@ impl Drop for NoteAgent {
     }
 }
 
+/// The line under the switch in the menu.
+const fn status_line(state: &AgentState) -> &'static str {
+    match state {
+        AgentState::Off | AgentState::NeedsConsent => "Заметки выключены",
+        AgentState::NotInstalled => "Claude Code не установлен",
+        AgentState::NotLoggedIn => "Нужен вход в Claude Code",
+        AgentState::Running => "Работает",
+        AgentState::Paused {
+            reason: PauseReason::RateLimited,
+        } => "Пауза: лимит или перегрузка",
+        AgentState::Paused {
+            reason: PauseReason::Restarting,
+        } => "Перезапуск…",
+    }
+}
+
+/// The text that the user must agree to before the agent starts.
+const CONSENT_TEXT: &str = "Заметки делает ваш Claude Code (модель Haiku). Расход идёт из вашего аккаунта Claude. Текст реплик отправляется в Anthropic, звук — нет.";
+
+/// The menu items of the note taker.
+pub(crate) fn menu(agent: &Rc<NoteAgent>) -> NotesMenu {
+    let reader = Rc::clone(agent);
+    let writer = Rc::clone(agent);
+    NotesMenu {
+        title: "Заметки Claude".to_owned(),
+        consent_text: CONSENT_TEXT.to_owned(),
+        agree: "Включить".to_owned(),
+        cancel: "Отмена".to_owned(),
+        status: Box::new(move || {
+            let (state, switch) = reader.status();
+            NotesStatus {
+                on: switch.enabled(),
+                needs_consent: !switch.consented(),
+                line: status_line(&state).to_owned(),
+            }
+        }),
+        set: Box::new(move |on| writer.set(on)),
+    }
+}
+
+fn now_ms() -> u64 {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Open the note taker in `data_dir`. The agent starts only if the user agreed before.
+///
+/// # Errors
+///
+/// Returns a text if a file or the journal cannot open.
+pub(crate) fn open(data_dir: &Path) -> Result<NoteAgent, String> {
+    let folder = data_dir.join("note-taker");
+    let app = std::env::current_exe().map_err(|e| e.to_string())?;
+    let workspace = prepare(&folder, &app).map_err(|e| e.to_string())?;
+    let journal =
+        SqliteJournal::open(data_dir.join("transcripts.sqlite")).map_err(|e| e.to_string())?;
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or("HOME is not set")?;
+    let path =
+        std::env::var_os("PATH").map_or_default(|value| std::env::split_paths(&value).collect());
+    let taker = ClaudeCode::new(RunnerConfig {
+        program: None,
+        home,
+        path,
+        workspace,
+        model: "haiku".to_owned(),
+    });
+    let switch_file = folder.join("switch.json");
+    let switch = load_switch(&switch_file);
+    let ports = Ports {
+        taker: Arc::new(taker),
+        journal: Arc::new(journal),
+        now_ms: Box::new(now_ms),
+        switch_file,
+        batches: BatchPolicy::default(),
+        restarts: RestartPolicy::default(),
+        tick: TICK,
+    };
+    Ok(NoteAgent::start(ports, switch))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
     use std::sync::atomic::AtomicU64;
 
     use note_taker_contract::{BatchReport, NoteTakerError, ReportStatus};
-    use transcript_journal_adapters::SqliteJournal;
     use transcript_journal_contract::NewUtterance;
 
     use super::*;
@@ -414,9 +500,12 @@ mod tests {
         }
 
         fn start(&self) -> Result<Box<dyn NoteTakerSession>, NoteTakerError> {
-            let mut s = script(&self.0);
-            s.starts += 1;
-            if s.fail_start {
+            let failing = {
+                let mut s = script(&self.0);
+                s.starts += 1;
+                s.fail_start
+            };
+            if failing {
                 return Err(NoteTakerError {
                     reason: "no".to_owned(),
                 });
@@ -457,7 +546,7 @@ mod tests {
             let clock = Arc::new(AtomicU64::new(1_000));
             let now = Arc::clone(&clock);
             let taker: Arc<dyn NoteTaker> = Arc::new(FakeTaker(Arc::clone(&script)));
-            let shared_journal: Arc<dyn Journal> = Arc::clone(&journal) as Arc<dyn Journal>;
+            let shared_journal: Arc<dyn Journal> = Arc::<SqliteJournal>::clone(&journal);
             let ports = Ports {
                 taker,
                 journal: shared_journal,
@@ -682,8 +771,8 @@ mod tests {
         let mut rig = Rig::new(on());
         for round in 0..2 {
             rig.turns(1);
-            rig.advance(150);
             rig.agent.step();
+            rig.advance(150);
             rig.agent.step();
             script(&rig.script).events.push_back(report(
                 ReportStatus::Nothing,
