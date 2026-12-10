@@ -163,69 +163,6 @@ pub trait FeedStore {
     fn revision(&self) -> Result<i64, FeedError>;
 }
 
-/// What a speaker tells while it reads a text aloud.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SpeechEvent {
-    /// The first sound plays.
-    Started,
-    /// Sentence `index` of `count` starts, counted from 0.
-    Sentence {
-        /// The sentence that starts, counted from 0.
-        index: usize,
-        /// The number of sentences.
-        count: usize,
-    },
-    /// The last sentence ended.
-    Finished,
-    /// The speech failed. The text is for a person.
-    Failed(String),
-}
-
-/// Why a speaker cannot start.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SpeechError {
-    /// No voice for the language, or no engine at all.
-    NotAvailable,
-    /// The voice failed. The text is for a person.
-    Failed(String),
-}
-
-impl fmt::Display for SpeechError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotAvailable => f.write_str("speech: no voice for this language"),
-            Self::Failed(reason) => write!(f, "speech: {reason}"),
-        }
-    }
-}
-
-impl std::error::Error for SpeechError {}
-
-/// Reads text aloud with an offline voice.
-pub trait Speaker: Send + Sync {
-    /// Reads `text` aloud in `language`, a code such as `ru`, sentence by
-    /// sentence. It stops any earlier speech first. `events` can run on any
-    /// thread.
-    ///
-    /// This shape matches the `Speaker` port of the `speech-out` module;
-    /// the feed moves to that contract when it lands.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SpeechError::NotAvailable`], with no events, if no voice
-    /// reads `language`, or [`SpeechError::Failed`] if the voice cannot start.
-    fn speak(
-        &self,
-        text: &str,
-        language: &str,
-        events: Box<dyn Fn(SpeechEvent) + Send>,
-    ) -> Result<(), SpeechError>;
-
-    /// Stops the speech now. After it returns, the old `events` gets no
-    /// more calls.
-    fn stop(&self);
-}
-
 #[cfg(test)]
 mod tests {
     use super::FeedError;

@@ -156,8 +156,9 @@ The notes feed is a Liquid Glass panel next to the button. The module is
   chevron. Expanded, it shows the summary, the body, the entities, the tags,
   the links, «Источник» and the actions.
 - The play button reads the title and the body aloud through the `Speaker`
-  port. Only one note plays at a time. Without a speaker the button hides.
-  Under Reduce Motion the progress ring stays hidden.
+  trait of `speech-out-contract`. Only one note plays at a time. Without a
+  speaker the button hides. Under Reduce Motion the progress ring stays
+  hidden.
 - The panel reads the revision of the store each second, only while it
   shows. A hidden panel runs no timer.
 - Liquid Glass does not draw offscreen. To draw the panel to a file, run
