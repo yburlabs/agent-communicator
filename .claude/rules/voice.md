@@ -78,33 +78,29 @@ claude mcp add agent-communicator-dev -- "$app/agent-communicator" mcp
 The app runs exactly 2 commands, and nothing else. The module is
 `voice-commands`.
 
-- «Покажи погоду» (also «какая погода в Казани», "what's the weather in
-  London"): the app opens Google Chrome on a fixed Google weather address,
-  gets the forecast from Open-Meteo, and speaks one short sentence in the
-  language of the request. No approval bubble.
+- «Покажи погоду» («какая погода в Казани», "what's the weather in London"):
+  the app opens Chrome on a fixed Google weather address, gets the forecast
+  from Open-Meteo, and speaks one sentence in the language of the request.
+  There is no approval bubble.
 - «Стоп» («остановись», «хватит», «не делай этого», "stop"): the app cancels
-  the running and waiting actions (the fetch dies with its `curl` process) and
-  silences the speaker at once. Stop reacts to partial words, so it needs
-  about 1 second. The 2 s after a stop ignore a second stop: a partial and its turn
-  say the same word.
+  the running and waiting actions and silences the speaker. It reacts to
+  partial words, so it needs about 1 second. A second stop within 2 s is ignored.
 - A command comes only from an `input:*` channel. A video or a call never
   starts or stops anything. The app decides this, not a model.
 - The place is the spoken one, else the city of the menu item «Город для
   погоды…» (file `weather-city`). With neither, the app says «Скажите город»
   and does nothing else. No CoreLocation and no IP lookup.
-- Detection is local (`detect.rs` in the core crate). A short phrase counts: up
-  to 12 words, with a weather word and a cue word, or up to 3 words. The
-  weather needs a final turn, because the place comes last.
-- The list of actions is the constant `ACTIONS` in the core crate. A test
-  fails when it changes: a new action needs a review of what it can reach.
-  The only address that the app opens is the template in `weather_url`, and
-  the browser adapter refuses any address that is not `https://`.
-- Every recognized command is a row in the table `command_audit` of the
-  journal file. A weather request is also a note of kind `task`, with the
-  status `done` if the app spoke, else `archived`.
-- The requests use `/usr/bin/curl` with fixed arguments: it needs no TLS
-  crate and uses the system trust store. The speaker is `Speaker` from the
-  speech-out module. Until it lands the app has none and stays silent.
+- Detection is local (`detect.rs`): at most 12 words, with a weather word and
+  a cue word, or at most 3 words. The weather waits for the final turn.
+- The list of actions is the constant `ACTIONS` in the core crate, and a test
+  fails when it changes. A new action needs a review of what it can reach.
+  The browser adapter opens only `https://` addresses.
+- Each command is a row in the table `command_audit` of the journal file. A
+  weather request is also a note of kind `task`: `done` if the app spoke,
+  else `archived`.
+- The requests use `/usr/bin/curl` with fixed arguments, and a stop kills it.
+  The speaker is `Speaker` from `speech-out-contract`. Until the app has one,
+  it stays silent.
 
 ## Connect to Claude
 

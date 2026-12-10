@@ -106,52 +106,6 @@ impl std::fmt::Display for CommandError {
 
 impl std::error::Error for CommandError {}
 
-/// What the speaker reports while it talks.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SpeechEvent {
-    /// The first sound starts.
-    Started,
-    /// A sentence starts.
-    Sentence {
-        /// The number of the sentence, from 0.
-        index: usize,
-        /// How many sentences there are.
-        count: usize,
-    },
-    /// The speech ended.
-    Finished,
-    /// The speech failed.
-    Failed(String),
-}
-
-/// Why the speaker cannot talk.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SpeechError {
-    /// There is no speech engine.
-    NotAvailable,
-    /// The engine failed.
-    Failed(String),
-}
-
-/// Speaks text aloud. It has the shape of `Speaker` in `speech-out-contract`:
-/// when that crate lands, replace this trait and these two types with a re-export.
-pub trait Speaker: Send + Sync {
-    /// Start to speak `text` in `language` (a code such as `ru`) and return at once.
-    ///
-    /// # Errors
-    ///
-    /// Gives an error if there is no engine or it fails to start.
-    fn speak(
-        &self,
-        text: &str,
-        language: &str,
-        events: Box<dyn Fn(SpeechEvent) + Send>,
-    ) -> Result<(), SpeechError>;
-
-    /// Stop the speech at once, in the middle of a sentence.
-    fn stop(&self);
-}
-
 /// Gets the weather as numbers.
 pub trait Weather: Send + Sync {
     /// The forecast for the first of `places` that exists.

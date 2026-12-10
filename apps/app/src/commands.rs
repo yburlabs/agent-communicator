@@ -5,11 +5,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use button_look_adapters::appkit::TextMenu;
+use speech_out_contract::Speaker;
 use transcript_journal_adapters::SqliteJournal;
 use transcript_journal_contract::{Cursor, Journal};
 use voice_commands::{Commander, Ears, Ports};
 use voice_commands_adapters::{ChromeBrowser, FileSettings, OpenMeteo, SqliteAudit, Worker};
-use voice_commands_contract::{AuditEntry, Listener, Memo, Speaker};
+use voice_commands_contract::{AuditEntry, Listener, Memo};
 use voice_notes::ValidatedNotes;
 use voice_notes_adapters::SqliteNotes;
 use voice_notes_contract::{Author, Content, Kind, NewNote, Notes, Patch, Status};

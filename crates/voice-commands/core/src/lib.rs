@@ -13,9 +13,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 pub use detect::{Heard, hear_stop, hear_weather};
 pub use say::{sentence, weather_url};
+use speech_out_contract::Speaker;
 use voice_commands_contract::{
     Action, Audit, AuditEntry, Browser, Cancel, CommandError, Language, Listener, Memo, Settings,
-    Speaker, Weather,
+    Weather,
 };
 
 /// The actions that the app can run.
@@ -283,7 +284,8 @@ impl Listener for Ears {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use voice_commands_contract::{Forecast, SpeechError, SpeechEvent};
+    use speech_out_contract::{SpeechError, SpeechHandler};
+    use voice_commands_contract::Forecast;
 
     use super::*;
 
@@ -309,12 +311,7 @@ mod tests {
     struct FakeSpeaker(Arc<Log>);
 
     impl Speaker for FakeSpeaker {
-        fn speak(
-            &self,
-            text: &str,
-            language: &str,
-            _e: Box<dyn Fn(SpeechEvent) + Send>,
-        ) -> Result<(), SpeechError> {
+        fn speak(&self, text: &str, language: &str, _e: SpeechHandler) -> Result<(), SpeechError> {
             self.0.add(format!("speak {language}: {text}"));
             Ok(())
         }

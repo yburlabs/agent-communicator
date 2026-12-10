@@ -127,6 +127,7 @@ dependencies = [
  "note-taker-contract",
  "notes-feed",
  "notes-feed-adapters",
+ "speech-out-contract",
  "tempfile",
  "transcript-journal",
  "transcript-journal-adapters",
@@ -1863,6 +1864,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 name = "voice-commands"
 version = "0.1.0"
 dependencies = [
+ "speech-out-contract",
  "voice-commands-contract",
 ]
 
