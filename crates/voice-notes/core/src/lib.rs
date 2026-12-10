@@ -78,7 +78,8 @@ fn check_language(tag: &str) -> Result<(), NotesError> {
     let first_ok = parts
         .next()
         .is_some_and(|p| (2..=3).contains(&p.len()) && p.chars().all(|c| c.is_ascii_lowercase()));
-    let rest_ok = parts.all(|p| (2..=8).contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphanumeric()));
+    let rest_ok =
+        parts.all(|p| (2..=8).contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphanumeric()));
     if first_ok && rest_ok {
         Ok(())
     } else {
@@ -123,7 +124,9 @@ fn check_when(when: &str) -> Result<(), NotesError> {
 fn one_line(what: &str, text: &str, max: usize) -> Result<String, NotesError> {
     let text = text.trim().to_owned();
     if text.is_empty() || text.chars().count() > max || text.contains('\n') {
-        return Err(invalid(format!("the {what} is one line of 1 to {max} characters")));
+        return Err(invalid(format!(
+            "the {what} is one line of 1 to {max} characters"
+        )));
     }
     Ok(text)
 }
@@ -215,7 +218,11 @@ const APPS: [(&str, &str, SourceType); 16] = [
     ("com.apple.podcasts", "Podcasts", SourceType::Podcast),
     ("com.apple.Music", "Music", SourceType::Music),
     ("com.spotify.client", "Spotify", SourceType::Music),
-    ("com.apple.QuickTimePlayerX", "QuickTime Player", SourceType::Video),
+    (
+        "com.apple.QuickTimePlayerX",
+        "QuickTime Player",
+        SourceType::Video,
+    ),
 ];
 
 /// What a channel says about the source: the type and the app.
@@ -277,18 +284,24 @@ impl ValidatedNotes {
             .journal
             .latest()
             .map_err(|e| NotesError::Store(e.to_string()))?;
-        if from_seq < 1 || to_seq < from_seq || to_seq > latest.0 || to_seq - from_seq >= MAX_RANGE {
+        if from_seq < 1 || to_seq < from_seq || to_seq > latest.0 || to_seq - from_seq >= MAX_RANGE
+        {
             return Err(invalid(format!(
-                "the turn range {from_seq}..{to_seq} must lie inside 1..{} , run forward and cover at most {MAX_RANGE} turns",
+                "the turn range {from_seq}..{to_seq} must lie inside 1..{}, run forward and cover at most {MAX_RANGE} turns",
                 latest.0
             )));
         }
         let turns = self
             .journal
-            .read_since(Cursor(from_seq - 1), usize::try_from(to_seq - from_seq + 1).unwrap_or(1))
+            .read_since(
+                Cursor(from_seq - 1),
+                usize::try_from(to_seq - from_seq + 1).unwrap_or(1),
+            )
             .map_err(|e| NotesError::Store(e.to_string()))?;
         let (Some(first), Some(last)) = (turns.first(), turns.last()) else {
-            return Err(invalid(format!("there are no turns in {from_seq}..{to_seq}")));
+            return Err(invalid(format!(
+                "there are no turns in {from_seq}..{to_seq}"
+            )));
         };
         let (kind, app) = describe_channel(&first.channel);
         Ok(Source {
@@ -381,7 +394,7 @@ impl Notes for ValidatedNotes {
             clean.language = Some(words.language);
             clean.entities = Some(words.entities);
             clean.tags = Some(words.tags);
-            clean.when = Some(words.when);
+            clean.when = Some(words.when.unwrap_or_default());
             clean.importance = Some(words.importance);
             clean.confidence = Some(words.confidence);
         }
@@ -502,20 +515,30 @@ mod tests {
 
     #[test]
     fn each_field_follows_its_template() {
-        let bad: Vec<(&str, Box<dyn Fn(&mut Content)>)> = vec![
+        type Change = Box<dyn Fn(&mut Content)>;
+        let bad: Vec<(&str, Change)> = vec![
             ("empty title", Box::new(|c| c.title.clear())),
             ("long title", Box::new(|c| c.title = "x".repeat(81))),
             ("two-line title", Box::new(|c| c.title = "a\nb".to_owned())),
             ("long summary", Box::new(|c| c.summary = "x".repeat(201))),
             ("empty body", Box::new(|c| c.body = " ".to_owned())),
-            ("six sentences", Box::new(|c| c.body = "A. B. C. D. E. F.".to_owned())),
+            (
+                "six sentences",
+                Box::new(|c| c.body = "A. B. C. D. E. F.".to_owned()),
+            ),
             ("language", Box::new(|c| c.language = "English".to_owned())),
             ("tag form", Box::new(|c| c.tags = vec!["Bad".to_owned()])),
             ("six tags", Box::new(|c| c.tags = vec!["a".to_owned(); 6])),
             ("entity name", Box::new(|c| c.entities[0].name.clear())),
-            ("many entities", Box::new(|c| c.entities = vec![c.entities[0].clone(); 11])),
+            (
+                "many entities",
+                Box::new(|c| c.entities = vec![c.entities[0].clone(); 11]),
+            ),
             ("when", Box::new(|c| c.when = Some("tomorrow".to_owned()))),
-            ("month", Box::new(|c| c.when = Some("2026-13-01".to_owned()))),
+            (
+                "month",
+                Box::new(|c| c.when = Some("2026-13-01".to_owned())),
+            ),
             ("importance", Box::new(|c| c.importance = 4)),
             ("confidence", Box::new(|c| c.confidence = 1.5)),
         ];
@@ -532,30 +555,52 @@ mod tests {
         let mut c = content();
         c.language = "pt-BR".to_owned();
         c.tags = vec!["молоко".to_owned(), "b2".to_owned()];
-        assert!(validate_content(&c).is_ok(), "regional language, Russian tag");
+        assert!(
+            validate_content(&c).is_ok(),
+            "regional language, Russian tag"
+        );
     }
 
     #[test]
     fn a_channel_names_its_source() {
-        let (kind, app) = describe_channel("input:BuiltInMic");
-        assert_eq!((kind, app), (SourceType::SelfSpoken, None), "mic");
-        let (kind, app) = describe_channel("output:us.zoom.xos");
-        assert_eq!(kind, SourceType::Call, "zoom");
-        assert_eq!(app.unwrap().name, "Zoom", "zoom name");
-        let (kind, app) = describe_channel("output:com.notion.id");
-        assert_eq!((kind, app.unwrap().name), (SourceType::Other, "Id".to_owned()), "unknown app");
-        assert_eq!(describe_channel("output:system"), (SourceType::Other, None), "old rows");
+        assert_eq!(
+            describe_channel("input:BuiltInMic"),
+            (SourceType::SelfSpoken, None),
+            "mic"
+        );
+        let zoom = describe_channel("output:us.zoom.xos");
+        assert_eq!(zoom.0, SourceType::Call, "zoom");
+        assert_eq!(zoom.1.unwrap().name, "Zoom", "zoom name");
+        let unknown = describe_channel("output:com.notion.id");
+        assert_eq!(
+            (unknown.0, unknown.1.unwrap().name),
+            (SourceType::Other, "Id".to_owned()),
+            "unknown app"
+        );
+        assert_eq!(
+            describe_channel("output:system"),
+            (SourceType::Other, None),
+            "old rows"
+        );
     }
 
     struct FakeJournal(Vec<Utterance>);
 
     impl Journal for FakeJournal {
         fn append(&self, _u: NewUtterance) -> Result<Utterance, JournalError> {
-            Err(JournalError { reason: "not used".to_owned() })
+            Err(JournalError {
+                reason: "not used".to_owned(),
+            })
         }
 
-        fn read_since(&self, c: Cursor, l: usize) -> Result<Vec<Utterance>, JournalError> {
-            Ok(self.0.iter().filter(|u| u.seq > c.0).take(l).cloned().collect())
+        fn read_since(&self, cursor: Cursor, limit: usize) -> Result<Vec<Utterance>, JournalError> {
+            Ok(self
+                .0
+                .iter()
+                .filter(|u| u.seq > cursor.0)
+                .take(limit)
+                .cloned()
+                .collect())
         }
 
         fn search(&self, _q: &str, _l: usize) -> Result<Vec<Utterance>, JournalError> {
@@ -592,25 +637,32 @@ mod tests {
     #[derive(Default)]
     struct Memory(Mutex<Vec<Note>>);
 
+    impl Memory {
+        fn with<T>(&self, work: impl FnOnce(&mut Vec<Note>) -> T) -> T {
+            work(&mut lock(&self.0))
+        }
+    }
+
     impl Notes for Memory {
         fn write(&self, note: NewNote, now_ms: i64) -> Result<Note, NotesError> {
-            let mut notes = lock(&self.0);
-            let stored = Note {
-                id: NoteId(format!("{:026}", notes.len() + 1)),
-                content: note.content,
-                source: note.source.unwrap(),
-                links: note.links,
-                status: Status::Active,
-                pinned: false,
-                locked: false,
-                author: note.author,
-                created_at_ms: now_ms,
-                updated_at_ms: now_ms,
-                revision: 1,
-                legacy_id: None,
-            };
-            notes.push(stored.clone());
-            Ok(stored)
+            Ok(self.with(|notes| {
+                let stored = Note {
+                    id: NoteId(format!("{:026}", notes.len() + 1)),
+                    content: note.content,
+                    source: note.source.unwrap(),
+                    links: note.links,
+                    status: Status::Active,
+                    pinned: false,
+                    locked: false,
+                    author: note.author,
+                    created_at_ms: now_ms,
+                    updated_at_ms: now_ms,
+                    revision: 1,
+                    legacy_id: None,
+                };
+                notes.push(stored.clone());
+                stored
+            }))
         }
 
         fn update(
@@ -621,25 +673,36 @@ mod tests {
             author: Author,
             now_ms: i64,
         ) -> Result<Note, NotesError> {
-            let mut notes = lock(&self.0);
-            let note = notes.iter_mut().find(|n| &n.id == id).unwrap();
-            let words = patch.touches_words();
-            patch.apply_to(&mut note.content);
-            note.status = patch.status.unwrap_or(note.status);
-            note.pinned = patch.pinned.unwrap_or(note.pinned);
-            note.links = patch.links.unwrap_or_else(|| note.links.clone());
-            note.source = patch.source.unwrap_or_else(|| note.source.clone());
-            note.locked |= matches!(author, Author::User) && words;
-            note.revision += 1;
-            note.updated_at_ms = now_ms;
-            Ok(note.clone())
+            Ok(self.with(|notes| {
+                let note = notes.iter_mut().find(|n| &n.id == id).unwrap();
+                let words = patch.touches_words();
+                patch.apply_to(&mut note.content);
+                note.status = patch.status.unwrap_or(note.status);
+                note.pinned = patch.pinned.unwrap_or(note.pinned);
+                note.links = patch.links.unwrap_or_else(|| note.links.clone());
+                note.source = patch.source.unwrap_or_else(|| note.source.clone());
+                note.locked |= matches!(author, Author::User) && words;
+                note.revision += 1;
+                note.updated_at_ms = now_ms;
+                note.clone()
+            }))
         }
 
-        fn link(&self, from: &NoteId, to: &NoteId, relation: Relation, _now: i64) -> Result<Note, NotesError> {
-            let mut notes = lock(&self.0);
-            let note = notes.iter_mut().find(|n| &n.id == from).unwrap();
-            note.links.push(Link { to: to.clone(), relation });
-            Ok(note.clone())
+        fn link(
+            &self,
+            from: &NoteId,
+            to: &NoteId,
+            relation: Relation,
+            _now: i64,
+        ) -> Result<Note, NotesError> {
+            Ok(self.with(|notes| {
+                let note = notes.iter_mut().find(|n| &n.id == from).unwrap();
+                note.links.push(Link {
+                    to: to.clone(),
+                    relation,
+                });
+                note.clone()
+            }))
         }
 
         fn revision(&self) -> Result<i64, NotesError> {
@@ -655,7 +718,10 @@ mod tests {
         }
 
         fn feed(&self, _f: &Filter, _a: Option<&NoteId>, _l: usize) -> Result<Page, NotesError> {
-            Ok(Page { notes: lock(&self.0).clone(), next: None })
+            Ok(Page {
+                notes: lock(&self.0).clone(),
+                next: None,
+            })
         }
 
         fn search(&self, _q: &str, _f: &Filter, _l: usize) -> Result<Vec<Note>, NotesError> {
@@ -688,7 +754,11 @@ mod tests {
         assert_eq!(source.kind, SourceType::Call, "type from the channel");
         assert_eq!(source.app.unwrap().bundle_id, "us.zoom.xos", "app");
         assert_eq!(
-            (source.channel.as_str(), source.captured_start_ms, source.captured_end_ms),
+            (
+                source.channel.as_str(),
+                source.captured_start_ms,
+                source.captured_end_ms
+            ),
             ("output:us.zoom.xos", 2000, 3500),
             "channel and times"
         );
@@ -696,7 +766,10 @@ mod tests {
             let mut n = new_note();
             n.from_seq = from;
             n.to_seq = to;
-            assert!(matches!(notes.write(n, 1), Err(NotesError::Invalid(_))), "range {from}..{to}");
+            assert!(
+                matches!(notes.write(n, 1), Err(NotesError::Invalid(_))),
+                "range {from}..{to}"
+            );
         }
     }
 
@@ -706,71 +779,172 @@ mod tests {
         let first = notes.write(new_note(), 1).unwrap();
         let mut n = new_note();
         n.links = vec![
-            Link { to: first.id.clone(), relation: Relation::Extends },
-            Link { to: first.id.clone(), relation: Relation::About },
+            Link {
+                to: first.id.clone(),
+                relation: Relation::Extends,
+            },
+            Link {
+                to: first.id.clone(),
+                relation: Relation::About,
+            },
         ];
         let second = notes.write(n, 2).unwrap();
         assert_eq!(second.links.len(), 1, "a repeat joins");
-        assert_eq!(second.links[0].relation, Relation::About, "the last relation wins");
-        let mut n = new_note();
-        n.links = vec![Link { to: NoteId("nope".to_owned()), relation: Relation::About }];
-        assert!(notes.write(n, 3).is_err(), "no such target");
-        assert!(notes.link(&first.id, &first.id, Relation::About, 4).is_err(), "itself");
+        assert_eq!(
+            second.links[0].relation,
+            Relation::About,
+            "the last relation wins"
+        );
+        let mut dangling = new_note();
+        dangling.links = vec![Link {
+            to: NoteId("nope".to_owned()),
+            relation: Relation::About,
+        }];
+        assert!(notes.write(dangling, 3).is_err(), "no such target");
         assert!(
-            matches!(notes.link(&first.id, &NoteId("x".to_owned()), Relation::About, 4), Err(NotesError::Missing(_))),
+            notes
+                .link(&first.id, &first.id, Relation::About, 4)
+                .is_err(),
+            "itself"
+        );
+        assert!(
+            matches!(
+                notes.link(&first.id, &NoteId("x".to_owned()), Relation::About, 4),
+                Err(NotesError::Missing(_))
+            ),
             "missing"
         );
-        assert!(notes.link(&second.id, &first.id, Relation::Supports, 4).is_ok(), "good");
+        assert!(
+            notes
+                .link(&second.id, &first.id, Relation::Supports, 4)
+                .is_ok(),
+            "good"
+        );
     }
 
     #[test]
     fn an_update_merges_validates_and_checks_the_revision() {
         let notes = catalog();
         let note = notes.write(new_note(), 1).unwrap();
-        let patch = Patch { title: Some("Launch is in April".to_owned()), ..Patch::default() };
+        let patch = Patch {
+            title: Some("Launch is in April".to_owned()),
+            ..Patch::default()
+        };
         let updated = notes.update(&note.id, patch, Some(1), agent(), 5).unwrap();
-        assert_eq!((updated.content.title.as_str(), updated.revision), ("Launch is in April", 2), "merged");
+        assert_eq!(
+            (updated.content.title.as_str(), updated.revision),
+            ("Launch is in April", 2),
+            "merged"
+        );
         assert_eq!(updated.content.body, note.content.body, "other fields stay");
-        let stale = Patch { title: Some("Again".to_owned()), ..Patch::default() };
+        let stale = Patch {
+            title: Some("Again".to_owned()),
+            ..Patch::default()
+        };
         assert!(
             matches!(notes.update(&note.id, stale, Some(1), agent(), 6), Err(NotesError::Conflict(c)) if c.revision == 2),
             "stale revision shows the current note"
         );
-        let bad = Patch { tags: Some(vec!["Bad".to_owned()]), ..Patch::default() };
-        assert!(matches!(notes.update(&note.id, bad, None, agent(), 6), Err(NotesError::Invalid(_))), "template");
-        let wide = Patch { to_seq: Some(1), ..Patch::default() };
-        assert!(notes.update(&note.id, wide, None, agent(), 6).is_err(), "range backwards");
+        let bad = Patch {
+            tags: Some(vec!["Bad".to_owned()]),
+            ..Patch::default()
+        };
+        assert!(
+            matches!(
+                notes.update(&note.id, bad, None, agent(), 6),
+                Err(NotesError::Invalid(_))
+            ),
+            "template"
+        );
+        let wide = Patch {
+            to_seq: Some(1),
+            ..Patch::default()
+        };
+        assert!(
+            notes.update(&note.id, wide, None, agent(), 6).is_err(),
+            "range backwards"
+        );
         let missing = NoteId("x".to_owned());
-        assert!(matches!(notes.update(&missing, Patch::default(), None, agent(), 6), Err(NotesError::Missing(_))), "missing");
-        let widen = Patch { from_seq: Some(1), ..Patch::default() };
-        let wider = notes.update(&note.id, widen, None, agent(), 7).unwrap();
-        assert_eq!(wider.source.kind, SourceType::SelfSpoken, "the source follows the first turn");
+        assert!(
+            matches!(
+                notes.update(&missing, Patch::default(), None, agent(), 6),
+                Err(NotesError::Missing(_))
+            ),
+            "missing"
+        );
+        let earlier = Patch {
+            from_seq: Some(1),
+            ..Patch::default()
+        };
+        let wider = notes.update(&note.id, earlier, None, agent(), 7).unwrap();
+        assert_eq!(
+            wider.source.kind,
+            SourceType::SelfSpoken,
+            "the source follows the first turn"
+        );
     }
 
     #[test]
     fn the_user_edit_locks_the_words_against_agents() {
         let notes = catalog();
         let note = notes.write(new_note(), 1).unwrap();
-        let edit = Patch { body: Some("Corrected by the user.".to_owned()), ..Patch::default() };
+        let edit = Patch {
+            body: Some("Corrected by the user.".to_owned()),
+            ..Patch::default()
+        };
         let edited = notes.update(&note.id, edit, None, Author::User, 2).unwrap();
         assert!(edited.locked, "locked");
-        let words = Patch { title: Some("Agent title".to_owned()), ..Patch::default() };
-        assert!(matches!(notes.update(&note.id, words, None, agent(), 3), Err(NotesError::Locked(_))), "words refused");
-        let tags = Patch { tags: Some(vec!["new".to_owned()]), pinned: Some(true), ..Patch::default() };
+        let words = Patch {
+            title: Some("Agent title".to_owned()),
+            ..Patch::default()
+        };
+        assert!(
+            matches!(
+                notes.update(&note.id, words, None, agent(), 3),
+                Err(NotesError::Locked(_))
+            ),
+            "words refused"
+        );
+        let tags = Patch {
+            tags: Some(vec!["new".to_owned()]),
+            pinned: Some(true),
+            ..Patch::default()
+        };
         let tagged = notes.update(&note.id, tags, None, agent(), 3).unwrap();
-        assert!(tagged.pinned && tagged.content.tags == ["new"], "tags and the pin pass");
-        assert_eq!(tagged.content.body, "Corrected by the user.", "the user's text stays");
+        assert!(
+            tagged.pinned && tagged.content.tags == ["new"],
+            "tags and the pin pass"
+        );
+        assert_eq!(
+            tagged.content.body, "Corrected by the user.",
+            "the user's text stays"
+        );
     }
 
     #[test]
     fn only_a_task_or_a_question_can_be_done() {
         let notes = catalog();
         let note = notes.write(new_note(), 1).unwrap();
-        let done = Patch { status: Some(Status::Done), ..Patch::default() };
-        assert!(notes.update(&note.id, done.clone(), None, Author::User, 2).is_err(), "a fact");
+        let done = Patch {
+            status: Some(Status::Done),
+            ..Patch::default()
+        };
+        assert!(
+            notes
+                .update(&note.id, done.clone(), None, Author::User, 2)
+                .is_err(),
+            "a fact"
+        );
         let mut n = new_note();
         n.content.kind = Kind::Task;
         let task = notes.write(n, 3).unwrap();
-        assert_eq!(notes.update(&task.id, done, None, Author::User, 4).unwrap().status, Status::Done, "a task");
+        assert_eq!(
+            notes
+                .update(&task.id, done, None, Author::User, 4)
+                .unwrap()
+                .status,
+            Status::Done,
+            "a task"
+        );
     }
 }

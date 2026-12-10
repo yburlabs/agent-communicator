@@ -202,12 +202,12 @@ pub fn accept(report: &BatchReport, first: i64, last: i64) -> Result<i64, String
 mod tests {
     use super::*;
 
-    fn report(status: ReportStatus, from: i64, to: i64, notes: &[i64]) -> BatchReport {
+    fn report(status: ReportStatus, from: i64, to: i64, notes: &[&str]) -> BatchReport {
         BatchReport {
             status,
             from_seq: from,
             to_seq: to,
-            note_ids: notes.to_vec(),
+            note_ids: notes.iter().map(|id| (*id).to_owned()).collect(),
             message: "m".to_owned(),
         }
     }
@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn a_report_must_reach_the_start_of_the_batch() {
         assert_eq!(
-            accept(&report(ReportStatus::Ok, 5, 9, &[1]), 5, 9),
+            accept(&report(ReportStatus::Ok, 5, 9, &["A"]), 5, 9),
             Ok(9),
             "exact"
         );
@@ -331,7 +331,7 @@ mod tests {
             "error"
         );
         assert!(
-            accept(&report(ReportStatus::Nothing, 5, 9, &[3]), 5, 9).is_err(),
+            accept(&report(ReportStatus::Nothing, 5, 9, &["A"]), 5, 9).is_err(),
             "lies"
         );
     }

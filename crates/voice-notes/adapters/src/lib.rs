@@ -132,7 +132,10 @@ fn conditions(filter: &Filter) -> (Vec<String>, Vec<Value>) {
     }
     match filter.status {
         Some(status) => add("d.status = ?", Value::Text(status.word().to_owned())),
-        None => add("d.status != ?", Value::Text(Status::Archived.word().to_owned())),
+        None => add(
+            "d.status != ?",
+            Value::Text(Status::Archived.word().to_owned()),
+        ),
     }
     if let Some(pinned) = filter.pinned {
         add("d.pinned = ?", Value::Integer(i64::from(pinned)));
@@ -203,29 +206,53 @@ impl SqliteNotes {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn with_connection<T>(&self, work: impl FnOnce(&Connection) -> T) -> T {
+        work(&self.connection())
+    }
+
     /// Run `work` in a write transaction and count the change.
     fn change<T>(
         &self,
         work: impl FnOnce(&Transaction<'_>) -> Result<T, NotesError>,
     ) -> Result<T, NotesError> {
-        let connection = self.connection();
-        let tx = Transaction::new_unchecked(&connection, rusqlite::TransactionBehavior::Immediate)
-            .map_err(|e| fail(&e))?;
-        let value = work(&tx)?;
-        tx.execute("UPDATE note_changes SET n = n + 1", [])
-            .map_err(|e| fail(&e))?;
-        tx.commit().map_err(|e| fail(&e))?;
-        Ok(value)
+        self.with_connection(|connection| {
+            let tx =
+                Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)
+                    .map_err(|e| fail(&e))?;
+            let value = work(&tx)?;
+            tx.execute("UPDATE note_changes SET n = n + 1", [])
+                .map_err(|e| fail(&e))?;
+            tx.commit().map_err(|e| fail(&e))?;
+            Ok(value)
+        })
+    }
+
+    fn counts(&self, sql: &str, args: impl rusqlite::Params) -> Result<Vec<Count>, NotesError> {
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(sql)?;
+            let rows = statement.query_map(args, |row| {
+                let n: i64 = row.get(1)?;
+                Ok(Count {
+                    name: row.get(0)?,
+                    notes: u64::try_from(n).unwrap_or(0),
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|e| fail(&e))
     }
 
     fn query_notes(&self, sql: &str, args: Vec<Value>) -> Result<Vec<Note>, NotesError> {
-        let connection = self.connection();
-        let mut statement = connection.prepare_cached(sql).map_err(|e| fail(&e))?;
-        let docs = statement
-            .query_map(params_from_iter(args), |row| row.get::<_, String>(0))
-            .and_then(Iterator::collect::<Result<Vec<_>, _>>)
-            .map_err(|e| fail(&e))?;
-        docs.iter().map(|text| parse(text)).collect()
+        let docs = self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(sql)?;
+            let rows =
+                statement.query_map(params_from_iter(args), |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()
+        });
+        docs.map_err(|e| fail(&e))?
+            .iter()
+            .map(|text| parse(text))
+            .collect()
     }
 }
 
@@ -263,7 +290,10 @@ pub(crate) fn reindex(tx: &Connection, rid: i64, note: &Note) -> Result<(), Note
             )?;
         }
         for tag in &note.content.tags {
-            tx.execute("INSERT INTO note_tags (rid, tag) VALUES (?1, ?2)", params![rid, tag])?;
+            tx.execute(
+                "INSERT INTO note_tags (rid, tag) VALUES (?1, ?2)",
+                params![rid, tag],
+            )?;
         }
         for link in &note.links {
             tx.execute(
@@ -271,7 +301,12 @@ pub(crate) fn reindex(tx: &Connection, rid: i64, note: &Note) -> Result<(), Note
                 params![note.id.0, link.to.0, link.relation.word()],
             )?;
         }
-        let names: Vec<&str> = note.content.entities.iter().map(|e| e.name.as_str()).collect();
+        let names: Vec<&str> = note
+            .content
+            .entities
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
         tx.execute(
             "INSERT INTO note_fts (rowid, title, summary, body, entities, tags)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -368,8 +403,7 @@ impl Notes for SqliteNotes {
         now_ms: i64,
     ) -> Result<Note, NotesError> {
         self.change(|tx| {
-            let (rid, mut note) =
-                load(tx, id)?.ok_or_else(|| NotesError::Missing(id.clone()))?;
+            let (rid, mut note) = load(tx, id)?.ok_or_else(|| NotesError::Missing(id.clone()))?;
             if expected_revision.is_some_and(|r| r != note.revision) {
                 return Err(NotesError::Conflict(Box::new(note)));
             }
@@ -405,29 +439,33 @@ impl Notes for SqliteNotes {
     }
 
     fn revision(&self) -> Result<i64, NotesError> {
-        self.connection()
-            .query_row("SELECT n FROM note_changes", [], |row| row.get(0))
-            .map_err(|e| fail(&e))
+        self.with_connection(|connection| {
+            connection.query_row("SELECT n FROM note_changes", [], |row| row.get(0))
+        })
+        .map_err(|e| fail(&e))
     }
 
     fn read(&self, id: &NoteId) -> Result<Option<NoteView>, NotesError> {
-        let connection = self.connection();
-        let Some((_, note)) = load(&connection, id)? else {
-            return Ok(None);
-        };
-        let mut statement = connection
-            .prepare_cached("SELECT from_id, relation FROM note_links WHERE to_id = ?1 ORDER BY from_id")
-            .map_err(|e| fail(&e))?;
-        let linked_from = statement
-            .query_map([&id.0], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .and_then(Iterator::collect::<Result<Vec<_>, _>>)
-            .map_err(|e| fail(&e))?
-            .into_iter()
-            .filter_map(|(from, word)| Relation::from_word(&word).map(|r| (NoteId(from), r)))
-            .collect();
-        Ok(Some(NoteView { note, linked_from }))
+        self.with_connection(|connection| {
+            let Some((_, note)) = load(connection, id)? else {
+                return Ok(None);
+            };
+            let mut statement = connection
+                .prepare_cached(
+                    "SELECT from_id, relation FROM note_links WHERE to_id = ?1 ORDER BY from_id",
+                )
+                .map_err(|e| fail(&e))?;
+            let linked_from = statement
+                .query_map([&id.0], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+                .map_err(|e| fail(&e))?
+                .into_iter()
+                .filter_map(|(from, word)| Relation::from_word(&word).map(|r| (NoteId(from), r)))
+                .collect();
+            Ok(Some(NoteView { note, linked_from }))
+        })
     }
 
     fn feed(
@@ -481,43 +519,20 @@ impl Notes for SqliteNotes {
     }
 
     fn entities(&self, kind: Option<EntityType>) -> Result<Vec<Count>, NotesError> {
-        let connection = self.connection();
-        let mut statement = connection
-            .prepare_cached(
-                "SELECT name, COUNT(DISTINCT rid) AS n FROM note_entities
-                 WHERE ?1 IS NULL OR kind = ?1 GROUP BY name ORDER BY n DESC, name",
-            )
-            .map_err(|e| fail(&e))?;
-        counts(&mut statement, params![kind.map(EntityType::word)])
+        self.counts(
+            "SELECT name, COUNT(DISTINCT rid) AS n FROM note_entities
+             WHERE ?1 IS NULL OR kind = ?1 GROUP BY name ORDER BY n DESC, name",
+            params![kind.map(EntityType::word)],
+        )
     }
 
     fn tags(&self) -> Result<Vec<Count>, NotesError> {
-        let connection = self.connection();
-        let mut statement = connection
-            .prepare_cached(
-                "SELECT tag, COUNT(*) AS n FROM note_tags GROUP BY tag ORDER BY n DESC, tag",
-            )
-            .map_err(|e| fail(&e))?;
-        counts(&mut statement, [])
+        self.counts(
+            "SELECT tag, COUNT(*) AS n FROM note_tags GROUP BY tag ORDER BY n DESC, tag",
+            [],
+        )
     }
 }
-
-fn counts(
-    statement: &mut rusqlite::CachedStatement<'_>,
-    args: impl rusqlite::Params,
-) -> Result<Vec<Count>, NotesError> {
-    statement
-        .query_map(args, |row| {
-            let n: i64 = row.get(1)?;
-            Ok(Count {
-                name: row.get(0)?,
-                notes: u64::try_from(n).unwrap_or(0),
-            })
-        })
-        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
-        .map_err(|e| fail(&e))
-}
-
 
 #[cfg(test)]
 mod tests {
@@ -589,7 +604,11 @@ mod tests {
         assert_eq!(written.id.0.len(), 26, "ULID");
         let view = notes.read(&id(&written)).unwrap().unwrap();
         assert_eq!(view.note, written, "read is what was written");
-        assert_eq!(notes.read(&NoteId("x".to_owned())).unwrap(), None, "missing");
+        assert_eq!(
+            notes.read(&NoteId("x".to_owned())).unwrap(),
+            None,
+            "missing"
+        );
     }
 
     #[test]
@@ -598,41 +617,106 @@ mod tests {
         let mut ids = Vec::new();
         for (n, kind) in [Kind::Fact, Kind::Task, Kind::Idea].into_iter().enumerate() {
             let at = i64::try_from(n).unwrap();
-            ids.push(id(&notes.write(new(kind, &format!("n{n}"), "Text."), 1_000 + at).unwrap()));
+            ids.push(id(&notes
+                .write(new(kind, &format!("n{n}"), "Text."), 1_000 + at)
+                .unwrap()));
         }
         let first = notes.feed(&all(), None, 2).unwrap();
-        assert_eq!(first.notes.iter().map(id).collect::<Vec<_>>(), vec![ids[2].clone(), ids[1].clone()], "newest first");
+        assert_eq!(
+            first.notes.iter().map(id).collect::<Vec<_>>(),
+            vec![ids[2].clone(), ids[1].clone()],
+            "newest first"
+        );
         let rest = notes.feed(&all(), first.next.as_ref(), 2).unwrap();
-        assert_eq!((rest.notes.iter().map(id).collect::<Vec<_>>(), rest.next), (vec![ids[0].clone()], None), "last page");
-        let patch = Patch { status: Some(Status::Archived), ..Patch::default() };
-        notes.update(&ids[1], patch, None, Author::User, 2_000).unwrap();
-        assert_eq!(notes.feed(&all(), None, 10).unwrap().notes.len(), 2, "archived is hidden");
-        let archived = Filter { status: Some(Status::Archived), ..all() };
-        assert_eq!(notes.feed(&archived, None, 10).unwrap().notes.len(), 1, "unless asked for");
+        assert_eq!(
+            (rest.notes.iter().map(id).collect::<Vec<_>>(), rest.next),
+            (vec![ids[0].clone()], None),
+            "last page"
+        );
+        let patch = Patch {
+            status: Some(Status::Archived),
+            ..Patch::default()
+        };
+        notes
+            .update(&ids[1], patch, None, Author::User, 2_000)
+            .unwrap();
+        assert_eq!(
+            notes.feed(&all(), None, 10).unwrap().notes.len(),
+            2,
+            "archived is hidden"
+        );
+        let archived = Filter {
+            status: Some(Status::Archived),
+            ..all()
+        };
+        assert_eq!(
+            notes.feed(&archived, None, 10).unwrap().notes.len(),
+            1,
+            "unless asked for"
+        );
+    }
+
+    fn filter_with(change: impl FnOnce(&mut Filter)) -> Filter {
+        let mut filter = all();
+        change(&mut filter);
+        filter
     }
 
     #[test]
     fn filters_cover_kind_source_app_entity_tag_date_and_pin() {
         let notes = SqliteNotes::open_in_memory().unwrap();
-        let a = notes.write(new(Kind::Fact, "A", "Text."), 1_000).unwrap();
+        let first = notes.write(new(Kind::Fact, "A", "Text."), 1_000).unwrap();
         let mut other = new(Kind::Idea, "B", "Text.");
         other.content.tags = vec!["other".to_owned()];
-        other.content.entities = vec![Entity { kind: EntityType::Org, name: "Acme".to_owned() }];
-        other.source = Some(Source { kind: SourceType::SelfSpoken, app: None, channel: "input:mic".to_owned(), ..source() });
-        let b = notes.write(other, 9_000).unwrap();
-        let count = |f: Filter| notes.feed(&f, None, 10).unwrap().notes.len();
-        assert_eq!(count(Filter { kind: Some(Kind::Idea), ..all() }), 1, "kind");
-        assert_eq!(count(Filter { source_type: Some(SourceType::Call), ..all() }), 1, "source type");
-        assert_eq!(count(Filter { app: Some("us.zoom.xos".to_owned()), ..all() }), 1, "app");
-        assert_eq!(count(Filter { entity: Some("acme".to_owned()), ..all() }), 1, "entity, any case");
-        assert_eq!(count(Filter { tag: Some("launch".to_owned()), ..all() }), 1, "tag");
-        assert_eq!(count(Filter { since_ms: Some(5_000), ..all() }), 1, "since");
-        assert_eq!(count(Filter { until_ms: Some(5_000), ..all() }), 1, "until");
-        assert_eq!(count(Filter { pinned: Some(true), ..all() }), 0, "no pins yet");
-        let pin = Patch { pinned: Some(true), ..Patch::default() };
-        notes.update(&id(&a), pin, None, Author::User, 10_000).unwrap();
-        assert_eq!(count(Filter { pinned: Some(true), ..all() }), 1, "pinned");
-        assert_eq!(notes.search("B", &Filter { kind: Some(Kind::Idea), ..all() }, 10).unwrap()[0].id, b.id, "search with a filter");
+        other.content.entities = vec![Entity {
+            kind: EntityType::Org,
+            name: "Acme".to_owned(),
+        }];
+        other.source = Some(Source {
+            kind: SourceType::SelfSpoken,
+            app: None,
+            channel: "input:mic".to_owned(),
+            ..source()
+        });
+        let second = notes.write(other, 9_000).unwrap();
+        let count = |f: &Filter| notes.feed(f, None, 10).unwrap().notes.len();
+        let cases = [
+            ("kind", filter_with(|f| f.kind = Some(Kind::Idea))),
+            (
+                "source type",
+                filter_with(|f| f.source_type = Some(SourceType::Call)),
+            ),
+            (
+                "app",
+                filter_with(|f| f.app = Some("us.zoom.xos".to_owned())),
+            ),
+            (
+                "entity, any case",
+                filter_with(|f| f.entity = Some("acme".to_owned())),
+            ),
+            ("tag", filter_with(|f| f.tag = Some("launch".to_owned()))),
+            ("since", filter_with(|f| f.since_ms = Some(5_000))),
+            ("until", filter_with(|f| f.until_ms = Some(5_000))),
+        ];
+        for (what, filter) in &cases {
+            assert_eq!(count(filter), 1, "{what}");
+        }
+        let pinned = filter_with(|f| f.pinned = Some(true));
+        assert_eq!(count(&pinned), 0, "no pins yet");
+        let pin = Patch {
+            pinned: Some(true),
+            ..Patch::default()
+        };
+        notes
+            .update(&id(&first), pin, None, Author::User, 10_000)
+            .unwrap();
+        assert_eq!(count(&pinned), 1, "pinned");
+        let ideas = filter_with(|f| f.kind = Some(Kind::Idea));
+        assert_eq!(
+            notes.search("B", &ideas, 10).unwrap()[0].id,
+            second.id,
+            "search with a filter"
+        );
     }
 
     #[test]
@@ -641,7 +725,9 @@ mod tests {
         let mut n = new(Kind::Fact, "Купить молоко", "В субботу, большую бутылку.");
         n.content.language = "ru".to_owned();
         let ru = notes.write(n, 1).unwrap();
-        notes.write(new(Kind::Idea, "Dentist", "Call the dentist tomorrow."), 2).unwrap();
+        notes
+            .write(new(Kind::Idea, "Dentist", "Call the dentist tomorrow."), 2)
+            .unwrap();
         let find = |q: &str| notes.search(q, &all(), 10).unwrap().len();
         assert_eq!(find("молок"), 1, "title, prefix");
         assert_eq!(find("TOMORROW"), 1, "body, case");
@@ -664,16 +750,49 @@ mod tests {
     fn an_update_counts_revisions_checks_them_and_locks_user_edits() {
         let notes = SqliteNotes::open_in_memory().unwrap();
         let note = notes.write(new(Kind::Fact, "A", "Text."), 10).unwrap();
-        let body = Patch { body: Some("User text.".to_owned()), ..Patch::default() };
-        let edited = notes.update(&note.id, body, Some(1), Author::User, 20).unwrap();
-        assert_eq!((edited.revision, edited.locked, edited.updated_at_ms, edited.created_at_ms), (2, true, 20, 10), "user edit");
+        let body = Patch {
+            body: Some("User text.".to_owned()),
+            ..Patch::default()
+        };
+        let edited = notes
+            .update(&note.id, body, Some(1), Author::User, 20)
+            .unwrap();
+        assert_eq!(
+            (
+                edited.revision,
+                edited.locked,
+                edited.updated_at_ms,
+                edited.created_at_ms
+            ),
+            (2, true, 20, 10),
+            "user edit"
+        );
         assert_eq!(edited.author, Author::User, "author");
-        let stale = Patch { title: Some("B".to_owned()), ..Patch::default() };
-        assert!(matches!(notes.update(&note.id, stale, Some(1), agent(), 30), Err(NotesError::Conflict(c)) if c.revision == 2), "conflict");
-        let pin = Patch { pinned: Some(true), ..Patch::default() };
+        let stale = Patch {
+            title: Some("B".to_owned()),
+            ..Patch::default()
+        };
+        assert!(
+            matches!(notes.update(&note.id, stale, Some(1), agent(), 30), Err(NotesError::Conflict(c)) if c.revision == 2),
+            "conflict"
+        );
+        let pin = Patch {
+            pinned: Some(true),
+            ..Patch::default()
+        };
         let pinned = notes.update(&note.id, pin, None, agent(), 40).unwrap();
-        assert_eq!(pinned.author, Author::User, "a pin does not change the author");
-        assert!(matches!(notes.update(&NoteId("x".to_owned()), Patch::default(), None, agent(), 1), Err(NotesError::Missing(_))), "missing");
+        assert_eq!(
+            pinned.author,
+            Author::User,
+            "a pin does not change the author"
+        );
+        assert!(
+            matches!(
+                notes.update(&NoteId("x".to_owned()), Patch::default(), None, agent(), 1),
+                Err(NotesError::Missing(_))
+            ),
+            "missing"
+        );
     }
 
     #[test]
@@ -685,9 +804,20 @@ mod tests {
         notes.link(&b.id, &a.id, Relation::Supports, 3).unwrap();
         notes.link(&b.id, &a.id, Relation::Contradicts, 4).unwrap();
         let of_a = notes.read(&a.id).unwrap().unwrap();
-        assert_eq!(of_a.linked_from, vec![(b.id.clone(), Relation::Contradicts)], "in");
+        assert_eq!(
+            of_a.linked_from,
+            vec![(b.id.clone(), Relation::Contradicts)],
+            "in"
+        );
         let of_b = notes.read(&b.id).unwrap().unwrap().note;
-        assert_eq!(of_b.links, vec![Link { to: a.id, relation: Relation::Contradicts }], "out, no duplicate");
+        assert_eq!(
+            of_b.links,
+            vec![Link {
+                to: a.id,
+                relation: Relation::Contradicts
+            }],
+            "out, no duplicate"
+        );
         assert_eq!(notes.revision().unwrap(), start + 4, "every change counts");
     }
 
@@ -696,12 +826,27 @@ mod tests {
         let notes = SqliteNotes::open_in_memory().unwrap();
         notes.write(new(Kind::Fact, "A", "Text."), 1).unwrap();
         let mut b = new(Kind::Fact, "B", "Text.");
-        b.content.entities.push(Entity { kind: EntityType::Org, name: "Acme".to_owned() });
+        b.content.entities.push(Entity {
+            kind: EntityType::Org,
+            name: "Acme".to_owned(),
+        });
         notes.write(b, 2).unwrap();
         let names = |c: Vec<Count>| c.into_iter().map(|c| (c.name, c.notes)).collect::<Vec<_>>();
-        assert_eq!(names(notes.entities(None).unwrap()), vec![("Ana".to_owned(), 2), ("Acme".to_owned(), 1)], "most used first");
-        assert_eq!(names(notes.entities(Some(EntityType::Org)).unwrap()), vec![("Acme".to_owned(), 1)], "by type");
-        assert_eq!(names(notes.tags().unwrap()), vec![("launch".to_owned(), 2)], "tags");
+        assert_eq!(
+            names(notes.entities(None).unwrap()),
+            vec![("Ana".to_owned(), 2), ("Acme".to_owned(), 1)],
+            "most used first"
+        );
+        assert_eq!(
+            names(notes.entities(Some(EntityType::Org)).unwrap()),
+            vec![("Acme".to_owned(), 1)],
+            "by type"
+        );
+        assert_eq!(
+            names(notes.tags().unwrap()),
+            vec![("launch".to_owned(), 2)],
+            "tags"
+        );
     }
 
     fn old_file(path: &Path, with_links: bool) {
@@ -744,23 +889,57 @@ mod tests {
             let page = notes.feed(&all(), None, 10).unwrap().notes;
             assert_eq!(page.len(), 2, "both notes kept");
             let (milk, old) = (&page[0], &page[1]);
-            assert_eq!((old.legacy_id, milk.legacy_id), (Some(1), Some(2)), "legacy ids");
+            assert_eq!(
+                (old.legacy_id, milk.legacy_id),
+                (Some(1), Some(2)),
+                "legacy ids"
+            );
             assert_eq!(old.content.kind, Kind::Insight, "learning becomes insight");
             assert_eq!(old.content.language, "ru", "language");
             assert_eq!(old.content.summary, "Сохранится.", "first sentence");
-            assert_eq!((milk.content.kind, milk.content.tags.clone()), (Kind::Fact, vec!["milk".to_owned(), "shopping".to_owned()]), "unknown category becomes a tag");
-            assert_eq!((old.source.from_seq, old.source.kind), (1, SourceType::Other), "range kept");
+            assert_eq!(
+                (milk.content.kind, milk.content.tags.clone()),
+                (Kind::Fact, vec!["milk".to_owned(), "shopping".to_owned()]),
+                "unknown category becomes a tag"
+            );
+            assert_eq!(
+                (old.source.from_seq, old.source.kind),
+                (1, SourceType::Other),
+                "range kept"
+            );
             assert!(old.id < milk.id, "ULIDs keep the old order");
             assert_eq!(milk.links.len(), usize::from(with_links), "links kept");
             if with_links {
-                assert_eq!(milk.links[0], Link { to: old.id.clone(), relation: Relation::Contradicts }, "relation");
-                assert_eq!(notes.read(&old.id).unwrap().unwrap().linked_from.len(), 1, "reverse side");
+                assert_eq!(
+                    milk.links[0],
+                    Link {
+                        to: old.id.clone(),
+                        relation: Relation::Contradicts
+                    },
+                    "relation"
+                );
+                assert_eq!(
+                    notes.read(&old.id).unwrap().unwrap().linked_from.len(),
+                    1,
+                    "reverse side"
+                );
             }
-            assert_eq!(notes.search("сохранится", &all(), 10).unwrap().len(), 1, "searchable");
+            assert_eq!(
+                notes.search("сохранится", &all(), 10).unwrap().len(),
+                1,
+                "searchable"
+            );
             drop(notes);
             let again = SqliteNotes::open(&path).unwrap();
-            assert_eq!(again.feed(&all(), None, 10).unwrap().notes.len(), 2, "a second open adds nothing");
-            let legacy: i64 = Connection::open(&path).unwrap().query_row("SELECT COUNT(*) FROM notes_legacy", [], |r| r.get(0)).unwrap();
+            assert_eq!(
+                again.feed(&all(), None, 10).unwrap().notes.len(),
+                2,
+                "a second open adds nothing"
+            );
+            let legacy: i64 = Connection::open(&path)
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM notes_legacy", [], |r| r.get(0))
+                .unwrap();
             assert_eq!(legacy, 2, "old rows stay in notes_legacy");
         }
     }

@@ -40,11 +40,14 @@ fn kind_of(category: &str) -> Option<Kind> {
 
 /// The first sentence of a text, at most 200 characters.
 fn first_sentence(text: &str) -> String {
-    let end = text
-        .char_indices()
-        .find(|(_, c)| matches!(c, '.' | '!' | '?'))
-        .map_or(text.len(), |(at, c)| at + c.len_utf8());
-    text[..end].trim().chars().take(200).collect()
+    let mut sentence = String::new();
+    for c in text.chars() {
+        sentence.push(c);
+        if matches!(c, '.' | '!' | '?') {
+            break;
+        }
+    }
+    sentence.trim().chars().take(200).collect()
 }
 
 fn language_of(text: &str) -> &'static str {
@@ -95,12 +98,78 @@ fn read_links(connection: &Connection) -> Result<Vec<(i64, i64, Option<String>)>
         return Ok(Vec::new());
     }
     let mut statement = connection
-        .prepare("SELECT from_id, to_id, relation FROM links ORDER BY created_at_ms, from_id, to_id")
+        .prepare(
+            "SELECT from_id, to_id, relation FROM links ORDER BY created_at_ms, from_id, to_id",
+        )
         .map_err(|e| fail(&e))?;
     statement
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .and_then(Iterator::collect::<Result<Vec<_>, _>>)
         .map_err(|e| fail(&e))
+}
+
+/// The note that an old row becomes.
+fn convert(
+    row: Row,
+    ids: &HashMap<i64, NoteId>,
+    links: &[(i64, i64, Option<String>)],
+) -> Option<Note> {
+    let mapped = kind_of(&row.category);
+    let mut tags: Vec<String> = row.tags.split_whitespace().map(str::to_owned).collect();
+    if mapped.is_none() && !tags.contains(&row.category) && tags.len() < 5 {
+        tags.push(row.category.clone());
+    }
+    tags.truncate(5);
+    let relations = links
+        .iter()
+        .filter(|(from, _, _)| *from == row.id)
+        .filter_map(|(_, to, relation)| {
+            Some(Link {
+                to: ids.get(to)?.clone(),
+                relation: if relation.as_deref() == Some("contradicts") {
+                    Relation::Contradicts
+                } else {
+                    Relation::About
+                },
+            })
+        })
+        .collect();
+    Some(Note {
+        id: ids.get(&row.id)?.clone(),
+        content: Content {
+            kind: mapped.unwrap_or(Kind::Fact),
+            summary: first_sentence(&row.body),
+            language: language_of(&row.body).to_owned(),
+            title: row.title,
+            body: row.body,
+            entities: Vec::new(),
+            tags,
+            when: None,
+            importance: 2,
+            confidence: 0.7,
+        },
+        source: Source {
+            kind: SourceType::Other,
+            app: None,
+            channel: String::new(),
+            from_seq: row.from_seq,
+            to_seq: row.to_seq,
+            captured_start_ms: row.created_at_ms,
+            captured_end_ms: row.created_at_ms,
+        },
+        links: relations,
+        status: Status::Active,
+        pinned: false,
+        locked: false,
+        author: Author::Agent {
+            agent: "legacy".to_owned(),
+            model: None,
+        },
+        created_at_ms: row.created_at_ms,
+        updated_at_ms: row.created_at_ms,
+        revision: 1,
+        legacy_id: Some(row.id),
+    })
 }
 
 /// Move the old notes, if the file has any. The caller holds the write lock.
@@ -111,65 +180,21 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), NotesError> {
     let rows = read_rows(connection)?;
     let ids: HashMap<i64, NoteId> = rows
         .iter()
-        .map(|r| (r.id, NoteId(ulid::encode(r.created_at_ms, u128::from(r.id.unsigned_abs())))))
+        .map(|r| {
+            (
+                r.id,
+                NoteId(ulid::encode(
+                    r.created_at_ms,
+                    u128::from(r.id.unsigned_abs()),
+                )),
+            )
+        })
         .collect();
     let links = read_links(connection)?;
     for row in rows {
-        let mapped = kind_of(&row.category);
-        let mut tags: Vec<String> = row.tags.split_whitespace().map(str::to_owned).collect();
-        if mapped.is_none() && !tags.contains(&row.category) && tags.len() < 5 {
-            tags.push(row.category.clone());
+        if let Some(note) = convert(row, &ids, &links) {
+            insert(connection, &note)?;
         }
-        tags.truncate(5);
-        let relations = links
-            .iter()
-            .filter(|(from, to, _)| *from == row.id && ids.contains_key(to))
-            .map(|(_, to, relation)| Link {
-                to: ids[to].clone(),
-                relation: if relation.as_deref() == Some("contradicts") {
-                    Relation::Contradicts
-                } else {
-                    Relation::About
-                },
-            })
-            .collect();
-        let note = Note {
-            id: ids[&row.id].clone(),
-            content: Content {
-                kind: mapped.unwrap_or(Kind::Fact),
-                summary: first_sentence(&row.body),
-                language: language_of(&row.body).to_owned(),
-                title: row.title,
-                body: row.body,
-                entities: Vec::new(),
-                tags,
-                when: None,
-                importance: 2,
-                confidence: 0.7,
-            },
-            source: Source {
-                kind: SourceType::Other,
-                app: None,
-                channel: String::new(),
-                from_seq: row.from_seq,
-                to_seq: row.to_seq,
-                captured_start_ms: row.created_at_ms,
-                captured_end_ms: row.created_at_ms,
-            },
-            links: relations,
-            status: Status::Active,
-            pinned: false,
-            locked: false,
-            author: Author::Agent {
-                agent: "legacy".to_owned(),
-                model: None,
-            },
-            created_at_ms: row.created_at_ms,
-            updated_at_ms: row.created_at_ms,
-            revision: 1,
-            legacy_id: Some(row.id),
-        };
-        insert(connection, &note)?;
     }
     connection
         .execute_batch(

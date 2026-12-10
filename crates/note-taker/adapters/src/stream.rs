@@ -13,7 +13,7 @@ struct ReportInput {
     from_seq: i64,
     to_seq: i64,
     #[serde(default)]
-    note_ids: Vec<i64>,
+    note_ids: Vec<String>,
     #[serde(default)]
     message: String,
 }
@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn a_report_call_becomes_a_report() {
-        let line = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"},{"type":"tool_use","name":"mcp__agent-communicator__report_batch","input":{"status":"ok","from_seq":3,"to_seq":7,"note_ids":[1,2],"message":"two notes"}}],"usage":{"input_tokens":10,"cache_read_input_tokens":100,"output_tokens":5}}}"#;
+        let line = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"},{"type":"tool_use","name":"mcp__agent-communicator__report_batch","input":{"status":"ok","from_seq":3,"to_seq":7,"note_ids":["01A","01B"],"message":"two notes"}}],"usage":{"input_tokens":10,"cache_read_input_tokens":100,"output_tokens":5}}}"#;
         let events = parse_line(line);
         assert_eq!(
             events[0],
@@ -121,7 +121,7 @@ mod tests {
                 status: ReportStatus::Ok,
                 from_seq: 3,
                 to_seq: 7,
-                note_ids: vec![1, 2],
+                note_ids: vec!["01A".to_owned(), "01B".to_owned()],
                 message: "two notes".to_owned()
             }),
             "report"

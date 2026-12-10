@@ -178,64 +178,16 @@ pub(crate) struct NoteDoc {
 /// The JSON Schema of a note, as pretty text.
 #[cfg(test)]
 pub(crate) fn schema_text() -> String {
-    let schema = schemars::schema_for!(NoteDoc);
+    let schema = schemars::generate::SchemaSettings::default()
+        .for_serialize()
+        .into_generator()
+        .into_root_schema_for::<NoteDoc>();
     let mut text = serde_json::to_string_pretty(&schema).unwrap_or_default();
     text.push('\n');
     text
 }
 
-const MS_PER_DAY: i64 = 86_400_000;
-
-/// Days since 1970-01-01 to a civil date.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(month <= 2), month, day)
-}
-
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = year - i64::from(month <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// Milliseconds since the Unix epoch as `2026-12-10T09:30:00.123Z`.
-pub(crate) fn iso(ms: i64) -> String {
-    let (year, month, day) = civil_from_days(ms.div_euclid(MS_PER_DAY));
-    let of_day = ms.rem_euclid(MS_PER_DAY);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        of_day / 3_600_000,
-        of_day / 60_000 % 60,
-        of_day / 1000 % 60,
-        of_day % 1000
-    )
-}
-
-/// The reverse of [`iso`].
-pub(crate) fn parse_iso(text: &str) -> Option<i64> {
-    let number = |from: usize, to: usize| text.get(from..to)?.parse::<i64>().ok();
-    if text.len() != 24 || !text.ends_with('Z') {
-        return None;
-    }
-    let days = days_from_civil(number(0, 4)?, number(5, 7)?, number(8, 10)?);
-    Some(
-        days * MS_PER_DAY
-            + number(11, 13)? * 3_600_000
-            + number(14, 16)? * 60_000
-            + number(17, 19)? * 1000
-            + number(20, 23)?,
-    )
-}
+use c::{iso, parse_iso};
 
 fn entity(e: &c::Entity) -> EntityDoc {
     EntityDoc {
@@ -364,28 +316,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn times_round_trip_through_iso() {
-        for ms in [0, 1_765_359_000_123, 951_782_400_000, 1_709_209_199_999] {
-            assert_eq!(parse_iso(&iso(ms)), Some(ms), "{ms}");
-        }
-        assert_eq!(iso(0), "1970-01-01T00:00:00.000Z", "epoch");
-        assert_eq!(iso(1_709_164_800_000), "2024-02-29T00:00:00.000Z", "leap day");
-        assert_eq!(parse_iso("nope"), None, "garbage");
-    }
-
-    #[test]
     fn the_schema_matches_the_contract_constant() {
         let made: serde_json::Value = serde_json::from_str(&schema_text()).unwrap();
         // Run the tests with UPDATE_NOTE_SCHEMA=1 to rewrite the file after a model change.
         if std::env::var_os("UPDATE_NOTE_SCHEMA").is_some() {
             std::fs::write(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../contract/src/note.schema.json"),
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../contract/src/note.schema.json"
+                ),
                 schema_text(),
             )
             .unwrap();
             return;
         }
         let published: serde_json::Value = serde_json::from_str(c::NOTE_SCHEMA).unwrap();
-        assert_eq!(made, published, "run the tests with UPDATE_NOTE_SCHEMA=1");
+        assert!(made == published, "run the tests with UPDATE_NOTE_SCHEMA=1");
     }
 }

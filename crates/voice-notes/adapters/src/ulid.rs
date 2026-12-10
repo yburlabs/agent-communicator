@@ -13,7 +13,7 @@ pub(crate) fn encode(ms: i64, random: u128) -> String {
         .rev()
         .map(|i| {
             let index = usize::try_from((value >> (5 * i)) & 31).unwrap_or(0);
-            char::from(ALPHABET[index])
+            ALPHABET.get(index).copied().map_or('0', char::from)
         })
         .collect()
 }
@@ -24,23 +24,30 @@ pub(crate) struct Generator {
     last: Mutex<(i64, u128)>,
 }
 
+/// The next time and random part: count up inside one millisecond, or when the clock went back.
+fn step(last: (i64, u128), now_ms: i64) -> (i64, u128) {
+    let random = if last.0 >= now_ms && last.1 < MASK_80 {
+        last.1 + 1
+    } else {
+        let mut bytes = [0_u8; 10];
+        if getrandom::fill(&mut bytes).is_err() {
+            bytes = [0; 10];
+        }
+        bytes
+            .iter()
+            .fold(0_u128, |acc, byte| (acc << 8) | u128::from(*byte))
+    };
+    (now_ms.max(last.0), random)
+}
+
 impl Generator {
     pub(crate) fn next(&self, now_ms: i64) -> String {
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        let random = if last.0 >= now_ms && last.1 < MASK_80 {
-            // The same millisecond, or a clock that went back: count up from the last id.
-            last.1 + 1
-        } else {
-            let mut bytes = [0_u8; 10];
-            if getrandom::fill(&mut bytes).is_err() {
-                bytes = [0; 10];
-            }
-            bytes
-                .iter()
-                .fold(0_u128, |acc, byte| (acc << 8) | u128::from(*byte))
+        let (ms, random) = {
+            let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+            let made = step(*last, now_ms);
+            *last = made;
+            made
         };
-        let ms = now_ms.max(last.0);
-        *last = (ms, random);
         encode(ms, random)
     }
 }

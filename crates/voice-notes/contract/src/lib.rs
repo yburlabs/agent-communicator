@@ -201,8 +201,8 @@ pub struct Patch {
     pub entities: Option<Vec<Entity>>,
     /// The new tags.
     pub tags: Option<Vec<String>>,
-    /// A new time. `Some(None)` clears it.
-    pub when: Option<Option<String>>,
+    /// A new time. An empty text clears it.
+    pub when: Option<String>,
     /// A new importance.
     pub importance: Option<u8>,
     /// A new confidence.
@@ -264,7 +264,7 @@ impl Patch {
             content.tags = v;
         }
         if let Some(v) = p.when {
-            content.when = v;
+            content.when = if v.trim().is_empty() { None } else { Some(v) };
         }
         if let Some(v) = p.importance {
             content.importance = v;
@@ -479,6 +479,98 @@ pub trait Notes: Send + Sync {
 /// The JSON Schema (2020-12) of a note as the MCP tools show it. A test in
 /// `voice-notes-adapters` checks that it matches the serde types.
 pub const NOTE_SCHEMA: &str = include_str!("note.schema.json");
+
+// Times: ISO 8601 text in UTC, which the JSON of a note uses.
+
+const MS_PER_DAY: i64 = 86_400_000;
+
+/// Days since 1970-01-01 to a civil date.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(month <= 2), month, day)
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Milliseconds since the Unix epoch as `2026-12-10T09:30:00.123Z`.
+#[must_use]
+pub fn iso(ms: i64) -> String {
+    let (year, month, day) = civil_from_days(ms.div_euclid(MS_PER_DAY));
+    let of_day = ms.rem_euclid(MS_PER_DAY);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        of_day / 3_600_000,
+        of_day / 60_000 % 60,
+        of_day / 1000 % 60,
+        of_day % 1000
+    )
+}
+
+/// The reverse of [`iso`].
+#[must_use]
+pub fn parse_iso(text: &str) -> Option<i64> {
+    let number = |from: usize, to: usize| text.get(from..to)?.parse::<i64>().ok();
+    if text.len() != 24 || !text.ends_with('Z') {
+        return None;
+    }
+    let days = days_from_civil(number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    Some(
+        days * MS_PER_DAY
+            + number(11, 13)? * 3_600_000
+            + number(14, 16)? * 60_000
+            + number(17, 19)? * 1000
+            + number(20, 23)?,
+    )
+}
+
+/// A day `YYYY-MM-DD` or a time as [`iso`] writes it, in milliseconds since the Unix epoch.
+/// A day means its first millisecond, in UTC.
+#[must_use]
+pub fn parse_when(text: &str) -> Option<i64> {
+    if text.len() == 10 {
+        let number = |from: usize, to: usize| text.get(from..to)?.parse::<i64>().ok();
+        let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+        let shaped = text.as_bytes().get(4) == Some(&b'-') && text.as_bytes().get(7) == Some(&b'-');
+        return ((1..=12).contains(&month) && (1..=31).contains(&day) && shaped)
+            .then(|| days_from_civil(year, month, day) * MS_PER_DAY);
+    }
+    parse_iso(text)
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::*;
+
+    #[test]
+    fn times_round_trip_through_iso() {
+        for ms in [0, 1_765_359_000_123, 951_782_400_000, 1_709_209_199_999] {
+            assert_eq!(parse_iso(&iso(ms)), Some(ms), "{ms}");
+        }
+        assert_eq!(iso(0), "1970-01-01T00:00:00.000Z", "epoch");
+        assert_eq!(
+            iso(1_709_164_800_000),
+            "2024-02-29T00:00:00.000Z",
+            "leap day"
+        );
+        assert_eq!(parse_iso("nope"), None, "garbage");
+        assert_eq!(parse_when("2024-02-29"), Some(1_709_164_800_000), "a day");
+        assert_eq!(parse_when("2024-13-01"), None, "bad month");
+    }
+}
 
 #[cfg(test)]
 mod tests {
