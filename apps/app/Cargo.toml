@@ -20,6 +20,8 @@ name = "it"
 path = "tests/it/main.rs"
 
 [dependencies]
+agent-gateway = { path = "../../crates/agent-gateway/core", version = "0.1.0" }
+agent-gateway-adapters = { path = "../../crates/agent-gateway/adapters", version = "0.1.0" }
 button-look = { path = "../../crates/button-look/core", version = "0.1.0" }
 button-look-adapters = { path = "../../crates/button-look/adapters", version = "0.1.0" }
 button-look-contract = { path = "../../crates/button-look/contract", version = "0.1.0" }
@@ -29,9 +31,13 @@ dictation-contract = { path = "../../crates/dictation/contract", version = "0.1.
 transcript-journal = { path = "../../crates/transcript-journal/core", version = "0.1.0" }
 transcript-journal-adapters = { path = "../../crates/transcript-journal/adapters", version = "0.1.0" }
 transcript-journal-contract = { path = "../../crates/transcript-journal/contract", version = "0.1.0" }
+voice-notes = { path = "../../crates/voice-notes/core", version = "0.1.0" }
+voice-notes-adapters = { path = "../../crates/voice-notes/adapters", version = "0.1.0" }
+voice-notes-contract = { path = "../../crates/voice-notes/contract", version = "0.1.0" }
 
 [dev-dependencies]
 libtest-mimic = "0.8.2"
+tempfile = "3.27.0"
 
 [lints]
 workspace = true
