@@ -39,6 +39,19 @@ To ask for the permissions again, run
 `tccutil reset Microphone com.yburlabs.agent-communicator.dev` and
 `tccutil reset AudioCapture com.yburlabs.agent-communicator.dev`.
 
+## Agents
+
+The app is also an MCP server: `agent-communicator mcp` serves the journal
+and the notes on stdin and stdout. The `voice-notes` skill tells agents how
+to use the tools. The server reads the data folder of its own app.
+
+To register the dev app in Claude Code, run this command:
+
+```sh
+app="$HOME/Applications/AgentCommunicator Dev.app/Contents/MacOS"
+claude mcp add agent-communicator-dev -- "$app/agent-communicator" mcp
+```
+
 ## Tests
 
 - `mise run check:test` uses fake audio and a fake engine.

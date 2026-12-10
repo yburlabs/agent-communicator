@@ -5,6 +5,7 @@
 //! [`run_with`].
 
 mod looks;
+mod mcp;
 mod voice;
 
 use std::io::Write as _;
@@ -75,6 +76,8 @@ pub fn run() -> ExitCode {
 /// - No arguments: show the floating button, with a new look from the
 ///   ledger at launch and on each click, until the user quits. If another
 ///   copy holds the ledger, bring that copy forward and end at once.
+/// - `mcp`: serve the journal and the notes to an agent as an MCP server on
+///   stdin and stdout. It does not open the ledger or show a panel.
 /// - `--trace`: the same, and print each hover, click and look serial to
 ///   stderr.
 /// - `--self-test`: drive the real panel with synthetic mouse events and
@@ -90,6 +93,7 @@ pub fn run_with(args: &[String], ledgers: &dyn Ledgers) -> ExitCode {
     let result = match args {
         [] => show_button(ledgers, false),
         [flag] if flag == "--trace" => show_button(ledgers, true),
+        [command] if command == "mcp" => mcp::serve(&ledgers.app_id()).map(|()| Vec::new()),
         [flag] if flag == "--self-test" => self_test(true),
         [flag, mode] if flag == "--self-test" && mode == "--invisible" => self_test(false),
         [flag, dir] if flag == "--snapshot" => {
@@ -104,7 +108,7 @@ pub fn run_with(args: &[String], ledgers: &dyn Ledgers) -> ExitCode {
             })
         }
         _ => Err(
-            "usage: agent-communicator [--trace | --self-test [--invisible] | --snapshot <dir> [--serials A..B]]"
+            "usage: agent-communicator [mcp | --trace | --self-test [--invisible] | --snapshot <dir> [--serials A..B]]"
                 .to_owned(),
         ),
     };
