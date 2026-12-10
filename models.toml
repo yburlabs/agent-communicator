@@ -1,4 +1,5 @@
-# The speech models that app:bundle puts in Contents/Resources/models/.
+# The speech models for the app. The PR that adds the asr-worker also makes
+# app:bundle copy each model to Contents/Resources/models/ and check its sha256.
 # `rev` is the tinyasr commit that holds the file: the repo has no tags. To
 # update a model, change rev, sha256 and size in one pull request.
 
