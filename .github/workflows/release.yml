@@ -1,11 +1,16 @@
 name: release
 
-# Push a tag v<workspace version>, or run it by hand on a branch: it then
-# makes the tag v<workspace version> at that commit.
+# Push a tag v<major>.<minor>.<patch> on main, or run it by hand on main with
+# a version: it then makes that tag. The tag is the app version.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "The app version, such as 0.2.0"
+        required: true
+        type: string
 
 permissions: {}
 
@@ -39,6 +44,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
           DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
           DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
           DEVELOPER_ID_IDENTITY: ${{ secrets.DEVELOPER_ID_IDENTITY }}
@@ -59,9 +65,9 @@ jobs:
             echo "::error::Put the public Sparkle EdDSA key in SUPublicEDKey in apps/app/Info.plist."
             exit 1
           fi
-          tag="v$(./bin/mise exec -- cargo pkgid -p app | sed 's/.*[#@]//')"
-          if [ "$EVENT" = push ] && [ "$REF_NAME" != "$tag" ]; then
-            echo "::error::The tag $REF_NAME differs from the workspace version tag $tag."
+          if [ "$EVENT" = push ]; then tag=$REF_NAME; else tag="v$INPUT_VERSION"; fi
+          if ! printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::$tag is not a version tag such as v0.2.0."
             exit 1
           fi
           if [ "$EVENT" = workflow_dispatch ] && [ "$REF_NAME" != main ]; then
@@ -73,11 +79,13 @@ jobs:
           if [ -n "$latest" ]; then
             highest=$(printf '%s\n%s\n' "$latest" "$tag" | sort -V | tail -n 1)
             if [ "$latest" = "$tag" ] || [ "$highest" != "$tag" ]; then
-              echo "::error::$tag is not higher than the latest release $latest. Raise the workspace version."
+              echo "::error::$tag is not higher than the latest release $latest. Use a higher version."
               exit 1
             fi
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          # app:bundle writes this version into the app.
+          echo "APP_VERSION=${tag#v}" >> "$GITHUB_ENV"
       - name: Import the Developer ID certificate into a temporary keychain
         env:
           DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}

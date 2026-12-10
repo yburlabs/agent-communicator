@@ -28,15 +28,11 @@ Create a module only with the `new-module` skill, never by hand.
 - To test the app on this Mac, run `mise run app:install`. It runs
   `app:bundle` and copies `target/release/AgentCommunicator.app` to
   `/Applications`.
-- The workspace version in the root `Cargo.toml` is the app version.
-  `app:bundle` writes it to `CFBundleShortVersionString` and
-  `CFBundleVersion`.
-- To release, raise the workspace version in a pull request. After the
-  merge, push the tag `v<version>` on `main`.
-- The `release` workflow signs, notarizes and staples the app and the DMG.
-  It then publishes the DMG and `appcast.xml` as a GitHub release.
-- Never reuse a version: Sparkle offers an update only for a higher
-  `CFBundleVersion`.
+- If the user asks to release the app, read
+  `.claude/skills/release/SKILL.md` and follow it. The user can also type
+  `/release`. Release only when the user asks: a tag push publishes the app.
+- The release tag `v<version>` is the app version. The workspace version
+  in the root `Cargo.toml` is only the version of local builds.
 
 ## Done means checked
 
