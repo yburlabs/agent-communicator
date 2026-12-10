@@ -201,7 +201,8 @@ description = "Build the app bundle with its icon and Sparkle, and sign it: a re
 # it has its own ledger and Sparkle settings, and it has no appcast, so it
 # never updates. A dev build never touches the user's release copy.
 # Sparkle's code is signed inside out, as its docs say: --deep signs wrongly.
-# No entitlements: the app is not sandboxed, and Sparkle needs none then.
+# The app is not sandboxed, so Sparkle needs no entitlements. The app itself
+# gets audio-input from apps/app/app.entitlements: the hardened runtime blocks the microphone without it.
 run = '''
 set -eu
 if [ -n "${DEVELOPER_ID_IDENTITY:-}" ]; then
@@ -248,7 +249,7 @@ sign --preserve-metadata=entitlements "$sparkle/Versions/B/XPCServices/Downloade
 sign "$sparkle/Versions/B/Autoupdate"
 sign "$sparkle/Versions/B/Updater.app"
 sign "$sparkle"
-sign "$bundle"
+sign --entitlements apps/app/app.entitlements "$bundle"
 codesign --verify --deep --strict "$bundle"
 echo "$bundle $version"
 '''

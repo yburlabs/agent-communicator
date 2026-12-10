@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 description = "The domain and use cases of the button-look module"
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 description = "The composition root: builds the adapters and runs the product"
+license.workspace = true
 publish.workspace = true
 
 # The bundle runs this name: CFBundleExecutable in Info.plist.
