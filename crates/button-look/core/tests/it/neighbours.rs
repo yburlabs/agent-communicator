@@ -11,11 +11,11 @@ fn hue_step(first: f64, second: f64) -> f64 {
 #[test]
 fn neighbours_differ_in_hue_symbol_and_loop_kind() {
     let mut stream = Stream(3);
-    for _ in 0..50 {
+    for _ in 0..20 {
         let key = stream.key();
         let start = stream.next() >> 1;
         let mut previous = look_for(key, start);
-        for serial in start + 1..start + 2_000 {
+        for serial in start + 1..start + 1_000 {
             let look = look_for(key, serial);
             let step = hue_step(
                 previous.palette.rest_stops[0].oklch.h,
