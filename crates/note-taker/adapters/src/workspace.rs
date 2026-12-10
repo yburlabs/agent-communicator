@@ -40,7 +40,7 @@ pub fn prepare(folder: &Path, app: &Path) -> Result<Workspace, NoteTakerError> {
     fs::create_dir_all(&cwd).map_err(|e| io(&cwd, &e))?;
     let mcp_config = folder.join("mcp.json");
     let config = json!({
-        "mcpServers": { SERVER_NAME: { "command": app, "args": ["mcp"] } }
+        "mcpServers": { SERVER_NAME: { "command": app, "args": ["mcp", "--note-taker"] } }
     });
     fs::write(&mcp_config, config.to_string()).map_err(|e| io(&mcp_config, &e))?;
     let prompt = folder.join("prompt.txt");

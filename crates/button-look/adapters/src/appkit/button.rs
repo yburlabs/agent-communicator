@@ -50,6 +50,7 @@ use super::geometry::{
     GLASS_INSET, GLASS_SIDE, PANEL_SIDE, dragged_origin, is_drag, resting_origin,
 };
 use super::menu::{add_check_for_updates, context_menu};
+use super::notes_menu::{self, NotesMenu, NotesTarget, add_items};
 use super::render::{
     Burst, LoopTargets, animation_keys, aura_layer, burst, burst_size, end_symbol_effects,
     fade_opacity, gradient_layer, jump_to, ns_color, paint_aura, paint_gradient, paint_shadow,
@@ -57,7 +58,7 @@ use super::render::{
     stop_loops_from_shown,
 };
 use super::style::{SYMBOL_POINT_SIZE, burst_shape};
-use super::toggle_menu::{ToggleMenu, ToggleTarget, add_item, target};
+use super::toggle_menu::{self, ToggleMenu, ToggleTarget, add_item};
 use super::trace;
 use super::updater::Updates;
 
@@ -153,6 +154,8 @@ struct Ivars {
     level_timer: RefCell<Option<Retained<NSTimer>>>,
     /// The targets of the on/off items in the menu. The items hold them weakly.
     toggle_targets: RefCell<Vec<Retained<ToggleTarget>>>,
+    /// The target of the notes items in the menu. The items hold it weakly.
+    notes_target: RefCell<Option<Retained<NotesTarget>>>,
     /// What assistive apps call the current symbol.
     symbol_name: RefCell<String>,
     press: Cell<Option<Press>>,
@@ -362,6 +365,7 @@ impl ButtonView {
             level_source: LevelHook::default(),
             level_timer: RefCell::new(None),
             toggle_targets: RefCell::new(Vec::new()),
+            notes_target: RefCell::new(None),
             symbol_name: RefCell::new(String::new()),
             press: Cell::new(None),
             reduce_motion: Cell::new(None),
@@ -1275,11 +1279,22 @@ impl FloatingButton {
     /// Puts an on/off item with a check mark at the top of the right-click menu.
     pub fn add_toggle_menu(&self, toggle: ToggleMenu) {
         let mtm = self.view.mtm();
-        let target = target(mtm, toggle);
+        let target = toggle_menu::target(mtm, toggle);
         if let Some(menu) = self.view.menu() {
             add_item(mtm, &menu, &target);
         }
         self.view.ivars().toggle_targets.borrow_mut().push(target);
+    }
+
+    /// Puts the notes switch, its status line and a separator at the top of
+    /// the right-click menu.
+    pub fn add_notes_menu(&self, notes: NotesMenu) {
+        let mtm = self.view.mtm();
+        let target = notes_menu::target(mtm, notes);
+        if let Some(menu) = self.view.menu() {
+            add_items(mtm, &menu, &target);
+        }
+        self.view.ivars().notes_target.replace(Some(target));
     }
 
     /// Gives the titles of the right-click menu items, top to bottom. Menu

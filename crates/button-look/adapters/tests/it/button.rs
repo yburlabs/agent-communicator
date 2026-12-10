@@ -35,6 +35,10 @@ pub(crate) fn trials() -> Vec<Trial> {
             toggle_item_flips_its_switch,
         ),
         trial(
+            "button::notes_item_shows_status_and_asks_before_it_turns_on",
+            notes_item_shows_status_and_asks_before_it_turns_on,
+        ),
+        trial(
             "button::reduce_motion_only_crossfades",
             reduce_motion_only_crossfades,
         ),
@@ -333,6 +337,40 @@ fn toggle_item_flips_its_switch() -> Result<(), String> {
     check(on.get(), "a click turns the switch on")?;
     button.choose_menu_item(0);
     check(!on.get(), "a second click turns it off")
+}
+
+fn notes_item_shows_status_and_asks_before_it_turns_on() -> Result<(), String> {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use button_look_adapters::appkit::{NotesMenu, NotesStatus};
+
+    let button = button()?;
+    let calls: Rc<Cell<Option<bool>>> = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&calls);
+    button.add_notes_menu(NotesMenu {
+        title: "Notes".to_owned(),
+        consent_text: "Agree?".to_owned(),
+        agree: "Yes".to_owned(),
+        cancel: "No".to_owned(),
+        status: Box::new(|| NotesStatus {
+            on: false,
+            needs_consent: false,
+            line: "paused".to_owned(),
+        }),
+        set: Box::new(move |on| seen.set(Some(on))),
+    });
+    let titles = button.menu_titles();
+    check(
+        titles.first().map(String::as_str) == Some("Notes")
+            && titles.get(1).map(String::as_str) == Some("paused"),
+        &format!("the menu starts with the switch and its status: {titles:?}"),
+    )?;
+    button.choose_menu_item(0);
+    check(
+        calls.get() == Some(true),
+        "a click with no consent to ask turns the switch on",
+    )
 }
 
 fn right_click_has_a_menu() -> Result<(), String> {

@@ -5,8 +5,10 @@
 //! `report_batch`, and the app reads that call from the event stream.
 
 mod runner;
+mod store;
 mod stream;
 mod workspace;
 
 pub use runner::{ClaudeCode, RunnerConfig};
+pub use store::{load_switch, save_switch};
 pub use workspace::{Workspace, prepare};

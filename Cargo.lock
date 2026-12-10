@@ -119,6 +119,9 @@ dependencies = [
  "dictation-adapters",
  "dictation-contract",
  "libtest-mimic",
+ "note-taker",
+ "note-taker-adapters",
+ "note-taker-contract",
  "tempfile",
  "transcript-journal",
  "transcript-journal-adapters",
@@ -911,6 +914,7 @@ dependencies = [
 name = "note-taker-adapters"
 version = "0.1.0"
 dependencies = [
+ "note-taker",
  "note-taker-contract",
  "serde",
  "serde_json",

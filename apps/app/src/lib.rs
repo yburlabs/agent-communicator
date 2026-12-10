@@ -6,8 +6,10 @@
 
 mod looks;
 mod mcp;
+mod notes_agent;
 mod voice;
 
+use agent_gateway_adapters::Mode;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -80,6 +82,7 @@ pub fn run() -> ExitCode {
 ///   copy holds the ledger, bring that copy forward and end at once.
 /// - `mcp`: serve the journal and the notes to an agent as an MCP server on
 ///   stdin and stdout. It does not open the ledger or show a panel.
+/// - `mcp --note-taker`: the same, with only the tools of the note taker.
 /// - `--trace`: the same, and print each hover, click and look serial to
 ///   stderr.
 /// - `--self-test`: drive the real panel with synthetic mouse events and
@@ -95,7 +98,12 @@ pub fn run_with(args: &[String], ledgers: &dyn Ledgers) -> ExitCode {
     let result = match args {
         [] => show_button(ledgers, false),
         [flag] if flag == "--trace" => show_button(ledgers, true),
-        [command] if command == "mcp" => mcp::serve(&ledgers.app_id()).map(|()| Vec::new()),
+        [command] if command == "mcp" => {
+            mcp::serve(&ledgers.app_id(), Mode::Full).map(|()| Vec::new())
+        }
+        [command, mode] if command == "mcp" && mode == "--note-taker" => {
+            mcp::serve(&ledgers.app_id(), Mode::NoteTaker).map(|()| Vec::new())
+        }
         [flag] if flag == "--self-test" => self_test(true),
         [flag, mode] if flag == "--self-test" && mode == "--invisible" => self_test(false),
         [flag, dir] if flag == "--snapshot" => {
@@ -110,7 +118,7 @@ pub fn run_with(args: &[String], ledgers: &dyn Ledgers) -> ExitCode {
             })
         }
         _ => Err(
-            "usage: agent-communicator [mcp | --trace | --self-test [--invisible] | --snapshot <dir> [--serials A..B]]"
+            "usage: agent-communicator [mcp [--note-taker] | --trace | --self-test [--invisible] | --snapshot <dir> [--serials A..B]]"
                 .to_owned(),
         ),
     };
@@ -130,34 +138,45 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         return Ok(Vec::new());
     }
     let voice = open_voice(&ledgers.app_id());
+    let notes = open_notes(&ledgers.app_id());
     let setup: Box<dyn FnOnce(&appkit::FloatingButton)> = Box::new(move |button| {
-        let Some(voice) = voice else { return };
-        let starter = Rc::clone(&voice.voice);
-        button.set_on_listening(Box::new(move |listening| {
-            if listening {
-                starter.start();
-            } else {
-                starter.stop();
-            }
-        }));
-        let level = Rc::clone(&voice.voice);
-        button.set_level_source(Box::new(move || level.take_level()));
-        let flag = Arc::clone(&voice.bluetooth);
-        let file = voice.bluetooth_file;
-        button.add_toggle_menu(appkit::ToggleMenu {
-            title: BLUETOOTH_TITLE.to_owned(),
-            tooltip: BLUETOOTH_TOOLTIP.to_owned(),
-            is_on: Box::new({
-                let flag = Arc::clone(&flag);
-                move || flag.load(Ordering::Acquire)
-            }),
-            set: Box::new(move |on| {
-                flag.store(on, Ordering::Release);
-                save_flag(&file, on);
-            }),
-        });
+        // Each item goes to the top of the menu, so the last one added is first.
+        if let Some(voice) = voice {
+            wire_voice(button, voice);
+        }
+        if let Some(notes) = notes {
+            button.add_notes_menu(notes_agent::menu(&notes));
+        }
     });
     appkit::run_with_setup(Box::new(LedgerLooks::new(ledger)), trace, setup).map(|()| Vec::new())
+}
+
+/// Connects the button to voice input: the click, the level and the Bluetooth item.
+fn wire_voice(button: &appkit::FloatingButton, voice: VoiceParts) {
+    let starter = Rc::clone(&voice.voice);
+    button.set_on_listening(Box::new(move |listening| {
+        if listening {
+            starter.start();
+        } else {
+            starter.stop();
+        }
+    }));
+    let level = Rc::clone(&voice.voice);
+    button.set_level_source(Box::new(move || level.take_level()));
+    let flag = Arc::clone(&voice.bluetooth);
+    let file = voice.bluetooth_file;
+    button.add_toggle_menu(appkit::ToggleMenu {
+        title: BLUETOOTH_TITLE.to_owned(),
+        tooltip: BLUETOOTH_TOOLTIP.to_owned(),
+        is_on: Box::new({
+            let flag = Arc::clone(&flag);
+            move || flag.load(Ordering::Acquire)
+        }),
+        set: Box::new(move |on| {
+            flag.store(on, Ordering::Release);
+            save_flag(&file, on);
+        }),
+    });
 }
 
 /// The menu item that lets the app open the microphone of a Bluetooth headset.
@@ -190,6 +209,18 @@ fn save_flag(file: &Path, on: bool) {
     };
     if let Err(error) = result {
         looks::log(&format!("{}: {error}", file.display()));
+    }
+}
+
+/// Opens the note taker. Without it the button still works, so a failure only logs.
+fn open_notes(app_id: &str) -> Option<Rc<notes_agent::NoteAgent>> {
+    let opened = Locations::bundle(app_id).and_then(|places| notes_agent::open(&places.data_dir));
+    match opened {
+        Ok(agent) => Some(Rc::new(agent)),
+        Err(error) => {
+            looks::log(&format!("notes are off: {error}"));
+            None
+        }
     }
 }
 
