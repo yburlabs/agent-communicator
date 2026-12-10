@@ -78,6 +78,15 @@ pub struct BatchReport {
     pub message: String,
 }
 
+/// How the writes of one batch ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Writes {
+    /// The calls that the server accepted.
+    pub done: u32,
+    /// The calls that the server refused.
+    pub refused: u32,
+}
+
 /// What happens in a running session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionEvent {
@@ -89,6 +98,11 @@ pub enum SessionEvent {
         error: String,
         /// How long the agent waits, in milliseconds.
         delay_ms: u64,
+    },
+    /// A note write ended: `write_note`, `update_note` or `link_notes`.
+    Write {
+        /// True if the server refused the call.
+        refused: bool,
     },
     /// The context of the agent grew. The app starts a new run when it is large.
     Usage {

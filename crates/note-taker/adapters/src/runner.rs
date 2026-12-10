@@ -1,6 +1,7 @@
 //! Starts `claude` and talks to it.
 
 use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -14,7 +15,7 @@ use note_taker_contract::{
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::stream::{REPORT_TOOL, parse_line};
+use crate::stream::{Parser, REPORT_TOOL};
 use crate::workspace::{SERVER_NAME, Workspace};
 
 /// The tools that the agent may call: read turns, write notes, report. It
@@ -50,6 +51,9 @@ pub struct RunnerConfig {
     pub workspace: Workspace,
     /// The model name.
     pub model: String,
+    /// A file that gets every output line of the agent, for a dev build. It
+    /// keeps the last 256 KiB or so, in 2 files. `None` writes no log.
+    pub log: Option<PathBuf>,
 }
 
 /// The agent program, Claude Code.
@@ -191,7 +195,8 @@ impl NoteTaker for ClaudeCode {
             reason: "no stdin".to_owned(),
         })?;
         let (sender, events) = mpsc::channel();
-        thread::spawn(move || pump(stdout, &sender));
+        let log = self.config.log.clone();
+        thread::spawn(move || pump(stdout, &sender, log.as_deref()));
         Ok(Box::new(Session {
             child,
             stdin: Some(stdin),
@@ -200,10 +205,30 @@ impl NoteTaker for ClaudeCode {
     }
 }
 
+/// The size at which the log moves to `<name>.1` and starts again.
+const LOG_LIMIT: u64 = 128 * 1024;
+
+/// Open the log for appending. An old log moves aside when it is large.
+fn open_log(path: &Path) -> Option<File> {
+    if fs::metadata(path).is_ok_and(|m| m.len() > LOG_LIMIT) {
+        let mut old = path.as_os_str().to_owned();
+        old.push(".1");
+        // A failed move only lets the log grow.
+        let _moved = fs::rename(path, old);
+    }
+    OpenOptions::new().create(true).append(true).open(path).ok()
+}
+
 /// Turn the output lines into events until the output ends or nobody listens.
-fn pump(stdout: ChildStdout, sender: &Sender<SessionEvent>) {
+fn pump(stdout: ChildStdout, sender: &Sender<SessionEvent>, log: Option<&Path>) {
+    let mut log = log.and_then(open_log);
+    let mut parser = Parser::default();
     for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-        for event in parse_line(&line) {
+        if let Some(file) = log.as_mut() {
+            // A full disk must not stop the agent.
+            let _written = writeln!(file, "{line}");
+        }
+        for event in parser.line(&line) {
             if sender.send(event).is_err() {
                 return;
             }
@@ -265,7 +290,6 @@ impl Drop for Session {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
     use note_taker_contract::{BatchReport, ReportStatus};
@@ -283,6 +307,7 @@ mod tests {
                 prompt: dir.join("prompt.md"),
             },
             model: "haiku".to_owned(),
+            log: None,
         }
     }
 
@@ -433,6 +458,31 @@ mod tests {
                 SessionEvent::Exited { .. }
             ),
             "ended"
+        );
+    }
+
+    #[test]
+    fn the_log_keeps_each_output_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("claude");
+        script(
+            &program,
+            &format!("while read -r line; do echo '{REPORT_LINE}'; done"),
+        );
+        let log = dir.path().join("stream.log");
+        let mut logged = config(dir.path(), Some(program));
+        logged.log = Some(log.clone());
+        let mut session = ClaudeCode::new(logged).start().unwrap();
+        session.submit("go").unwrap();
+        assert!(matches!(
+            session.wait(Duration::from_secs(5)),
+            SessionEvent::Report(_)
+        ));
+        session.stop();
+        assert_eq!(
+            fs::read_to_string(log).unwrap().trim_end(),
+            REPORT_LINE,
+            "the line"
         );
     }
 

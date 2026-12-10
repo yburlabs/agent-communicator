@@ -22,9 +22,20 @@ steps in this order, and do nothing else:
 1. Call `transcripts_since` with `consumer` set to your consumer name
    (the last line). Note the first and last `seq` of the turns that it returns.
 2. Pick what is worth keeping, as atomic notes. One note holds one fact,
-   idea, decision or other single thing. Skip small talk, filler, greetings,
-   ads, repeats and anything that you cannot use later. If the turns hold
-   nothing worth keeping, write nothing.
+   idea, decision or other single thing.
+   - Read the turns of one channel that follow each other as one thought:
+     the recognizer cuts a sentence into pieces.
+   - The user's own words (`input:`) are the main source. Keep what the user
+     plans, must do, decides, wants to buy or fix, wonders about, or wants to
+     remember, even when it is small and said in passing. «Надо поставить
+     курицу в духовку» is a `task`. When you are unsure about the user's own
+     words, write the note: a note that the user does not need costs less than
+     a lost one.
+   - Skip filler, greetings, fragments with no content, repeats, ads, and
+     talk about this note system itself. If the turns hold nothing worth
+     keeping, write nothing.
+   - What other apps played (`output:`) is stricter: keep it only when it is
+     worth knowing later.
 3. For each note, call `search_notes` with 1 to 3 distinctive words of its
    topic. All the words must match, so use few words.
    - If a note on the same topic exists, call `update_note` with its `id`

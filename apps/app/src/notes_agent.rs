@@ -20,6 +20,7 @@ use note_taker::{
 use note_taker_adapters::{ClaudeCode, RunnerConfig, load_switch, prepare, save_switch};
 use note_taker_contract::{
     AgentState, Availability, CONSUMER, NoteTaker, NoteTakerSession, PauseReason, SessionEvent,
+    Writes,
 };
 use transcript_journal_adapters::SqliteJournal;
 use transcript_journal_contract::{Cursor, Journal};
@@ -66,6 +67,8 @@ struct Batch {
     first: i64,
     last: i64,
     deadline_ms: u64,
+    /// How the note writes of this batch ended.
+    writes: Writes,
 }
 
 struct Run {
@@ -198,6 +201,16 @@ impl Agent {
         match run.session.wait(tick) {
             SessionEvent::Quiet => {}
             SessionEvent::Usage { tokens } => run.tokens = tokens,
+            SessionEvent::Write { refused } => {
+                if let Some(batch) = self.batch.as_mut() {
+                    let count = if refused {
+                        &mut batch.writes.refused
+                    } else {
+                        &mut batch.writes.done
+                    };
+                    *count = count.saturating_add(1);
+                }
+            }
             SessionEvent::Report(report) => self.report(now, &report),
             SessionEvent::Retry { error, delay_ms } => {
                 if matches!(error.as_str(), "rate_limit" | "overloaded") {
@@ -217,7 +230,7 @@ impl Agent {
         let Some(batch) = self.batch.take() else {
             return;
         };
-        match accept(report, batch.first, batch.last) {
+        match accept(report, batch.first, batch.last, batch.writes) {
             Ok(upto) => {
                 if let Err(error) = self.ports.journal.ack(CONSUMER, Cursor(upto)) {
                     self.fail(now, &error.to_string());
@@ -284,6 +297,7 @@ impl Agent {
                     first,
                     last,
                     deadline_ms: now.saturating_add(BATCH_TIMEOUT_MS),
+                    writes: Writes::default(),
                 });
             }
             Err(error) => self.fail(now, &error.to_string()),
@@ -451,6 +465,11 @@ pub(crate) fn open(data_dir: &Path) -> Result<NoteAgent, String> {
         path,
         workspace,
         model: "haiku".to_owned(),
+        // The dev app keeps the stream of the agent, to find out why a batch wrote nothing.
+        log: data_dir
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().ends_with(".dev"))
+            .then(|| folder.join("stream.log")),
     });
     let switch_file = folder.join("switch.json");
     let switch = load_switch(&switch_file);
@@ -632,6 +651,27 @@ mod tests {
             assert_eq!(script(&rig.script).starts, 0, "claude never starts");
             assert_eq!(rig.state(), AgentState::Off, "off");
         }
+    }
+
+    #[test]
+    fn a_batch_with_only_refused_writes_keeps_its_turns() {
+        let mut rig = Rig::new(on());
+        rig.agent.step();
+        rig.turns(3);
+        rig.agent.step();
+        rig.advance(150);
+        rig.agent.step();
+        {
+            let mut script = script(&rig.script);
+            script
+                .events
+                .push_back(SessionEvent::Write { refused: true });
+            script.events.push_back(report(ReportStatus::Ok, 1, 3));
+        };
+        rig.agent.step();
+        rig.agent.step();
+        assert_eq!(rig.cursor(), 0, "the turns wait for the next try");
+        assert_eq!(rig.agent.failures, 1, "the refusal counts as a failure");
     }
 
     #[test]
