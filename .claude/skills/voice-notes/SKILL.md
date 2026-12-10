@@ -20,6 +20,7 @@ It never holds audio.
 
 A turn has a `channel`. `input:<device>` is what the user said.
 `output:system` is what the Mac played, such as the other side of a call.
+`output:<bundle id>` is what one app played, such as `us.zoom.xos` for Zoom.
 
 ## Write a note
 
@@ -34,12 +35,23 @@ tells you what to fix.
 | `body` | 1 to 5 sentences, at most 800 characters |
 | `from_seq`, `to_seq` | The first and last turn the note comes from. Both must exist. |
 
-- Call `list_categories` first. Use an existing category when one fits.
+- Call `search_notes` first. If a note on the topic exists, call
+  `update_note` instead of writing a duplicate.
+- Call `list_categories`. Use an existing category when one fits.
 - Write the note in the language of the turns.
 - Keep what the user decided or asked for. Do not copy filler words.
+
+## Change and link notes
+
+- `update_note` takes the `id` of a note and every field of `write_note`.
+  It replaces the content, and the same template check applies.
+- `link_notes` takes `from_id`, `to_id` and an optional `relation` of one
+  short line, such as `from` or `contradicts`. A repeat call changes the
+  relation.
 
 ## Find notes
 
 - `list_notes` returns the newest notes, for one category if you give it.
 - `search_notes` searches title, body and tags. The last word matches by prefix.
-- `read_note` returns one note by `id`.
+- `read_note` returns one note by `id`, with its `links` in both
+  directions. `out` is a link from the note. `in` is a link to it.
