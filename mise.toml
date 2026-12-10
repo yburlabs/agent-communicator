@@ -222,8 +222,10 @@ depends = ["models:fetch"]
 # is the workspace version. Sparkle compares CFBundleVersion.
 # DEVELOPER_ID_IDENTITY picks the signing identity and the build kind. Set, as
 # in the release workflow, it builds target/release/AgentCommunicator.app with
-# the release bundle id. Unset, it signs ad hoc and builds
-# target/release/AgentCommunicator Dev.app: the bundle id ends in .dev, so
+# the release bundle id. Unset, it builds
+# target/release/AgentCommunicator Dev.app and signs it with the first Apple
+# Development identity (DEV_IDENTITY overrides the pick), or ad hoc if there
+# is none. The bundle id ends in .dev, so
 # it has its own ledger and Sparkle settings, and it has no appcast, so it
 # never updates. A dev build never touches the user's release copy.
 # Sparkle's code is signed inside out, as its docs say: --deep signs wrongly.
@@ -272,12 +274,19 @@ mkdir -p "$bundle/Contents/Resources/models"
 cp target/models/* "$bundle/Contents/Resources/models/"
 sparkle="$bundle/Contents/Frameworks/Sparkle.framework"
 ditto "$(./bin/mise where github:sparkle-project/Sparkle)/Sparkle.framework" "$sparkle"
-identity="${DEVELOPER_ID_IDENTITY:--}"
-# Notarization needs the hardened runtime and a secure timestamp. An ad hoc
-# build gets neither: the runtime's library check rejects an ad hoc
-# Sparkle.framework, as it has no team id.
-flags="--options=runtime --timestamp"
-if [ "$identity" = - ]; then flags=--timestamp=none; fi
+identity="${DEVELOPER_ID_IDENTITY:-}"
+if [ -z "$identity" ]; then
+  # An Apple Development identity gives the dev app a designated requirement
+  # of the bundle id plus the team, so macOS keeps the microphone and audio
+  # grants across rebuilds. An ad hoc signature pins the cdhash, so macOS asks
+  # again after each build. With no identity, as on the CI runner, it signs ad hoc.
+  identity="${DEV_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)}"
+  identity="${identity:--}"
+fi
+# Notarization needs the hardened runtime and a secure timestamp. A dev build
+# gets neither: the runtime's library check rejects Sparkle.framework when it
+# has no Developer ID team.
+if [ -n "${DEVELOPER_ID_IDENTITY:-}" ]; then flags="--options=runtime --timestamp"; else flags=--timestamp=none; fi
 # $flags splits into its words on purpose.
 sign() { codesign --force $flags --sign "$identity" "$@"; }
 sign "$sparkle/Versions/B/XPCServices/Installer.xpc"
