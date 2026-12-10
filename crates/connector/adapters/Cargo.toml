@@ -1,0 +1,20 @@
+[package]
+name = "connector-adapters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The I/O of the connector module: trait implementations"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+connector = { path = "../core", version = "0.1.0" }
+connector-contract = { path = "../contract", version = "0.1.0" }
+serde_json = "1.0.157"
+zip = { version = "9.9", default-features = false }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

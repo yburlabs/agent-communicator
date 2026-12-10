@@ -4,6 +4,7 @@
 //! [`run`] starts the app and its event loop. [`snapshot()`] draws the
 //! button states to PNG files with no screen.
 
+mod action_menu;
 mod aurora;
 mod button;
 mod figure;
@@ -18,6 +19,7 @@ mod toggle_menu;
 mod trace;
 mod updater;
 
+pub use action_menu::{ActionItem, ActionMenu};
 pub use button::FloatingButton;
 use button_look_contract::ButtonLook;
 pub use notes_menu::{NotesMenu, NotesStatus};

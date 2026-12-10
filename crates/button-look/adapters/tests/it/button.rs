@@ -35,6 +35,10 @@ pub(crate) fn trials() -> Vec<Trial> {
             toggle_item_flips_its_switch,
         ),
         trial(
+            "button::action_menu_is_a_submenu_with_its_items",
+            action_menu_is_a_submenu_with_its_items,
+        ),
+        trial(
             "button::notes_item_shows_status_and_asks_before_it_turns_on",
             notes_item_shows_status_and_asks_before_it_turns_on,
         ),
@@ -437,6 +441,33 @@ fn toggle_item_flips_its_switch() -> Result<(), String> {
     check(
         button.menu_checks().first() == Some(&false),
         "off again: the check mark goes away",
+    )
+}
+
+fn action_menu_is_a_submenu_with_its_items() -> Result<(), String> {
+    use button_look_adapters::appkit::{ActionItem, ActionMenu};
+
+    let button = button()?;
+    let item = |title: &str| ActionItem {
+        title: title.to_owned(),
+        confirm_text: "Sure?".to_owned(),
+        agree: "Yes".to_owned(),
+        cancel: "No".to_owned(),
+        close: "Close".to_owned(),
+        run: Box::new(String::new),
+    };
+    button.add_action_menu(ActionMenu {
+        title: "Connect".to_owned(),
+        items: vec![item("One"), item("Two")],
+    });
+    check(
+        button.menu_titles().first().map(String::as_str) == Some("Connect"),
+        "the submenu item is at the top",
+    )?;
+    let titles = button.submenu_titles(0);
+    check(
+        titles == ["One", "Two"],
+        &format!("the submenu holds its actions: {titles:?}"),
     )
 }
 

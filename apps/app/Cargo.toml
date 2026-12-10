@@ -25,6 +25,9 @@ agent-gateway-adapters = { path = "../../crates/agent-gateway/adapters", version
 button-look = { path = "../../crates/button-look/core", version = "0.1.0" }
 button-look-adapters = { path = "../../crates/button-look/adapters", version = "0.1.0" }
 button-look-contract = { path = "../../crates/button-look/contract", version = "0.1.0" }
+connector = { path = "../../crates/connector/core", version = "0.1.0" }
+connector-adapters = { path = "../../crates/connector/adapters", version = "0.1.0" }
+connector-contract = { path = "../../crates/connector/contract", version = "0.1.0" }
 dictation = { path = "../../crates/dictation/core", version = "0.1.0" }
 dictation-adapters = { path = "../../crates/dictation/adapters", version = "0.1.0" }
 dictation-contract = { path = "../../crates/dictation/contract", version = "0.1.0" }
