@@ -50,6 +50,14 @@ pub(crate) fn trials() -> Vec<Trial> {
             "button::every_figure_family_draws",
             every_figure_family_draws,
         ),
+        trial(
+            "button::hover_melts_into_another_family",
+            hover_melts_into_another_family,
+        ),
+        trial(
+            "button::a_click_freezes_the_figure",
+            a_click_freezes_the_figure,
+        ),
         trial("button::right_click_has_a_menu", right_click_has_a_menu),
         trial(
             "button::assistive_apps_see_a_button",
@@ -154,8 +162,8 @@ fn hover_runs_loops_and_rest_stops_them() -> Result<(), String> {
         "on hover 4 blobs drift and breathe, and the field turns",
     )?;
     check(
-        button.figure_flows() == 5,
-        "on hover the line, the echo and the comet morph, and the comet runs",
+        button.figure_flows() == 2,
+        "on hover the comet runs, and the melts end on their own",
     )?;
     button.set_hovered(true);
     button.set_hovered(false);
@@ -204,8 +212,8 @@ fn click_listens_with_the_next_look() -> Result<(), String> {
         "while listening no hover loop runs and the aurora swirls",
     )?;
     check(
-        button.figure_flows() == 6,
-        "while listening the figure morphs, runs its comet and turns",
+        button.figure_flows() == 3,
+        "while listening the figure holds its shape, runs its comet and turns",
     )?;
     check(button.is_glass_regular(), "the glass stays lit")?;
     button.set_hovered(false);
@@ -324,13 +332,75 @@ fn every_figure_family_draws() -> Result<(), String> {
         button.set_hovered(true);
         check(button.has_figure(), "each figure has a path")?;
         check(
-            button.figure_flows() == 5,
-            "each figure morphs and runs its comet on hover",
+            button.figure_flows() == 2,
+            "each figure runs its comet on hover",
         )?;
         button.set_hovered(false);
         next_look(&button);
     }
     check(families.len() == 4, "the test looks cover all 4 families")
+}
+
+fn hover_melts_into_another_family() -> Result<(), String> {
+    let button = button()?;
+    let rest = button.figure_name();
+    check(button.figure_steps() == 0, "the figure holds still at rest")?;
+    button.set_hovered(true);
+    check(
+        button.figure_steps() == 1 && button.figure_name() != rest,
+        &format!(
+            "hover melts {rest} into another family: {}",
+            button.figure_name()
+        ),
+    )?;
+    let first = button.figure_name();
+    button.set_hovered(false);
+    check(
+        button.figure_name() == first && button.figure_flows() == 2,
+        "idle morphs around the last figure",
+    )?;
+    button.set_hovered(true);
+    check(
+        button.figure_steps() == 2 && button.figure_name() != first,
+        "the next hover melts on",
+    )?;
+    button.set_hovered(false);
+    button.set_reduce_motion(Some(true));
+    button.set_hovered(true);
+    check(
+        button.figure_steps() == 2,
+        "Reduce Motion keeps the figure still on hover",
+    )
+}
+
+fn a_click_freezes_the_figure() -> Result<(), String> {
+    let button = button()?;
+    button.set_hovered(true);
+    let shown = button.figure_name();
+    let steps = button.figure_steps();
+    click(&button);
+    check(
+        button.is_listening() && button.figure_name() == shown,
+        &format!(
+            "the {shown} figure on screen stays: {}",
+            button.figure_name()
+        ),
+    )?;
+    check(
+        button.figure_steps() == steps && button.figure_flows() == 3,
+        "listening holds the shape: only the comet and the turn run",
+    )?;
+    button.set_level(1.0);
+    check(
+        button.figure_swell() > 1.2,
+        "the frozen figure swells with the level",
+    )?;
+    click(&button);
+    button.set_hovered(false);
+    check(
+        !button.is_listening() && button.figure_flows() == 2,
+        "after listening the figure morphs as at idle",
+    )
 }
 
 fn toggle_item_flips_its_switch() -> Result<(), String> {

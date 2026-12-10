@@ -11,6 +11,7 @@ use core::f64::consts::TAU;
 use button_look_contract::{Curve, Span};
 
 use crate::look::grid;
+use crate::permute::mix64;
 
 /// The levels of the `shape` digit: the whole numbers of a curve.
 pub(crate) const SHAPES: u64 = 8;
@@ -114,6 +115,30 @@ pub(crate) fn curve(family: u64, shape: u64, rest: u64, depth: u64) -> Curve {
     }
 }
 
+/// The family number of `curve`, as `curve` takes it.
+const fn family(curve: &Curve) -> u64 {
+    match curve {
+        Curve::Superformula { .. } => 0,
+        Curve::Rose { .. } => 1,
+        Curve::Spirograph { .. } => 2,
+        Curve::Lissajous { .. } => 3,
+    }
+}
+
+/// The figure after `previous` on hover, at `step` of the look `serial`,
+/// and the morph to show it at, 0 to 1. Its family always differs from
+/// the one of `previous`, and its digits come from a hash, so each step
+/// shows another shape.
+pub(crate) fn next(previous: &Curve, serial: u64, step: u64) -> (Curve, f64) {
+    let hash = mix64(mix64(serial ^ 0x7761_6e64) ^ step);
+    let family = (family(previous) + 1 + hash % (FAMILIES - 1)) % FAMILIES;
+    let shape = (hash >> 8) % SHAPES;
+    let rest = (hash >> 16) % RESTS;
+    let depth = (hash >> 24) % DEPTHS;
+    let morph = grid((hash >> 32) % 5, 5, 0.0, 1.0);
+    (curve(family, shape, rest, depth), morph)
+}
+
 /// The value of `span` at `morph`, 0 at `from` and 1 at `to`.
 fn at(span: Span, morph: f64) -> f64 {
     (span.to - span.from).mul_add(morph, span.from)
@@ -200,7 +225,7 @@ pub(crate) fn frames(curve: &Curve, morphs: &[f64], count: usize) -> Vec<Vec<(f6
 
 #[cfg(test)]
 mod tests {
-    use super::{DEPTHS, FAMILIES, RESTS, SHAPES, curve, frames};
+    use super::{DEPTHS, FAMILIES, RESTS, SHAPES, curve, family, frames, next};
 
     fn points(figure: &button_look_contract::Curve, morph: f64, count: usize) -> Vec<(f64, f64)> {
         frames(figure, &[morph], count).remove(0)
@@ -238,6 +263,25 @@ mod tests {
                 .fold(0.0, f64::max);
             assert!(moved > 0.1, "family {family} hardly morphs: {moved}");
         }
+    }
+
+    #[test]
+    fn each_next_figure_changes_the_family() {
+        let mut current = curve(0, 0, 0, 0);
+        let mut seen = HashSet::new();
+        for step in 0..400 {
+            let (following, morph) = next(&current, 17, step);
+            assert_ne!(family(&following), family(&current), "step {step}");
+            assert!((0.0..=1.0).contains(&morph), "morph {morph}");
+            seen.insert(format!("{following:?}"));
+            current = following;
+        }
+        assert!(seen.len() > 300, "the steps repeat: {}", seen.len());
+        assert_eq!(
+            next(&current, 17, 3),
+            next(&current, 17, 3),
+            "deterministic"
+        );
     }
 
     #[test]
