@@ -6,8 +6,8 @@
 // A pure crate never needs unsafe code, so no #[expect] can let it in.
 #![forbid(unsafe_code)]
 
-use dictation_contract::Turn;
-use transcript_journal_contract::NewUtterance;
+use dictation_contract::{Channel, Turn};
+use transcript_journal_contract::{MUSIC_ENGINE, NewUtterance};
 
 /// What the journal needs to know about a run of dictation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,10 +58,36 @@ pub fn record(session: &SessionInfo, turn: &Turn) -> Option<NewUtterance> {
     })
 }
 
+/// The shortest listening to music that the journal records, in milliseconds.
+/// A shorter one is a skipped track, not something that the user listened to.
+const MIN_MUSIC_MS: i64 = 30_000;
+
+/// The journal row for music that played in `bundle` from `started_at_ms` to
+/// `ended_at_ms`. It holds only the fact, never the words of a song.
+/// Returns `None` if the music played for less than 30 seconds.
+#[must_use]
+pub fn music_event(
+    session: &SessionInfo,
+    bundle: &str,
+    started_at_ms: i64,
+    ended_at_ms: i64,
+) -> Option<NewUtterance> {
+    (ended_at_ms.saturating_sub(started_at_ms) >= MIN_MUSIC_MS).then(|| NewUtterance {
+        session_id: session.session_id.clone(),
+        channel: Channel::App {
+            bundle: bundle.to_owned(),
+        }
+        .id(),
+        started_at_ms,
+        ended_at_ms,
+        text: format!("Listened to music in {bundle}."),
+        language: None,
+        engine: MUSIC_ENGINE.to_owned(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use dictation_contract::Channel;
-
     use super::*;
 
     fn session() -> SessionInfo {
@@ -105,5 +131,22 @@ mod tests {
     fn the_end_never_comes_before_the_start() {
         let utterance = record(&session(), &turn("a", 5.0, 4.0)).unwrap();
         assert_eq!(utterance.ended_at_ms, utterance.started_at_ms, "clamped");
+    }
+
+    #[test]
+    fn music_becomes_one_event_with_no_words() {
+        let event = music_event(&session(), "com.spotify.client", 1_000, 2_401_000).unwrap();
+        assert_eq!(event.channel, "output:com.spotify.client", "channel");
+        assert_eq!(event.engine, MUSIC_ENGINE, "kind");
+        assert_eq!(
+            event.ended_at_ms - event.started_at_ms,
+            2_400_000,
+            "40 minutes"
+        );
+        assert_eq!(
+            music_event(&session(), "com.spotify.client", 0, 29_999),
+            None,
+            "a skipped track"
+        );
     }
 }

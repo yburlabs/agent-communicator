@@ -15,12 +15,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use dictation::{TurnAssembler, level, wanted};
+use dictation::{MusicSpell, MusicTracker, TurnAssembler, is_music, level, wanted};
 use dictation_adapters::{CpalAudioSource, ProcessRecognizer, available_channels};
 use dictation_contract::{
     AudioSource, Channel, ChannelInfo, DictationError, EngineInfo, RecognitionSession, Recognizer,
 };
-use transcript_journal::{SessionInfo, record};
+use transcript_journal::{SessionInfo, music_event, record};
 use transcript_journal_adapters::SqliteJournal;
 use transcript_journal_contract::Journal;
 
@@ -402,8 +402,18 @@ fn control(shared: &Arc<Shared>, stopped: &AtomicBool) {
     let mut channels: HashMap<Channel, Open> = HashMap::new();
     // A channel that failed to open is not tried again until it leaves the list and comes back.
     let mut failed: HashSet<Channel> = HashSet::new();
+    // A music app is never recognized: the journal gets only the fact of listening.
+    let mut music = MusicTracker::default();
+    let info = SessionInfo {
+        session_id: session_id.clone(),
+        started_at_ms,
+        engine: String::new(),
+    };
     while !stopped.load(Ordering::Acquire) {
-        let wanted: HashSet<Channel> = (shared.ports.channels)().into_iter().collect();
+        let listed = (shared.ports.channels)();
+        let spells = music.update(&listed, (shared.ports.now_ms)());
+        record_music(&shared.ports, &info, &spells);
+        let wanted: HashSet<Channel> = listed.into_iter().filter(|c| !is_music(c)).collect();
         failed.retain(|c| wanted.contains(c));
         let gone: Vec<Channel> = channels
             .keys()
@@ -437,6 +447,22 @@ fn control(shared: &Arc<Shared>, stopped: &AtomicBool) {
     }
     for (_, open) in channels {
         open.close();
+    }
+    record_music(&shared.ports, &info, &music.finish((shared.ports.now_ms)()));
+}
+
+/// Write the journal rows for the music that stopped.
+fn record_music(ports: &Ports, session: &SessionInfo, spells: &[MusicSpell]) {
+    for spell in spells {
+        if let Some(event) = music_event(
+            session,
+            &spell.bundle,
+            spell.started_at_ms,
+            spell.ended_at_ms,
+        ) && let Err(error) = ports.journal.append(event)
+        {
+            log(&error.to_string());
+        }
     }
 }
 
@@ -555,7 +581,12 @@ mod tests {
     fn each_channel_writes_its_turns_to_the_journal() {
         let journal: Arc<dyn Journal> = Arc::new(SqliteJournal::open_in_memory().unwrap());
         let voice = voice(
-            vec![mic("a"), Channel::SystemOutput],
+            vec![
+                mic("a"),
+                Channel::App {
+                    bundle: "com.google.Chrome".to_owned(),
+                },
+            ],
             Arc::clone(&journal),
             "never",
         );
@@ -571,7 +602,7 @@ mod tests {
         let channels: HashSet<&str> = all.iter().map(|u| u.channel.as_str()).collect();
         assert_eq!(
             channels,
-            HashSet::from(["input:a", "output:system"]),
+            HashSet::from(["input:a", "output:com.google.Chrome"]),
             "both channels"
         );
         assert!(
@@ -583,6 +614,46 @@ mod tests {
         assert!(
             voice.take_level().abs() < f32::EPSILON,
             "reading takes the peak"
+        );
+    }
+
+    #[test]
+    fn music_is_recorded_as_a_fact_and_never_recognized() {
+        let journal: Arc<dyn Journal> = Arc::new(SqliteJournal::open_in_memory().unwrap());
+        let polls = Arc::new(AtomicUsize::new(0));
+        let (listed, clock) = (Arc::clone(&polls), Arc::clone(&polls));
+        let spotify = Channel::App {
+            bundle: "com.spotify.client".to_owned(),
+        };
+        let voice = Voice::new(Ports {
+            // A recognizer or a source for the music app would write speech rows.
+            recognizer: Box::new(|| Box::new(Scripted)),
+            source: Box::new(|_| Box::new(Burst(1))),
+            channels: Box::new(move || {
+                // Music plays for the first poll, then stops.
+                if listed.fetch_add(1, Ordering::Relaxed) == 0 {
+                    vec![spotify.clone()]
+                } else {
+                    Vec::new()
+                }
+            }),
+            journal: Arc::clone(&journal),
+            // Each reading of the clock is 20 minutes later.
+            now_ms: Box::new(move || {
+                i64::try_from(clock.load(Ordering::Relaxed)).unwrap_or(0) * 1_200_000
+            }),
+            poll: Duration::from_millis(10),
+        });
+        voice.start();
+        let all = wait_for(journal.as_ref(), 1);
+        voice.shutdown();
+        assert_eq!(all.len(), 1, "one event and no speech: {all:?}");
+        let event = all.first().unwrap();
+        assert!(event.is_music(), "a music event");
+        assert_eq!(event.channel, "output:com.spotify.client", "the app");
+        assert!(
+            event.ended_at_ms - event.started_at_ms >= 1_200_000,
+            "the time of listening"
         );
     }
 

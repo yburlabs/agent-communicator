@@ -12,6 +12,11 @@ stops. The app keeps only text, never audio.
   The helper processes of a browser share the channel of the browser. The
   tap has no input device, so it never opens a microphone. The sound still
   plays. The app never taps its own process.
+- The app never recognizes music. For a music app (the list is `MUSIC_APPS`
+  in `dictation` core) it opens no source and no `asr-worker`. When the music
+  stops, or the user stops listening, it writes one journal row with the
+  engine `event:music`: the app in `channel`, the start and the end. A spell
+  shorter than 30 seconds is not recorded.
 - Each channel has its own audio source and its own `asr-worker` process.
 - Every 2 seconds the app reads the list of channels. A new device or a
   new app that plays sound opens its channel. A removed device or an app that

@@ -8,6 +8,13 @@
 
 use std::fmt;
 
+/// The `engine` of an event that the user listened to music.
+///
+/// Such a row is not speech: the app never recognizes the words of a song.
+/// It records only the fact. `channel` names the app, `text` says what
+/// happened, and `started_at_ms` and `ended_at_ms` tell how long it lasted.
+pub const MUSIC_ENGINE: &str = "event:music";
+
 /// One thing that the user said, as the journal keeps it. Only text: the
 /// journal never holds audio.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,6 +36,14 @@ pub struct Utterance {
     pub language: Option<String>,
     /// The engine and model that made the text, such as `tinyasr en-ru-uk`.
     pub engine: String,
+}
+
+impl Utterance {
+    /// True for a row that records that music played, and not speech.
+    #[must_use]
+    pub fn is_music(&self) -> bool {
+        self.engine == MUSIC_ENGINE
+    }
 }
 
 /// An utterance that the journal has not numbered yet.
@@ -124,6 +139,23 @@ mod tests {
     fn a_cursor_starts_at_zero_and_orders_by_seq() {
         assert_eq!(Cursor::default(), Cursor(0), "start");
         assert!(Cursor(2) > Cursor(1), "order");
+    }
+
+    #[test]
+    fn a_music_event_is_told_by_its_engine() {
+        let mut row = Utterance {
+            seq: 1,
+            session_id: "s".to_owned(),
+            channel: "output:com.spotify.client".to_owned(),
+            started_at_ms: 0,
+            ended_at_ms: 60_000,
+            text: "Listened to music in com.spotify.client.".to_owned(),
+            language: None,
+            engine: MUSIC_ENGINE.to_owned(),
+        };
+        assert!(row.is_music(), "music");
+        row.engine = "tinyasr en-ru-uk".to_owned();
+        assert!(!row.is_music(), "speech");
     }
 
     #[test]

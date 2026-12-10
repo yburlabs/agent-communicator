@@ -395,6 +395,85 @@ pub fn app_of(bundle: &str) -> &str {
         .unwrap_or(bundle)
 }
 
+/// The apps that only play music. The app does not recognize their sound:
+/// it records the fact of listening. An app that also plays speech, such as
+/// a browser or a podcast app, is not in the list.
+const MUSIC_APPS: [&str; 8] = [
+    "com.apple.Music",
+    "com.apple.iTunes",
+    "com.spotify.client",
+    "com.tidal.desktop",
+    "com.deezer.deezer-desktop",
+    "ru.yandex.desktop.music",
+    "com.amazon.music",
+    "org.strawberrymusicplayer.strawberry",
+];
+
+/// True if `channel` is an app that plays only music.
+#[must_use]
+pub fn is_music(channel: &Channel) -> bool {
+    matches!(channel, Channel::App { bundle } if MUSIC_APPS.iter().any(|app| app.eq_ignore_ascii_case(bundle)))
+}
+
+/// One time that music played in an app, from `started_at_ms` to `ended_at_ms`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MusicSpell {
+    /// The bundle id of the app.
+    pub bundle: String,
+    /// When the music started, in milliseconds since the Unix epoch.
+    pub started_at_ms: i64,
+    /// When the music stopped, in milliseconds since the Unix epoch.
+    pub ended_at_ms: i64,
+}
+
+/// Follows which music apps play, from one poll of the channels to the next.
+#[derive(Debug, Default)]
+pub struct MusicTracker {
+    since: std::collections::HashMap<String, i64>,
+}
+
+impl MusicTracker {
+    /// The music apps in `playing` now, at `now_ms`. Gives the spells of the
+    /// apps that stopped since the last call.
+    pub fn update(&mut self, playing: &[Channel], now_ms: i64) -> Vec<MusicSpell> {
+        let now: Vec<&str> = playing
+            .iter()
+            .filter(|channel| is_music(channel))
+            .map(|channel| match channel {
+                Channel::App { bundle } => bundle.as_str(),
+                Channel::Input { device } => device.as_str(),
+                Channel::SystemOutput => "system",
+            })
+            .collect();
+        for bundle in &now {
+            self.since.entry((*bundle).to_owned()).or_insert(now_ms);
+        }
+        let mut spells = Vec::new();
+        self.since.retain(|bundle, started_at_ms| {
+            let keep = now.contains(&bundle.as_str());
+            if !keep {
+                spells.push(MusicSpell {
+                    bundle: bundle.clone(),
+                    started_at_ms: *started_at_ms,
+                    ended_at_ms: now_ms,
+                });
+            }
+            keep
+        });
+        spells.sort_by(|a, b| {
+            a.started_at_ms
+                .cmp(&b.started_at_ms)
+                .then(a.bundle.cmp(&b.bundle))
+        });
+        spells
+    }
+
+    /// End every spell at `now_ms`, when the user stops listening.
+    pub fn finish(&mut self, now_ms: i64) -> Vec<MusicSpell> {
+        self.update(&[], now_ms)
+    }
+}
+
 /// The channels to listen to. An app channel always counts. An input
 /// device on Bluetooth counts only if `bluetooth_inputs` is true, because
 /// opening its microphone lowers the sound in the headphones.
@@ -413,6 +492,65 @@ pub fn wanted(found: &[ChannelInfo], bluetooth_inputs: bool) -> Vec<Channel> {
 #[cfg(test)]
 mod wanted_tests {
     use super::*;
+
+    fn app(bundle: &str) -> Channel {
+        Channel::App {
+            bundle: bundle.to_owned(),
+        }
+    }
+
+    #[test]
+    fn only_music_apps_are_music() {
+        assert!(is_music(&app("com.spotify.client")), "spotify");
+        assert!(is_music(&app("com.apple.Music")), "music");
+        assert!(
+            !is_music(&app("com.google.Chrome")),
+            "a browser also plays speech"
+        );
+        assert!(
+            !is_music(&Channel::Input {
+                device: "com.spotify.client".to_owned()
+            }),
+            "a device"
+        );
+    }
+
+    #[test]
+    fn the_tracker_gives_a_spell_when_the_music_stops() {
+        let mut tracker = MusicTracker::default();
+        let spotify = app("com.spotify.client");
+        assert!(
+            tracker
+                .update(std::slice::from_ref(&spotify), 1_000)
+                .is_empty(),
+            "starts"
+        );
+        assert!(
+            tracker
+                .update(&[spotify.clone(), app("com.google.Chrome")], 3_000)
+                .is_empty(),
+            "plays"
+        );
+        let spells = tracker.update(&[app("com.google.Chrome")], 9_000);
+        assert_eq!(
+            spells,
+            vec![MusicSpell {
+                bundle: "com.spotify.client".to_owned(),
+                started_at_ms: 1_000,
+                ended_at_ms: 9_000
+            }],
+            "stops"
+        );
+        assert!(tracker.update(&[], 10_000).is_empty(), "nothing left");
+    }
+
+    #[test]
+    fn stopping_to_listen_ends_the_spells() {
+        let mut tracker = MusicTracker::default();
+        tracker.update(&[app("com.apple.Music")], 5);
+        assert_eq!(tracker.finish(50).len(), 1, "one spell");
+        assert!(tracker.finish(60).is_empty(), "once");
+    }
 
     #[test]
     fn helpers_share_the_channel_of_their_app() {
