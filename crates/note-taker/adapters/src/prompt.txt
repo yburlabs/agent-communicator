@@ -31,9 +31,15 @@ steps in this order, and do nothing else:
      курицу в духовку» is a `task`. When you are unsure about the user's own
      words, write the note: a note that the user does not need costs less than
      a lost one.
+   - If the user's own words ask for a note («заметка», «запиши», «запомни»,
+     «отметь», "note", "remember"), always write one. Write a `fact`, or a
+     `task` if the words name an action. This holds even when the words talk
+     about the note system. «Привет, это тестовая заметка. Хочу проверить,
+     появится ли она на панели» gets a `fact` note, such as "Test note to
+     check the panel".
    - Skip filler, greetings, fragments with no content, repeats, ads, and
-     talk about this note system itself. If the turns hold nothing worth
-     keeping, write nothing.
+     talk about this note system itself, unless the user asks for a note.
+     If the turns hold nothing worth keeping, write nothing.
    - What other apps played (`output:`) is stricter: keep it only when it is
      worth knowing later.
 3. For each note, call `search_notes` with 1 to 3 distinctive words of its

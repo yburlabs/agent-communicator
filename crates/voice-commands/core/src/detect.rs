@@ -238,6 +238,7 @@ mod tests {
     fn a_weather_request_gives_the_place_and_the_language() {
         let heard = |t| hear_weather(t).map(|h| (h.place, h.language));
         assert_eq!(heard("Покажи погоду"), Some((None, Language::Ru)));
+        assert_eq!(heard("покажи прогноз погоды"), Some((None, Language::Ru)));
         assert_eq!(
             heard("Какая погода в Казани сегодня?"),
             Some((Some("Казани".to_owned()), Language::Ru))
