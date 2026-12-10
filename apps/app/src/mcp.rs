@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use agent_gateway::Gateway;
-use agent_gateway_adapters::Server;
+use agent_gateway_adapters::{Mode, Server};
 use transcript_journal_adapters::SqliteJournal;
 use transcript_journal_contract::Journal;
 use voice_notes::ValidatedNotes;
@@ -21,7 +21,7 @@ use crate::voice::Locations;
 /// # Errors
 ///
 /// Returns a text if a file cannot be opened.
-pub(crate) fn build(data_dir: &Path) -> Result<Server, String> {
+pub(crate) fn build(data_dir: &Path, mode: Mode) -> Result<Server, String> {
     std::fs::create_dir_all(data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
     let file = data_dir.join("transcripts.sqlite");
     let journal: Arc<dyn Journal> =
@@ -34,7 +34,7 @@ pub(crate) fn build(data_dir: &Path) -> Result<Server, String> {
             .unwrap_or_default();
         i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
     });
-    Ok(Server::new(Gateway::new(journal), notes, now_ms))
+    Ok(Server::new(Gateway::new(journal), notes, now_ms, mode))
 }
 
 /// Serve the agent on stdin and stdout until it closes them.
@@ -42,9 +42,9 @@ pub(crate) fn build(data_dir: &Path) -> Result<Server, String> {
 /// # Errors
 ///
 /// Returns a text if a file cannot be opened or the protocol fails.
-pub(crate) fn serve(app_id: &str) -> Result<(), String> {
+pub(crate) fn serve(app_id: &str, mode: Mode) -> Result<(), String> {
     let places = Locations::bundle(app_id)?;
-    agent_gateway_adapters::serve_stdio(build(&places.data_dir)?)
+    agent_gateway_adapters::serve_stdio(build(&places.data_dir, mode)?)
 }
 
 #[cfg(test)]
@@ -54,9 +54,12 @@ mod tests {
     #[test]
     fn the_server_opens_a_new_data_folder() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(build(&dir.path().join("fresh")).is_ok(), "folder is made");
         assert!(
-            build(&dir.path().join("fresh")).is_ok(),
+            build(&dir.path().join("fresh"), Mode::Full).is_ok(),
+            "folder is made"
+        );
+        assert!(
+            build(&dir.path().join("fresh"), Mode::NoteTaker).is_ok(),
             "second open of the same file"
         );
     }

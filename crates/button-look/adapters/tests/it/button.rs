@@ -337,6 +337,8 @@ fn toggle_item_flips_its_switch() -> Result<(), String> {
     check(on.get(), "a click turns the switch on")?;
     button.choose_menu_item(0);
     check(!on.get(), "a second click turns it off")
+}
+
 fn notes_item_shows_status_and_asks_before_it_turns_on() -> Result<(), String> {
     use std::cell::Cell;
     use std::rc::Rc;

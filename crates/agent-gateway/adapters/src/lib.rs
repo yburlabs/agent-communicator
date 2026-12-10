@@ -8,8 +8,11 @@ use std::time::Duration;
 
 use agent_gateway::Gateway;
 use agent_gateway_contract::{GatewayError, MAX_LIMIT, MAX_WAIT_SECONDS};
+use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{ListToolsResult, PaginatedRequestParams};
+use rmcp::model::{
+    Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
+};
 use rmcp::service::RequestContext;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router,
@@ -210,12 +213,37 @@ fn cap(limit: Option<usize>) -> usize {
         .clamp(1, MAX_LIMIT)
 }
 
+/// Which tools the server offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// The tools for any agent: read and acknowledge turns, and keep notes.
+    Full,
+    /// The tools for the note taker of the app. The app owns the cursor, so
+    /// there is no `ack` and no `wait_for_transcripts`. The agent ends a
+    /// batch with `report_batch`. The tools that are absent cost no tokens
+    /// in the context and cannot be called.
+    NoteTaker,
+}
+
+/// The tools that only the note taker uses.
+const NOTE_TAKER_ONLY: [&str; 1] = ["report_batch"];
+/// The tools that the note taker must not have.
+const NOT_FOR_NOTE_TAKER: [&str; 2] = ["ack", "wait_for_transcripts"];
+
+/// The instructions that the server gives to an agent of any kind.
+const INSTRUCTIONS: &str = "Voice transcripts and notes of the user. Read new turns with \
+transcripts_since or wait_for_transcripts, then call ack with the last seq you handled. \
+Turns with channel input:* are what the user said. Turns with output:system are what the Mac \
+played, such as the other side of a call. Keep what matters with write_note.";
+
 /// The MCP server of the app.
 #[derive(Clone)]
 pub struct Server {
     gateway: Gateway,
     notes: Arc<dyn Notes>,
     now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
+    mode: Mode,
+    tool_router: ToolRouter<Self>,
 }
 
 impl std::fmt::Debug for Server {
@@ -232,12 +260,28 @@ impl Server {
         gateway: Gateway,
         notes: Arc<dyn Notes>,
         now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
+        mode: Mode,
     ) -> Self {
         Self {
             gateway,
             notes,
             now_ms,
+            mode,
+            tool_router: Self::router(mode),
         }
+    }
+
+    /// The tools of `mode`.
+    fn router(mode: Mode) -> ToolRouter<Self> {
+        let mut router = Self::tool_router();
+        let absent: &[&str] = match mode {
+            Mode::Full => &NOTE_TAKER_ONLY,
+            Mode::NoteTaker => &NOT_FOR_NOTE_TAKER,
+        };
+        for name in absent {
+            router.remove_route(name);
+        }
+        router
     }
 
     #[tool(
@@ -367,13 +411,7 @@ impl Server {
     }
 }
 
-#[tool_handler(
-    name = "agent-communicator",
-    instructions = "Voice transcripts and notes of the user. Read new turns with \
-transcripts_since or wait_for_transcripts, then call ack with the last seq you handled. \
-Turns with channel input:* are what the user said. Turns with output:system are what the Mac \
-played, such as the other side of a call. Keep what matters with write_note."
-)]
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
     fn list_tools(
         &self,
@@ -381,10 +419,23 @@ impl ServerHandler for Server {
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> + Send + '_ {
         let listed = ListToolsResult {
-            tools: Self::tool_router().list_all(),
+            tools: self.tool_router.list_all(),
             ..ListToolsResult::default()
         };
         std::future::ready(Ok(listed))
+    }
+
+    fn get_info(&self) -> ServerConfig {
+        let info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(
+                "agent-communicator",
+                env!("CARGO_PKG_VERSION"),
+            ));
+        match self.mode {
+            Mode::Full => info.with_instructions(INSTRUCTIONS),
+            // The system prompt of the note taker says it all.
+            Mode::NoteTaker => info,
+        }
     }
 }
 
@@ -419,6 +470,42 @@ mod tests {
             note_ids,
             message: String::new(),
         }
+    }
+
+    fn names(mode: Mode) -> Vec<String> {
+        let mut names: Vec<String> = Server::router(mode)
+            .list_all()
+            .into_iter()
+            .map(|tool| tool.name.to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_note_taker_gets_only_the_tools_it_may_call() {
+        let tools = names(Mode::NoteTaker);
+        assert!(tools.contains(&"report_batch".to_owned()), "it reports");
+        assert!(tools.contains(&"transcripts_since".to_owned()), "it reads");
+        assert!(tools.contains(&"write_note".to_owned()), "it writes");
+        assert!(
+            !tools.contains(&"ack".to_owned()),
+            "the app owns the cursor"
+        );
+        assert!(
+            !tools.contains(&"wait_for_transcripts".to_owned()),
+            "no idle polling"
+        );
+        assert_eq!(tools.len(), 8, "{tools:?}");
+    }
+
+    #[test]
+    fn other_agents_get_every_tool_but_the_report() {
+        let tools = names(Mode::Full);
+        assert!(tools.contains(&"ack".to_owned()), "ack");
+        assert!(tools.contains(&"wait_for_transcripts".to_owned()), "wait");
+        assert!(!tools.contains(&"report_batch".to_owned()), "no report");
+        assert_eq!(tools.len(), 9, "{tools:?}");
     }
 
     #[test]

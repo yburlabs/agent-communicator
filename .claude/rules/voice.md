@@ -77,8 +77,10 @@ login of the user and never handles a login or a token.
   one message for each batch of new turns, and the agent ends the batch with
   the tool `report_batch`. The app checks the report, then moves the cursor
   `note-taker`.
-- The agent can call only our MCP tools. It has no built-in tool and no
-  `ack`. The working folder `note-taker/empty` is empty, so no project file loads.
+- The agent can call only our MCP tools. It has no built-in tool. The app
+  starts our server as `agent-communicator mcp --note-taker`, which offers
+  no `ack` and no `wait_for_transcripts` and adds `report_batch`. The working folder `note-taker/empty` is empty, so
+  no project file loads.
 - The app starts a new run after 10 batches, 20 000 tokens of context or
   30 minutes. After a crash it waits 2 s, then longer. A rate limit pauses it.
 - Tests use stub scripts. Never run the real `claude` in a test.
