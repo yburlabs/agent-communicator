@@ -131,6 +131,57 @@ struct ListArgs {
     limit: Option<usize>,
 }
 
+/// How a batch ended.
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum BatchStatus {
+    /// You handled the turns, and wrote notes if they held something to keep.
+    Ok,
+    /// The turns held nothing to note.
+    Nothing,
+    /// You could not do the work.
+    Error,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct ReportArgs {
+    /// How the batch ended.
+    status: BatchStatus,
+    /// The first turn (`seq`) that you read in this batch.
+    from_seq: i64,
+    /// The last turn (`seq`) that you read in this batch.
+    to_seq: i64,
+    /// The `id` of each note that you wrote in this batch.
+    #[serde(default)]
+    note_ids: Vec<i64>,
+    /// A short text for the app log: what you did, or what failed.
+    #[serde(default)]
+    message: String,
+}
+
+/// The longest `message` of a batch report, in characters.
+const MAX_REPORT_MESSAGE: usize = 500;
+
+/// Check a batch report. The note taker app reads the call itself from the
+/// event stream of the agent, so the tool only enforces the shape.
+fn check_report(report: &ReportArgs) -> Result<String, String> {
+    if report.from_seq < 1 || report.to_seq < report.from_seq {
+        return Err(format!(
+            "from_seq {} and to_seq {} must be turns that you read, with from_seq <= to_seq",
+            report.from_seq, report.to_seq
+        ));
+    }
+    if matches!(report.status, BatchStatus::Nothing) && !report.note_ids.is_empty() {
+        return Err("status nothing cannot list note_ids: use ok".to_owned());
+    }
+    if report.message.chars().count() > MAX_REPORT_MESSAGE {
+        return Err(format!(
+            "message is a short text of at most {MAX_REPORT_MESSAGE} characters"
+        ));
+    }
+    Ok("recorded".to_owned())
+}
+
 #[derive(Deserialize, schemars::JsonSchema)]
 struct ReadArgs {
     /// The number of the note.
@@ -297,6 +348,13 @@ impl Server {
         )
     }
 
+    #[tool(
+        description = "End every batch with one call to this tool. Give how it ended, the range of turns that you read, and the notes that you wrote. The app moves your cursor from this report."
+    )]
+    fn report_batch(Parameters(args): Parameters<ReportArgs>) -> Result<String, String> {
+        check_report(&args)
+    }
+
     #[tool(description = "Every category of notes with the number of notes in it.")]
     fn list_categories(&self) -> Result<String, String> {
         let categories = self.notes.categories().map_err(|e| e.to_string())?;
@@ -347,4 +405,59 @@ pub fn serve_stdio(server: Server) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         running.waiting().await.map(drop).map_err(|e| e.to_string())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(status: BatchStatus, from_seq: i64, to_seq: i64, note_ids: Vec<i64>) -> ReportArgs {
+        ReportArgs {
+            status,
+            from_seq,
+            to_seq,
+            note_ids,
+            message: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_report_needs_a_real_range() {
+        assert!(
+            check_report(&report(BatchStatus::Ok, 3, 7, vec![1])).is_ok(),
+            "good"
+        );
+        assert!(
+            check_report(&report(BatchStatus::Nothing, 3, 3, vec![])).is_ok(),
+            "one turn"
+        );
+        assert!(
+            check_report(&report(BatchStatus::Error, 1, 1, vec![])).is_ok(),
+            "error"
+        );
+        assert!(
+            check_report(&report(BatchStatus::Ok, 0, 3, vec![])).is_err(),
+            "from 0"
+        );
+        assert!(
+            check_report(&report(BatchStatus::Ok, 5, 4, vec![])).is_err(),
+            "backwards"
+        );
+        assert!(
+            check_report(&report(BatchStatus::Nothing, 1, 2, vec![9])).is_err(),
+            "nothing with notes"
+        );
+    }
+
+    #[test]
+    fn the_status_names_are_lowercase_in_the_json() {
+        let parsed: ReportArgs =
+            serde_json::from_str(r#"{"status":"nothing","from_seq":1,"to_seq":2}"#).unwrap();
+        assert!(matches!(parsed.status, BatchStatus::Nothing), "nothing");
+        assert!(
+            serde_json::from_str::<ReportArgs>(r#"{"status":"maybe","from_seq":1,"to_seq":2}"#)
+                .is_err(),
+            "unknown"
+        );
+    }
 }
