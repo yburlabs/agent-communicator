@@ -11,8 +11,9 @@ trait in `speech-out-contract`.
   with no voice, gives way to the best voice, so a speech never fails over the menu.
 - `tts-voice` holds 3 lines: `language: auto|ru|en`, `ru: <choice>` and
   `en: <choice>`. A choice is `auto` (the best installed voice of the
-  language, else Piper), `piper` or `system:<identifier>`. `auto` language reads
-  the language of the text. `ru` or `en` reads every text in that language.
+  language, else Piper), `piper`, `system:<identifier>` or
+  `<engine>:<voice>`, such as `vosk:female_0`. `auto` language reads the
+  language of the text. `ru` or `en` reads every text in that language.
 - The menu «Голос озвучки ▸» sets the file. It lists the language, then the
   voices of each language (premium and enhanced first), Piper and «Скачать
   голоса…», which opens Spoken Content in System Settings. The list is made
@@ -48,3 +49,24 @@ trait in `speech-out-contract`.
   runtime keeps library validation on.
 - Without the worker, the library or a voice, the feed shows no play button.
 - `check:asr` also runs the real voices through the real worker.
+
+## Downloaded voices
+
+- Vosk-TTS is a voice that the app downloads on request. The model is 783 MB,
+  so the bundle does not ship it. The menu line «Скачать голоса Vosk…» asks
+  first and states the size. Then the app downloads the pinned ZIP file
+  (`vosk_pack` in `apps/app/src/speech.rs`), checks its SHA-256 and unpacks it
+  to `voices/vosk-ru-0.9` in the data folder. The same menu cancels the
+  download and deletes the files.
+- `Packs` in `speech-out-adapters` does the download with `/usr/bin/curl`. A
+  `.ready` file marks a folder that is whole. A partial file stays after a
+  failure, and the next try goes on from it.
+- `PackSpeaker` runs `tts-worker <runtime> vosk` on the files of a pack. The
+  app streams the files to the worker (`write_load_from_files`), so the app
+  never holds them. The worker is sandboxed as for Piper.
+- The Vosk front end is in `speech_out::vosk`, with no I/O: numbers and Latin
+  letters in words, WordPiece for the prosody model (ruBert-base), the
+  dictionary and the fallback rules. It ports `vosk-tts`. A test compares it
+  with the numbers that the Python package gives for the real model.
+- A new downloaded engine is a new `ExtraSpeaker`, a new worker argument and
+  a new `Pack`. `EngineSwitch` and the menu need no new rule.

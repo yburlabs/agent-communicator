@@ -502,6 +502,7 @@ fn choice_menu_checks_one_line_and_runs_the_choice() -> Result<(), String> {
                 },
             ]
         }),
+        confirm: Box::new(|_| None),
         choose: Box::new(move |id| seen.borrow_mut().push(id.to_owned())),
     });
     check(

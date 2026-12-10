@@ -15,6 +15,7 @@ objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["AV
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSObject", "NSString", "std"] }
 rtrb = "0.4.1"
 serde = { version = "1.0.230", features = ["derive"] }
+sha2 = "0.11.3"
 speech-out = { path = "../core", version = "0.1.0" }
 speech-out-contract = { path = "../contract", version = "0.1.0" }
 toml = "1.2.3"

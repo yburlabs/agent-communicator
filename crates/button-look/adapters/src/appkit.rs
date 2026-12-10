@@ -25,7 +25,7 @@ mod updater;
 pub use action_menu::{ActionItem, ActionMenu};
 pub use button::FloatingButton;
 use button_look_contract::ButtonLook;
-pub use choice_menu::{ChoiceEntry, ChoiceMenu};
+pub use choice_menu::{ChoiceConfirm, ChoiceEntry, ChoiceMenu, Confirm};
 pub use command_menu::CommandItem;
 pub use notes_menu::{NotesMenu, NotesStatus};
 use objc2::MainThreadMarker;

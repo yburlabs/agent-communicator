@@ -3,17 +3,22 @@
 //! The app writes to the stdin of the worker:
 //!
 //! Requests, each a tag byte and its fields: `1` speak (`u64` id, language,
-//! text), `2` cancel, or `3` load a voice (language, config, model, each as a
-//! `u32` length and bytes). The worker holds no voice at start. The app loads
+//! text), `2` cancel, or `3` load a voice (language, config, model, voice name,
+//! each as a `u32` length and bytes, then a `u32` count of extra files, each a
+//! name and bytes). The worker holds no voice at start. The app loads
 //! a voice at its first speech, so a language that nobody hears costs no memory.
 //!
 //! The worker writes replies to its stdout, each a tag byte and its fields.
 //! The format has no engine in it: a worker with another engine speaks it too.
 
+use std::fs::File;
 use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 
 /// The most bytes that one voice file can have.
-const MAX_BLOB: u32 = 512 * 1024 * 1024;
+const MAX_BLOB: u32 = 1024 * 1024 * 1024;
+/// The most extra files of one voice.
+const MAX_EXTRA: u32 = 16;
 /// The most bytes in a text or a language code.
 const MAX_TEXT: u32 = 4 * 1024 * 1024;
 /// The most samples in one audio reply: two minutes at 48 kHz.
@@ -28,6 +33,10 @@ pub struct VoiceFiles {
     pub config: Vec<u8>,
     /// The model of the voice.
     pub model: Vec<u8>,
+    /// The voice inside the model, such as a speaker. It is empty if the model has one.
+    pub voice: String,
+    /// More files that the engine needs, each with the name that the engine knows it by.
+    pub extra: Vec<(String, Vec<u8>)>,
 }
 
 /// A request from the app.
@@ -152,9 +161,59 @@ pub fn write_request(out: &mut impl Write, request: &Request) -> io::Result<()> 
             put_bytes(out, voice.language.as_bytes())?;
             put_bytes(out, &voice.config)?;
             put_bytes(out, &voice.model)?;
+            put_bytes(out, voice.voice.as_bytes())?;
+            put_u32(out, len_u32(voice.extra.len())?)?;
+            for (name, bytes) in &voice.extra {
+                put_bytes(out, name.as_bytes())?;
+                put_bytes(out, bytes)?;
+            }
         }
     }
     out.flush()
+}
+
+/// Write the request to load a voice from files, as [`write_request`] would
+/// write [`Request::Load`], without holding the files in memory: a voice can
+/// have a gigabyte of files, and the app sends them in pieces.
+///
+/// # Errors
+///
+/// Returns an error if a file does not read or the pipe fails.
+pub fn write_load_from_files(
+    out: &mut impl Write,
+    language: &str,
+    voice: &str,
+    config: &Path,
+    model: &Path,
+    extra: &[(String, PathBuf)],
+) -> io::Result<()> {
+    out.write_all(&[3])?;
+    put_bytes(out, language.as_bytes())?;
+    put_file(out, config)?;
+    put_file(out, model)?;
+    put_bytes(out, voice.as_bytes())?;
+    put_u32(out, len_u32(extra.len())?)?;
+    for (name, path) in extra {
+        put_bytes(out, name.as_bytes())?;
+        put_file(out, path)?;
+    }
+    out.flush()
+}
+
+fn put_file(out: &mut impl Write, path: &Path) -> io::Result<()> {
+    let file = File::open(path)?;
+    let size = file.metadata()?.len();
+    let len = u32::try_from(size).map_err(|_e| invalid("a file is too long"))?;
+    if len > MAX_BLOB {
+        return Err(invalid("a file is too long"));
+    }
+    put_u32(out, len)?;
+    let copied = io::copy(&mut file.take(size), out)?;
+    if copied == size {
+        Ok(())
+    } else {
+        Err(invalid("a file changed while it was sent"))
+    }
 }
 
 /// Read a request. Gives `None` when the app closed the pipe.
@@ -174,11 +233,27 @@ pub fn read_request(input: &mut impl Read) -> io::Result<Option<Request>> {
             text: get_text(input)?,
         })),
         2 => Ok(Some(Request::Cancel)),
-        3 => Ok(Some(Request::Load(VoiceFiles {
-            language: get_text(input)?,
-            config: get_bytes(input, MAX_BLOB)?,
-            model: get_bytes(input, MAX_BLOB)?,
-        }))),
+        3 => {
+            let language = get_text(input)?;
+            let config = get_bytes(input, MAX_BLOB)?;
+            let model = get_bytes(input, MAX_BLOB)?;
+            let voice = get_text(input)?;
+            let count = get_u32(input)?;
+            if count > MAX_EXTRA {
+                return Err(invalid("too many files"));
+            }
+            let mut extra = Vec::new();
+            for _ in 0..count {
+                extra.push((get_text(input)?, get_bytes(input, MAX_BLOB)?));
+            }
+            Ok(Some(Request::Load(VoiceFiles {
+                language,
+                config,
+                model,
+                voice,
+                extra,
+            })))
+        }
         _ => Err(invalid("unknown request")),
     }
 }
@@ -274,6 +349,8 @@ mod tests {
             language: "ru".to_owned(),
             config: b"{}".to_vec(),
             model: vec![1, 2, 3],
+            voice: "female_0".to_owned(),
+            extra: vec![("dictionary".to_owned(), vec![4, 5])],
         });
         write_request(&mut bytes, &load).unwrap();
         let mut input = Cursor::new(bytes);
@@ -285,6 +362,42 @@ mod tests {
         );
         assert_eq!(read_request(&mut input).unwrap(), Some(load), "load");
         assert_eq!(read_request(&mut input).unwrap(), None, "end");
+    }
+
+    #[test]
+    fn a_load_from_files_is_the_same_bytes_as_a_load_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, model, dictionary) = (
+            dir.path().join("config.json"),
+            dir.path().join("model.onnx"),
+            dir.path().join("dictionary"),
+        );
+        std::fs::write(&config, b"{}").unwrap();
+        std::fs::write(&model, [1_u8, 2, 3]).unwrap();
+        std::fs::write(&dictionary, [4_u8, 5]).unwrap();
+        let mut streamed = Vec::new();
+        write_load_from_files(
+            &mut streamed,
+            "ru",
+            "female_0",
+            &config,
+            &model,
+            &[("dictionary".to_owned(), dictionary)],
+        )
+        .unwrap();
+        let mut held = Vec::new();
+        write_request(
+            &mut held,
+            &Request::Load(VoiceFiles {
+                language: "ru".to_owned(),
+                config: b"{}".to_vec(),
+                model: vec![1, 2, 3],
+                voice: "female_0".to_owned(),
+                extra: vec![("dictionary".to_owned(), vec![4, 5])],
+            }),
+        )
+        .unwrap();
+        assert_eq!(streamed, held);
     }
 
     #[test]

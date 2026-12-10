@@ -10,6 +10,8 @@
 //! text into phonemes. Its data goes to the temporary folder of the sandbox
 //! container at start, because the crate reads it from a folder.
 
+mod vosk;
+
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -240,14 +242,21 @@ fn espeak_data() -> Result<PathBuf, String> {
 }
 
 /// Serve speech on stdin and stdout. The first argument is the path of the
-/// ONNX Runtime library.
+/// ONNX Runtime library. The second, if any, is `vosk`.
 pub fn run() -> ExitCode {
-    let Some(runtime) = std::env::args_os().nth(1).map(PathBuf::from) else {
+    let mut args = std::env::args_os().skip(1);
+    let Some(runtime) = args.next().map(PathBuf::from) else {
         return ExitCode::FAILURE;
     };
+    // The second argument names the engine. Piper is the default.
+    let engine = args.next();
     let served = serve(io::stdin(), &mut io::stdout().lock(), move || {
-        let piper: Box<dyn VoiceHost> = Box::new(Piper::start(&runtime)?);
-        Ok(piper)
+        let host: Box<dyn VoiceHost> = if engine.is_some_and(|name| name == "vosk") {
+            Box::new(vosk::Vosk::start(&runtime)?)
+        } else {
+            Box::new(Piper::start(&runtime)?)
+        };
+        Ok(host)
     });
     // The temporary data folder goes with the container; remove it when we can.
     drop(std::fs::remove_dir_all(

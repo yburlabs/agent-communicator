@@ -19,6 +19,15 @@ Each license below is the license of the training data.
 - `en_US-joe-medium` speaks English. The dataset is CC0 1.0. The voice is
   fine-tuned from the Piper base model `rdh`, which is CC0 1.0.
 
+## Voices that the app downloads
+
+- Vosk-TTS, model `vosk-model-tts-ru-0.9-multi`, from Alpha Cephei,
+  <https://alphacephei.com/vosk/models>. License: Apache-2.0. The app does not
+  ship it. It downloads the file after the user agrees.
+- Its prosody model is ruBert-base, from the same file. License: Apache-2.0.
+  The text front end of the app is a port of the `vosk-tts` Python package
+  (Apache-2.0).
+
 ## Libraries
 
 - eSpeak NG turns text into phonemes. The app uses the Rust port `espeak-ng`

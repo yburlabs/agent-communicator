@@ -7,10 +7,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use button_look_adapters::appkit::{ChoiceEntry, ChoiceMenu};
+use button_look_adapters::appkit::{ChoiceConfirm, ChoiceEntry, ChoiceMenu};
 use speech_out::{Choice, Preferences, Quality, ReadLanguage, SystemVoice};
-use speech_out_adapters::{ChoiceStore, EngineSwitch};
+use speech_out_adapters::{ChoiceStore, EngineSwitch, PackState};
 use speech_out_contract::Speaker;
+
+use crate::speech::Downloads;
 
 /// The pane of System Settings where the user downloads voices. If macOS does
 /// not know the anchor, it opens the Accessibility pane.
@@ -65,8 +67,61 @@ fn by_quality(a: &SystemVoice, b: &SystemVoice) -> std::cmp::Ordering {
     b.quality.cmp(&a.quality).then_with(|| a.name.cmp(&b.name))
 }
 
+const fn megabytes(bytes: u64) -> u64 {
+    bytes.div_ceil(1_000_000)
+}
+
+/// The lines for the Vosk voices: the voices if they are on this Mac, else the
+/// state of the download.
+fn vosk_lines(downloads: &Downloads, choice: &Choice) -> Vec<ChoiceEntry> {
+    let pack = crate::speech::vosk_pack();
+    let item = |id: &str, title: String| ChoiceEntry::Item {
+        id: id.to_owned(),
+        title,
+        checked: false,
+    };
+    match downloads.packs.state(&pack) {
+        PackState::Ready => {
+            let mut lines: Vec<ChoiceEntry> = crate::speech::VOSK_VOICES
+                .iter()
+                .map(|(voice, title)| {
+                    let own = Choice::Extra {
+                        engine: "vosk".to_owned(),
+                        voice: (*voice).to_owned(),
+                    };
+                    ChoiceEntry::Item {
+                        id: format!("voice:ru:{}", own.to_line()),
+                        title: format!("Vosk: {title}"),
+                        checked: *choice == own,
+                    }
+                })
+                .collect();
+            lines.push(item("pack:delete:vosk", "Удалить голоса Vosk…".to_owned()));
+            lines
+        }
+        PackState::Missing => vec![item(
+            "pack:get:vosk",
+            format!("Скачать голоса Vosk ({} МБ)…", megabytes(pack.size)),
+        )],
+        PackState::Downloading { done, total } => vec![item(
+            "pack:cancel:vosk",
+            format!(
+                "Vosk: загрузка {} %. Отменить",
+                done.saturating_mul(100) / total.max(1)
+            ),
+        )],
+        PackState::Unpacking => vec![ChoiceEntry::Heading(
+            "Vosk: проверка и распаковка…".to_owned(),
+        )],
+        PackState::Failed(reason) => vec![item(
+            "pack:get:vosk",
+            format!("Vosk: не скачалось ({reason}). Повторить"),
+        )],
+    }
+}
+
 /// The lines of the menu now. The list of voices is read again each time.
-pub(crate) fn entries(switch: &EngineSwitch) -> Vec<ChoiceEntry> {
+pub(crate) fn entries(switch: &EngineSwitch, downloads: Option<&Downloads>) -> Vec<ChoiceEntry> {
     let voices = switch.system_voices();
     let prefs = switch.preferences();
     let mut lines = vec![ChoiceEntry::Heading("Язык озвучки".to_owned())];
@@ -87,7 +142,17 @@ pub(crate) fn entries(switch: &EngineSwitch) -> Vec<ChoiceEntry> {
             Choice::System(id) if !voices.iter().any(|v| v.id == id && v.language == code) => {
                 Choice::Auto
             }
-            saved @ (Choice::Auto | Choice::Piper | Choice::System(_)) => saved,
+            Choice::Extra { engine, voice }
+                if !switch
+                    .extra_voices()
+                    .iter()
+                    .any(|v| v.engine == engine && v.voice == voice && v.language == code) =>
+            {
+                Choice::Auto
+            }
+            saved @ (Choice::Auto | Choice::Piper | Choice::System(_) | Choice::Extra { .. }) => {
+                saved
+            }
         };
         let item = |line: String, text: String, checked: bool| ChoiceEntry::Item {
             id: format!("voice:{code}:{line}"),
@@ -118,6 +183,11 @@ pub(crate) fn entries(switch: &EngineSwitch) -> Vec<ChoiceEntry> {
                 choice == Choice::Piper,
             ));
         }
+        if code == "ru"
+            && let Some(downloads) = downloads
+        {
+            lines.extend(vosk_lines(downloads, &choice));
+        }
     }
     lines.push(ChoiceEntry::Separator);
     lines.push(ChoiceEntry::Item {
@@ -137,11 +207,39 @@ enum Picked {
         choice: Choice,
     },
     Download,
+    /// Get, cancel or delete the downloaded voices of an engine.
+    Pack {
+        action: PackAction,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum PackAction {
+    Get,
+    Cancel,
+    Delete,
 }
 
 fn parse_id(id: &str) -> Option<Picked> {
     if id == "download" {
         return Some(Picked::Download);
+    }
+    if let Some(action) = id
+        .strip_prefix("pack:")
+        .and_then(|rest| rest.strip_suffix(":vosk"))
+    {
+        return match action {
+            "get" => Some(Picked::Pack {
+                action: PackAction::Get,
+            }),
+            "cancel" => Some(Picked::Pack {
+                action: PackAction::Cancel,
+            }),
+            "delete" => Some(Picked::Pack {
+                action: PackAction::Delete,
+            }),
+            _ => None,
+        };
     }
     if let Some(word) = id.strip_prefix("lang:") {
         return match word {
@@ -159,11 +257,63 @@ fn parse_id(id: &str) -> Option<Picked> {
     })
 }
 
+/// The alert to show before a line runs. A download and a delete ask first.
+fn confirm(id: &str) -> Option<ChoiceConfirm> {
+    let pack = crate::speech::vosk_pack();
+    let size = megabytes(pack.size);
+    match parse_id(id)? {
+        Picked::Pack {
+            action: PackAction::Get,
+        } => Some(ChoiceConfirm {
+            text: format!(
+                "Скачать голоса Vosk? Файл весит {size} МБ и займёт столько же места на диске. \
+                 Голоса Alpha Cephei под лицензией Apache-2.0. Скачивание идёт из интернета."
+            ),
+            agree: "Скачать".to_owned(),
+            cancel: "Отмена".to_owned(),
+        }),
+        Picked::Pack {
+            action: PackAction::Delete,
+        } => Some(ChoiceConfirm {
+            text: format!("Удалить голоса Vosk? Они освободят {size} МБ."),
+            agree: "Удалить".to_owned(),
+            cancel: "Отмена".to_owned(),
+        }),
+        Picked::Pack {
+            action: PackAction::Cancel,
+        }
+        | Picked::Language(_)
+        | Picked::Voice { .. }
+        | Picked::Download => None,
+    }
+}
+
+/// Run a pack action. A delete lets go of the worker first, so no file is open.
+fn run_pack(action: PackAction, downloads: Option<&Downloads>) {
+    let Some(downloads) = downloads else { return };
+    let pack = crate::speech::vosk_pack();
+    let result = match action {
+        PackAction::Get => downloads.packs.start(&pack),
+        PackAction::Cancel => {
+            downloads.packs.cancel(&pack);
+            Ok(())
+        }
+        PackAction::Delete => {
+            downloads.vosk.release();
+            downloads.packs.remove(&pack)
+        }
+    };
+    if let Err(error) = result {
+        crate::looks::log(&format!("vosk voices: {error}"));
+    }
+}
+
 /// Save the pick and speak the sample with it, or open the settings.
 fn pick(
     id: &str,
     switch: &EngineSwitch,
     speaker: &dyn Speaker,
+    downloads: Option<&Downloads>,
     open_settings: &dyn Fn(&str) -> Result<(), String>,
 ) {
     let Some(picked) = parse_id(id) else {
@@ -171,6 +321,10 @@ fn pick(
         return;
     };
     let (prefs, language) = match picked {
+        Picked::Pack { action } => {
+            run_pack(action, downloads);
+            return;
+        }
         Picked::Download => {
             if let Err(error) = open_settings(SETTINGS_URL) {
                 crate::looks::log(&format!("voice settings: {error}"));
@@ -204,6 +358,13 @@ fn pick(
     }
 }
 
+fn clone_downloads(downloads: &Downloads) -> Downloads {
+    Downloads {
+        packs: Arc::clone(&downloads.packs),
+        vosk: Arc::clone(&downloads.vosk),
+    }
+}
+
 fn open_in_settings(url: &str) -> Result<(), String> {
     std::process::Command::new("/usr/bin/open")
         .arg(url)
@@ -214,12 +375,29 @@ fn open_in_settings(url: &str) -> Result<(), String> {
 
 /// The submenu «Голос озвучки». `speaker` is the one that the feed and the
 /// commands use, so a sample goes through the echo guard too.
-pub(crate) fn menu(switch: Arc<EngineSwitch>, speaker: Arc<dyn Speaker>) -> ChoiceMenu {
+pub(crate) fn menu(
+    switch: Arc<EngineSwitch>,
+    speaker: Arc<dyn Speaker>,
+    downloads: Option<&Downloads>,
+) -> ChoiceMenu {
     let listed = Arc::clone(&switch);
+    let (shown, run) = (
+        downloads.map(clone_downloads),
+        downloads.map(clone_downloads),
+    );
     ChoiceMenu {
         title: "Голос озвучки".to_owned(),
-        entries: Box::new(move || entries(&listed)),
-        choose: Box::new(move |id| pick(id, &switch, speaker.as_ref(), &open_in_settings)),
+        entries: Box::new(move || entries(&listed, shown.as_ref())),
+        confirm: Box::new(confirm),
+        choose: Box::new(move |id| {
+            pick(
+                id,
+                &switch,
+                speaker.as_ref(),
+                run.as_ref(),
+                &open_in_settings,
+            );
+        }),
     }
 }
 
@@ -258,7 +436,37 @@ mod tests {
             None,
             "a language the menu does not list"
         );
+        assert_eq!(
+            parse_id("voice:ru:vosk:female_0"),
+            Some(Picked::Voice {
+                language: "ru",
+                choice: Choice::Extra {
+                    engine: "vosk".to_owned(),
+                    voice: "female_0".to_owned()
+                }
+            })
+        );
+        assert_eq!(
+            parse_id("pack:get:vosk"),
+            Some(Picked::Pack {
+                action: PackAction::Get
+            })
+        );
+        assert_eq!(parse_id("pack:burn:vosk"), None);
         assert_eq!(parse_id("what"), None);
+    }
+
+    #[test]
+    fn a_download_and_a_delete_ask_first_but_a_cancel_does_not() {
+        let get = confirm("pack:get:vosk").unwrap();
+        assert!(
+            get.text.contains("783 МБ") && get.text.contains("Apache-2.0"),
+            "{}",
+            get.text
+        );
+        assert!(confirm("pack:delete:vosk").is_some());
+        assert_eq!(confirm("pack:cancel:vosk"), None);
+        assert_eq!(confirm("voice:ru:piper"), None);
     }
 
     #[test]
@@ -298,7 +506,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let switch = switch_in(dir.path());
         let quiet = Quiet(Mutex::new(Vec::new()));
-        pick("voice:en:piper", &switch, &quiet, &|_| Ok(()));
+        pick("voice:en:piper", &switch, &quiet, None, &|_| Ok(()));
         let prefs = switch.preferences();
         assert_eq!(prefs.en, Choice::Piper);
         assert_eq!(prefs.ru, Choice::Auto, "the other language is untouched");
@@ -312,8 +520,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let switch = switch_in(dir.path());
         let quiet = Quiet(Mutex::new(Vec::new()));
-        pick("voice:ru:piper", &switch, &quiet, &|_| Ok(()));
-        pick("lang:en", &switch, &quiet, &|_| Ok(()));
+        pick("voice:ru:piper", &switch, &quiet, None, &|_| Ok(()));
+        pick("lang:en", &switch, &quiet, None, &|_| Ok(()));
         let prefs = switch.preferences();
         assert_eq!(prefs.language, ReadLanguage::En);
         assert_eq!(prefs.ru, Choice::Piper);
@@ -329,7 +537,7 @@ mod tests {
         let switch = switch_in(dir.path());
         let quiet = Quiet(Mutex::new(Vec::new()));
         let opened = Mutex::new(Vec::new());
-        pick("download", &switch, &quiet, &|url| {
+        pick("download", &switch, &quiet, None, &|url| {
             opened.lock().unwrap().push(url.to_owned());
             Ok(())
         });
@@ -341,7 +549,7 @@ mod tests {
     #[test]
     fn the_menu_with_no_voices_offers_the_languages_auto_and_the_download() {
         let dir = tempfile::tempdir().unwrap();
-        let lines = entries(&switch_in(dir.path()));
+        let lines = entries(&switch_in(dir.path()), None);
         let checked: Vec<_> = lines
             .iter()
             .filter_map(|l| match l {

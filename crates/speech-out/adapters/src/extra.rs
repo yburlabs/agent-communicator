@@ -1,0 +1,184 @@
+//! Voices of other engines, which the app downloads on request.
+//!
+//! [`PackSpeaker`] runs the speech worker on the files of a [`Pack`] once they
+//! are on this Mac. [`EngineSwitch`](crate::EngineSwitch) sees only the
+//! [`ExtraSpeaker`] trait, so a new downloaded engine is a new implementation.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use speech_out::{ExtraVoice, Voice};
+use speech_out_contract::{SpeechError, SpeechHandler};
+
+use crate::catalog::VoiceSource;
+use crate::packs::{Pack, Packs};
+use crate::speaker::{ProcessSpeaker, SpeakerConfig};
+
+/// An engine whose voices can be missing from this Mac.
+pub trait ExtraSpeaker: Send + Sync {
+    /// The name of the engine, such as `vosk`.
+    fn engine(&self) -> &str;
+
+    /// The voices that can read now. It is empty until the files are on this Mac.
+    fn voices(&self) -> Vec<ExtraVoice>;
+
+    /// Read `text` with `voice`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpeechError::NotAvailable`] if the files are not there.
+    fn speak(
+        &self,
+        voice: &str,
+        text: &str,
+        language: &str,
+        events: SpeechHandler,
+    ) -> Result<(), SpeechError>;
+
+    /// Stop the speech now.
+    fn stop(&self);
+
+    /// Let go of the worker, for example before the files are removed.
+    fn release(&self);
+}
+
+/// Names the files of a ready pack: the config, the model and more.
+pub type Files = fn(&Path) -> (PathBuf, PathBuf, Vec<(String, PathBuf)>);
+
+/// What a [`PackSpeaker`] needs.
+#[derive(Debug)]
+pub struct PackSpec {
+    /// The name of the engine.
+    pub engine: String,
+    /// The pack that holds the files.
+    pub pack: Pack,
+    /// The language that the voices speak.
+    pub language: String,
+    /// The names of the voices.
+    pub voices: Vec<String>,
+    /// The speech worker executable.
+    pub worker: PathBuf,
+    /// The ONNX Runtime library.
+    pub runtime: PathBuf,
+    /// The argument that tells the worker which engine to run.
+    pub argument: String,
+    /// Where the files are inside the folder of the pack.
+    pub files: Files,
+}
+
+/// Runs the speech worker on the files of a downloaded pack. The worker starts
+/// at the first speech, after the pack is ready.
+pub struct PackSpeaker {
+    spec: PackSpec,
+    packs: Arc<Packs>,
+    speaker: Mutex<Option<Arc<ProcessSpeaker>>>,
+}
+
+impl std::fmt::Debug for PackSpeaker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PackSpeaker")
+            .field("engine", &self.spec.engine)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PackSpeaker {
+    /// A speaker for `spec`. Nothing runs until the first speech.
+    #[must_use]
+    pub const fn new(spec: PackSpec, packs: Arc<Packs>) -> Self {
+        Self {
+            spec,
+            packs,
+            speaker: Mutex::new(None),
+        }
+    }
+
+    fn speaker(&self) -> Result<Arc<ProcessSpeaker>, SpeechError> {
+        let running = self
+            .speaker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(running) = running {
+            return Ok(running);
+        }
+        let folder = self
+            .packs
+            .folder(&self.spec.pack)
+            .ok_or(SpeechError::NotAvailable)?;
+        let (config, model, extra) = (self.spec.files)(&folder);
+        let speaker = Arc::new(
+            ProcessSpeaker::new(SpeakerConfig {
+                worker: self.spec.worker.clone(),
+                runtime: self.spec.runtime.clone(),
+                voices: vec![VoiceSource {
+                    voice: Voice {
+                        engine: self.spec.engine.clone(),
+                        name: self.spec.engine.clone(),
+                        language: self.spec.language.clone(),
+                    },
+                    config,
+                    model,
+                    extra,
+                }],
+                args: vec![OsString::from(&self.spec.argument)],
+            })
+            .map_err(SpeechError::Failed)?,
+        );
+        let mut held = self.speaker.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(Arc::clone(held.get_or_insert(speaker)))
+    }
+}
+
+impl ExtraSpeaker for PackSpeaker {
+    fn engine(&self) -> &str {
+        &self.spec.engine
+    }
+
+    fn voices(&self) -> Vec<ExtraVoice> {
+        if self.packs.folder(&self.spec.pack).is_none() {
+            return Vec::new();
+        }
+        self.spec
+            .voices
+            .iter()
+            .map(|voice| ExtraVoice {
+                engine: self.spec.engine.clone(),
+                voice: voice.clone(),
+                language: self.spec.language.clone(),
+            })
+            .collect()
+    }
+
+    fn speak(
+        &self,
+        voice: &str,
+        text: &str,
+        language: &str,
+        events: SpeechHandler,
+    ) -> Result<(), SpeechError> {
+        self.speaker()?.speak_as(voice, text, language, events)
+    }
+
+    fn stop(&self) {
+        let speaker = self
+            .speaker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(speaker) = speaker {
+            speech_out_contract::Speaker::stop(speaker.as_ref());
+        }
+    }
+
+    fn release(&self) {
+        // Dropping the speaker ends its worker and its memory.
+        drop(
+            self.speaker
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
+    }
+}

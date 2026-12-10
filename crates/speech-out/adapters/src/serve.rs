@@ -247,6 +247,8 @@ mod tests {
             language: "en".to_owned(),
             config: Vec::new(),
             model: Vec::new(),
+            voice: String::new(),
+            extra: Vec::new(),
         });
         let replies = run(&[bad, speak(1, "en", "Hello.")]);
         assert_eq!(
