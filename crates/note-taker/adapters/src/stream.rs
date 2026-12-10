@@ -1,0 +1,166 @@
+//! Reads the lines that `claude -p --output-format stream-json` prints.
+
+use note_taker_contract::{BatchReport, ReportStatus, SessionEvent};
+use serde::Deserialize;
+use serde_json::Value;
+
+/// The tool through which the agent ends a batch.
+pub(crate) const REPORT_TOOL: &str = "report_batch";
+
+#[derive(Deserialize)]
+struct ReportInput {
+    status: String,
+    from_seq: i64,
+    to_seq: i64,
+    #[serde(default)]
+    note_ids: Vec<i64>,
+    #[serde(default)]
+    message: String,
+}
+
+fn status(text: &str) -> Option<ReportStatus> {
+    match text {
+        "ok" => Some(ReportStatus::Ok),
+        "nothing" => Some(ReportStatus::Nothing),
+        "error" => Some(ReportStatus::Error),
+        _ => None,
+    }
+}
+
+fn number(value: &Value, key: &str) -> u64 {
+    value.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// The events in one output line. A line that is not JSON, or that holds
+/// nothing the app needs, gives no events.
+pub(crate) fn parse_line(line: &str) -> Vec<SessionEvent> {
+    let Ok(value) = serde_json::from_str::<Value>(line) else {
+        return Vec::new();
+    };
+    match value.get("type").and_then(Value::as_str) {
+        Some("assistant") => assistant(&value),
+        Some("system") if value.get("subtype").and_then(Value::as_str) == Some("api_retry") => {
+            vec![SessionEvent::Retry {
+                error: value
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_owned(),
+                delay_ms: number(&value, "retry_delay_ms"),
+            }]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn assistant(value: &Value) -> Vec<SessionEvent> {
+    let Some(message) = value.get("message") else {
+        return Vec::new();
+    };
+    let mut events = Vec::new();
+    if let Some(usage) = message.get("usage") {
+        let tokens = [
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+            "output_tokens",
+        ]
+        .iter()
+        .map(|key| number(usage, key))
+        .sum();
+        events.push(SessionEvent::Usage { tokens });
+    }
+    let blocks = message
+        .get("content")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    for block in blocks {
+        let is_report = block.get("type").and_then(Value::as_str) == Some("tool_use")
+            && block
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| name.ends_with(REPORT_TOOL));
+        if !is_report {
+            continue;
+        }
+        let parsed = block
+            .get("input")
+            .and_then(|input| serde_json::from_value::<ReportInput>(input.clone()).ok())
+            .and_then(|input| {
+                Some(BatchReport {
+                    status: status(&input.status)?,
+                    from_seq: input.from_seq,
+                    to_seq: input.to_seq,
+                    note_ids: input.note_ids,
+                    message: input.message,
+                })
+            });
+        if let Some(report) = parsed {
+            events.push(SessionEvent::Report(report));
+        }
+    }
+    events
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_call_becomes_a_report() {
+        let line = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"},{"type":"tool_use","name":"mcp__agent-communicator__report_batch","input":{"status":"ok","from_seq":3,"to_seq":7,"note_ids":[1,2],"message":"two notes"}}],"usage":{"input_tokens":10,"cache_read_input_tokens":100,"output_tokens":5}}}"#;
+        let events = parse_line(line);
+        assert_eq!(
+            events[0],
+            SessionEvent::Usage { tokens: 115 },
+            "context size"
+        );
+        assert_eq!(
+            events[1],
+            SessionEvent::Report(BatchReport {
+                status: ReportStatus::Ok,
+                from_seq: 3,
+                to_seq: 7,
+                note_ids: vec![1, 2],
+                message: "two notes".to_owned()
+            }),
+            "report"
+        );
+    }
+
+    #[test]
+    fn a_bad_report_is_no_report() {
+        let wrong_status = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"report_batch","input":{"status":"maybe","from_seq":1,"to_seq":2}}]}}"#;
+        assert!(parse_line(wrong_status).is_empty(), "unknown status");
+        let missing = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"report_batch","input":{"status":"ok"}}]}}"#;
+        assert!(parse_line(missing).is_empty(), "missing range");
+        let other_tool = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"write_note","input":{}}]}}"#;
+        assert!(parse_line(other_tool).is_empty(), "other tool");
+    }
+
+    #[test]
+    fn a_retry_event_carries_the_error_and_the_delay() {
+        let line = r#"{"type":"system","subtype":"api_retry","attempt":1,"retry_delay_ms":2000,"error":"rate_limit"}"#;
+        assert_eq!(
+            parse_line(line),
+            vec![SessionEvent::Retry {
+                error: "rate_limit".to_owned(),
+                delay_ms: 2_000
+            }],
+            "retry"
+        );
+    }
+
+    #[test]
+    fn noise_gives_nothing() {
+        for line in [
+            "",
+            "not json",
+            r#"{"type":"system","subtype":"init"}"#,
+            r#"{"type":"user"}"#,
+            "[]",
+        ] {
+            assert!(parse_line(line).is_empty(), "{line:?}");
+        }
+    }
+}
