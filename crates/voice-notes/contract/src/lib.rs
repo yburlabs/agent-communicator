@@ -37,6 +37,26 @@ pub struct Note {
     pub content: NewNote,
 }
 
+/// A link from one note to another, with an optional short relation such as `from` or `contradicts`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewLink {
+    /// The note that the link starts at.
+    pub from_id: i64,
+    /// The note that the link points to.
+    pub to_id: i64,
+    /// What the first note is to the second: one line, up to 40 characters.
+    pub relation: Option<String>,
+}
+
+/// A stored link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    /// What the link says.
+    pub content: NewLink,
+    /// When the link was made, in milliseconds since the Unix epoch.
+    pub created_at_ms: i64,
+}
+
 /// Why a notes call failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotesError {
@@ -74,6 +94,28 @@ pub trait Notes: Send + Sync {
     ///
     /// Returns an error if the store fails.
     fn write(&self, note: NewNote, now_ms: i64) -> Result<Note, NotesError>;
+
+    /// Replace the content of note `id`. The id and the creation time stay. A catalog from
+    /// the core of this module checks it against the template first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if there is no note `id` or the store fails.
+    fn update(&self, id: i64, note: NewNote) -> Result<Note, NotesError>;
+
+    /// Link two notes. If the link exists, only its relation changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a note does not exist or the store fails.
+    fn link(&self, link: NewLink, now_ms: i64) -> Result<Link, NotesError>;
+
+    /// Every link that starts or ends at note `id`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the store fails.
+    fn links_of(&self, id: i64) -> Result<Vec<Link>, NotesError>;
 
     /// The newest notes, optionally of one category, at most `limit`.
     ///

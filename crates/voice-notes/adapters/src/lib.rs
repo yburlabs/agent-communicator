@@ -7,13 +7,17 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use voice_notes_contract::{CategoryCount, NewNote, Note, Notes, NotesError};
+use voice_notes_contract::{CategoryCount, Link, NewLink, NewNote, Note, Notes, NotesError};
 
 /// How long a call waits for another process that holds the write lock.
 const BUSY_TIMEOUT_MS: u64 = 5_000;
 
 /// The schema. The journal owns `PRAGMA user_version` in the same file, so
 /// this module keeps its own version in `schema_versions`.
+///
+/// Every statement is idempotent, so the same script also migrates a file
+/// of an older version and keeps its notes: version 2 adds `links` and the
+/// trigger that keeps the search index in step with an updated note.
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS schema_versions (module TEXT PRIMARY KEY, version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS notes (
@@ -33,7 +37,21 @@ CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
 CREATE TRIGGER IF NOT EXISTS notes_ai AFTER INSERT ON notes BEGIN
     INSERT INTO notes_fts(rowid, title, body, tags) VALUES (new.id, new.title, new.body, new.tags);
 END;
-INSERT OR IGNORE INTO schema_versions (module, version) VALUES ('voice-notes', 1);
+CREATE TRIGGER IF NOT EXISTS notes_au AFTER UPDATE ON notes BEGIN
+    INSERT INTO notes_fts(notes_fts, rowid, title, body, tags)
+        VALUES ('delete', old.id, old.title, old.body, old.tags);
+    INSERT INTO notes_fts(rowid, title, body, tags) VALUES (new.id, new.title, new.body, new.tags);
+END;
+CREATE TABLE IF NOT EXISTS links (
+    from_id INTEGER NOT NULL REFERENCES notes (id),
+    to_id INTEGER NOT NULL REFERENCES notes (id),
+    relation TEXT,
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (from_id, to_id)
+);
+CREATE INDEX IF NOT EXISTS links_by_target ON links (to_id);
+INSERT INTO schema_versions (module, version) VALUES ('voice-notes', 2)
+    ON CONFLICT (module) DO UPDATE SET version = MAX(version, excluded.version);
 ";
 
 const COLUMNS: &str = "id, created_at_ms, category, tags, title, body, from_seq, to_seq";
@@ -55,6 +73,17 @@ fn to_note(row: &Row<'_>) -> rusqlite::Result<Note> {
             from_seq: row.get(6)?,
             to_seq: row.get(7)?,
         },
+    })
+}
+
+fn to_link(row: &Row<'_>) -> rusqlite::Result<Link> {
+    Ok(Link {
+        content: NewLink {
+            from_id: row.get(0)?,
+            to_id: row.get(1)?,
+            relation: row.get(2)?,
+        },
+        created_at_ms: row.get(3)?,
     })
 }
 
@@ -153,6 +182,63 @@ impl Notes for SqliteNotes {
             created_at_ms: now_ms,
             content: note,
         })
+    }
+
+    fn update(&self, id: i64, note: NewNote) -> Result<Note, NotesError> {
+        let tags = note.tags.join(" ");
+        let changed = self
+            .with_connection(|connection| {
+                connection.execute(
+                    "UPDATE notes SET category = ?2, tags = ?3, title = ?4, body = ?5,
+                         from_seq = ?6, to_seq = ?7
+                     WHERE id = ?1",
+                    params![
+                        id,
+                        note.category,
+                        tags,
+                        note.title,
+                        note.body,
+                        note.from_seq,
+                        note.to_seq
+                    ],
+                )
+            })
+            .map_err(|e| fail(&e))?;
+        if changed == 0 {
+            return Err(NotesError::Invalid(format!("there is no note {id}")));
+        }
+        self.read(id)?
+            .ok_or_else(|| NotesError::Store(format!("note {id} vanished after the update")))
+    }
+
+    fn link(&self, link: NewLink, now_ms: i64) -> Result<Link, NotesError> {
+        self.with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO links (from_id, to_id, relation, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (from_id, to_id) DO UPDATE SET relation = excluded.relation",
+                params![link.from_id, link.to_id, link.relation, now_ms],
+            )?;
+            connection.query_row(
+                "SELECT from_id, to_id, relation, created_at_ms FROM links
+                 WHERE from_id = ?1 AND to_id = ?2",
+                [link.from_id, link.to_id],
+                to_link,
+            )
+        })
+        .map_err(|e| fail(&e))
+    }
+
+    fn links_of(&self, id: i64) -> Result<Vec<Link>, NotesError> {
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "SELECT from_id, to_id, relation, created_at_ms FROM links
+                 WHERE from_id = ?1 OR to_id = ?1 ORDER BY created_at_ms, from_id, to_id",
+            )?;
+            let rows = statement.query_map([id], to_link)?;
+            rows.collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|e| fail(&e))
     }
 
     fn list(&self, category: Option<&str>, limit: usize) -> Result<Vec<Note>, NotesError> {
@@ -326,6 +412,154 @@ mod tests {
                 .len(),
             1,
             "reopened"
+        );
+    }
+
+    #[test]
+    fn an_update_replaces_the_content_and_the_search_follows() {
+        let notes = SqliteNotes::open_in_memory().unwrap();
+        let first = notes
+            .write(new("fact", "Old title", "Cats sleep."), 100)
+            .unwrap();
+        let mut better = new("idea", "Dogs bark", "Dogs bark at night.");
+        better.to_seq = 9;
+        let updated = notes.update(first.id, better.clone()).unwrap();
+        assert_eq!(
+            (updated.id, updated.created_at_ms, updated.content),
+            (first.id, 100, better),
+            "same id and time, new content"
+        );
+        assert!(
+            notes.search("cats", 10).unwrap().is_empty(),
+            "old text gone"
+        );
+        assert_eq!(notes.search("dogs", 10).unwrap().len(), 1, "new text found");
+        assert!(
+            matches!(
+                notes.update(9, new("a", "b", "c.")),
+                Err(NotesError::Invalid(_))
+            ),
+            "no such note"
+        );
+    }
+
+    fn pair() -> NewLink {
+        NewLink {
+            from_id: 1,
+            to_id: 2,
+            relation: Some("from".to_owned()),
+        }
+    }
+
+    #[test]
+    fn links_show_in_both_directions_and_a_repeat_changes_the_relation() {
+        let notes = SqliteNotes::open_in_memory().unwrap();
+        for title in ["a", "b", "c"] {
+            notes.write(new("fact", title, "x."), 1).unwrap();
+        }
+        let made = notes.link(pair(), 10).unwrap();
+        assert_eq!(made.created_at_ms, 10, "time");
+        notes
+            .link(
+                NewLink {
+                    from_id: 3,
+                    to_id: 1,
+                    relation: None,
+                },
+                20,
+            )
+            .unwrap();
+        let of_one = notes.links_of(1).unwrap();
+        assert_eq!(of_one.len(), 2, "out and in");
+        assert_eq!(notes.links_of(2).unwrap().len(), 1, "in only");
+        let again = notes
+            .link(
+                NewLink {
+                    relation: Some("source".to_owned()),
+                    ..pair()
+                },
+                30,
+            )
+            .unwrap();
+        assert_eq!(
+            (again.content.relation, again.created_at_ms),
+            (Some("source".to_owned()), 10),
+            "new relation, first time"
+        );
+        assert_eq!(notes.links_of(1).unwrap().len(), 2, "no duplicate");
+    }
+
+    #[test]
+    fn a_file_of_version_1_migrates_and_keeps_its_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcripts.sqlite");
+        {
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(
+                "CREATE TABLE schema_versions (module TEXT PRIMARY KEY, version INTEGER NOT NULL);
+                 CREATE TABLE notes (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT, created_at_ms INTEGER NOT NULL,
+                     category TEXT NOT NULL, tags TEXT NOT NULL, title TEXT NOT NULL,
+                     body TEXT NOT NULL, from_seq INTEGER NOT NULL, to_seq INTEGER NOT NULL);
+                 CREATE VIRTUAL TABLE notes_fts USING fts5(
+                     title, body, tags, content='notes', content_rowid='id',
+                     tokenize='unicode61 remove_diacritics 2');
+                 CREATE TRIGGER notes_ai AFTER INSERT ON notes BEGIN
+                     INSERT INTO notes_fts(rowid, title, body, tags)
+                         VALUES (new.id, new.title, new.body, new.tags);
+                 END;
+                 INSERT INTO schema_versions VALUES ('voice-notes', 1);
+                 INSERT INTO notes (created_at_ms, category, tags, title, body, from_seq, to_seq)
+                     VALUES (5, 'work', 'plan', 'Old note', 'Kept after the migration.', 1, 2);
+                 INSERT INTO notes_fts(rowid, title, body, tags)
+                     VALUES (1, 'Old note', 'Kept after the migration.', 'plan');",
+            )
+            .unwrap();
+        };
+        let notes = SqliteNotes::open(&path).unwrap();
+        assert_eq!(
+            notes.read(1).unwrap().unwrap().content.title,
+            "Old note",
+            "kept"
+        );
+        assert_eq!(
+            notes.search("migration", 10).unwrap().len(),
+            1,
+            "still searchable"
+        );
+        let second = notes.write(new("work", "New", "Second."), 6).unwrap();
+        notes
+            .link(
+                NewLink {
+                    from_id: second.id,
+                    to_id: 1,
+                    relation: None,
+                },
+                7,
+            )
+            .unwrap();
+        notes
+            .update(1, new("work", "Renamed", "Edited text."))
+            .unwrap();
+        assert_eq!(
+            notes.search("renamed", 10).unwrap().len(),
+            1,
+            "update indexed"
+        );
+        let version: i64 = notes.with_connection(|c| {
+            c.query_row(
+                "SELECT version FROM schema_versions WHERE module = 'voice-notes'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        });
+        assert_eq!(version, 2, "version recorded");
+        drop(notes);
+        assert_eq!(
+            SqliteNotes::open(&path).unwrap().links_of(1).unwrap().len(),
+            1,
+            "a second open is harmless"
         );
     }
 }

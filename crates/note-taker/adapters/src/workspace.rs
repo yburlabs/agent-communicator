@@ -85,5 +85,12 @@ mod tests {
             "consumer filled in"
         );
         assert!(prompt.contains("report_batch"), "the report rule");
+        for tool in ["search_notes", "update_note", "link_notes"] {
+            assert!(prompt.contains(tool), "{tool}");
+        }
+        assert!(
+            prompt.trim_end().ends_with(&format!("`{CONSUMER}`.")),
+            "the consumer name stays last, so the cached prefix is stable"
+        );
     }
 }
