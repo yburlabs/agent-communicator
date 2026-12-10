@@ -118,6 +118,10 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# The speech engine is too slow without optimization to run its tests.
+[profile.dev.package.tinyasr]
+opt-level = 3
+
 # The shipped binary: one codegen unit and whole-program LTO make it small
 # and fast. A panic aborts, because unwinding cannot cross Objective-C frames.
 [profile.release]

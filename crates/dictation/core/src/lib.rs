@@ -142,7 +142,7 @@ impl TurnAssembler {
             TranscriptEvent::EndOfTurn { at, probability } => {
                 self.last_at = self.last_at.max(at);
                 if probability > SENTENCE_END {
-                    self.take_turn()
+                    self.take_turn(false)
                 } else {
                     None
                 }
@@ -152,7 +152,7 @@ impl TurnAssembler {
 
     /// The session ended. Returns the words that no turn holds yet.
     pub fn finish(&mut self) -> Option<Turn> {
-        self.take_turn()
+        self.take_turn(true)
     }
 
     const fn note_end(&mut self, words: &[Word]) {
@@ -161,7 +161,9 @@ impl TurnAssembler {
         }
     }
 
-    fn take_turn(&mut self) -> Option<Turn> {
+    // `use_partial`: with no final words, keep the open text. Only the end of the
+    // session does that: at its end the engine sends the end of turn before the last words.
+    fn take_turn(&mut self, use_partial: bool) -> Option<Turn> {
         let words = std::mem::take(&mut self.committed);
         let partial = std::mem::take(&mut self.partial);
         let (text, started_at, ended_at) = match (words.first(), words.last()) {
@@ -174,7 +176,8 @@ impl TurnAssembler {
                 (text, first.start, last.end)
             }
             // The engine gave no final words: keep what the user saw.
-            _ => (partial, self.last_at, self.last_at),
+            _ if use_partial => (partial, self.last_at, self.last_at),
+            _ => return None,
         };
         let text = text.trim().to_owned();
         if text.is_empty() {
@@ -338,6 +341,22 @@ mod tests {
             }),
             "partial turn"
         );
+    }
+
+    #[test]
+    fn the_end_of_turn_before_the_last_words_gives_one_turn() {
+        let mut a = TurnAssembler::new(mic());
+        a.push(TranscriptEvent::Partial {
+            text: "Hello.".to_owned(),
+        });
+        assert_eq!(a.push(end_of_turn(1.0, 0.8)), None, "no final words yet");
+        a.push(commit(vec![word("Hello.", 0.1, 0.6)]));
+        assert_eq!(
+            a.finish().map(|t| t.text),
+            Some("Hello.".to_owned()),
+            "one turn"
+        );
+        assert_eq!(a.finish(), None, "no second turn");
     }
 
     #[test]
