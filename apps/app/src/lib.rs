@@ -5,16 +5,19 @@
 //! [`run_with`].
 
 mod looks;
+mod voice;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 
 use button_look::look_for;
 use button_look_adapters::appkit;
 use button_look_adapters::{FileLedger, app_id};
 use button_look_contract::{LedgerError, LookKey};
 pub use looks::{LedgerLooks, PreviewLooks, fallback_look};
+pub use voice::{Locations, Ports, Voice};
 
 /// The most serials that one snapshot run draws.
 const MAX_SNAPSHOT_SERIALS: u64 = 500;
@@ -120,7 +123,33 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         ));
         return Ok(Vec::new());
     }
-    appkit::run(Box::new(LedgerLooks::new(ledger)), trace).map(|()| Vec::new())
+    let voice = open_voice(&ledgers.app_id());
+    let setup: Box<dyn FnOnce(&appkit::FloatingButton)> = Box::new(move |button| {
+        let Some(voice) = voice else { return };
+        let starter = Rc::clone(&voice);
+        button.set_on_listening(Box::new(move |listening| {
+            if listening {
+                starter.start();
+            } else {
+                starter.stop();
+            }
+        }));
+        button.set_level_source(Box::new(move || voice.take_level()));
+    });
+    appkit::run_with_setup(Box::new(LedgerLooks::new(ledger)), trace, setup).map(|()| Vec::new())
+}
+
+/// Opens voice input in the app bundle. Without it the button still works,
+/// so a failure only logs.
+fn open_voice(app_id: &str) -> Option<Rc<Voice>> {
+    let opened = Locations::bundle(app_id).and_then(|places| Voice::product(&places));
+    match opened {
+        Ok(voice) => Some(Rc::new(voice)),
+        Err(error) => {
+            looks::log(&format!("voice input is off: {error}"));
+            None
+        }
+    }
 }
 
 /// Gives one line for each written path.

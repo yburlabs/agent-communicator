@@ -15,7 +15,9 @@
 
 use core::cell::{Cell, OnceCell, RefCell};
 
+use block2::RcBlock;
 use button_look_contract::{ButtonLook, SymbolRendering, SymbolScale, SymbolWeight};
+use objc2::Message as _;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::runtime::ProtocolObject;
@@ -38,7 +40,7 @@ use objc2_app_kit::{
 use objc2_core_foundation::CGPoint;
 use objc2_foundation::{
     NSArray, NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNumber,
-    NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, ns_string,
+    NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer, ns_string,
 };
 use objc2_quartz_core::{CAGradientLayer, CALayer, CAShapeLayer, CATransform3D};
 
@@ -76,6 +78,26 @@ struct ListenHook(RefCell<Option<Listener>>);
 
 /// The code that a [`ListenHook`] calls.
 type Listener = Box<dyn Fn(bool)>;
+
+/// The code that gives the sound level, from 0 to 1.
+type LevelSource = Box<dyn Fn() -> f32>;
+
+/// The code that gives the sound level, if there is any.
+#[derive(Default)]
+struct LevelHook(RefCell<Option<LevelSource>>);
+
+impl core::fmt::Debug for LevelHook {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(if self.0.borrow().is_some() {
+            "LevelHook(set)"
+        } else {
+            "LevelHook(none)"
+        })
+    }
+}
+
+/// How often the button reads the sound level while it listens, in seconds.
+const LEVEL_INTERVAL_SECONDS: f64 = 1.0 / 30.0;
 
 impl ListenHook {
     fn call(&self, listening: bool) {
@@ -124,6 +146,10 @@ struct Ivars {
     listening: Cell<bool>,
     /// Tells another module when listening starts or ends.
     on_listening: ListenHook,
+    /// Gives the sound level while the button listens. It is read about 30 times a second.
+    level_source: LevelHook,
+    /// The timer that reads `level_source`. It runs only while the button listens.
+    level_timer: RefCell<Option<Retained<NSTimer>>>,
     /// What assistive apps call the current symbol.
     symbol_name: RefCell<String>,
     press: Cell<Option<Press>>,
@@ -330,6 +356,8 @@ impl ButtonView {
             hovered: Cell::new(false),
             listening: Cell::new(false),
             on_listening: ListenHook::default(),
+            level_source: LevelHook::default(),
+            level_timer: RefCell::new(None),
             symbol_name: RefCell::new(String::new()),
             press: Cell::new(None),
             reduce_motion: Cell::new(None),
@@ -748,6 +776,7 @@ impl ButtonView {
         if ivars.listening.replace(false) {
             trace::event(&format!("click, listening off, serial {serial}"), trace_on);
             self.show_mode(from, false);
+            self.stop_level_timer();
             ivars.on_listening.call(false);
             return;
         }
@@ -788,7 +817,49 @@ impl ButtonView {
                 &look.palette.hover_stops,
             );
         }
+        self.start_level_timer();
         ivars.on_listening.call(true);
+    }
+
+    /// Starts to read the level source about 30 times a second, if there is one.
+    fn start_level_timer(&self) {
+        let ivars = self.ivars();
+        if ivars.level_source.0.borrow().is_none() || ivars.level_timer.borrow().is_some() {
+            return;
+        }
+        // The timer holds the block, so the block holds the view only weakly.
+        let view = objc2::rc::Weak::from_retained(&self.retain());
+        let block = RcBlock::new(move |_timer: core::ptr::NonNull<NSTimer>| {
+            if let Some(view) = view.load() {
+                let level = view
+                    .ivars()
+                    .level_source
+                    .0
+                    .borrow()
+                    .as_ref()
+                    .map(|source| source());
+                if let Some(level) = level {
+                    view.set_level(level);
+                }
+            }
+        });
+        // SAFETY: the block takes the timer, as the API says, and it runs on the main
+        // thread: this view and its timer live there.
+        let timer = unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+                LEVEL_INTERVAL_SECONDS,
+                true,
+                &block,
+            )
+        };
+        ivars.level_timer.replace(Some(timer));
+    }
+
+    /// Stops the level timer.
+    fn stop_level_timer(&self) {
+        if let Some(timer) = self.ivars().level_timer.take() {
+            timer.invalidate();
+        }
     }
 
     /// Swells the aurora with the sound `level`, 0 to 1, while the button
@@ -1032,6 +1103,12 @@ impl FloatingButton {
     /// `false` when a click ends it.
     pub fn set_on_listening(&self, hook: Box<dyn Fn(bool)>) {
         self.view.ivars().on_listening.0.replace(Some(hook));
+    }
+
+    /// Reads the sound level from `source`, about 30 times a second, while
+    /// the button listens: an RMS from 0 to 1. It replaces any earlier source.
+    pub fn set_level_source(&self, source: Box<dyn Fn() -> f32>) {
+        self.view.ivars().level_source.0.replace(Some(source));
     }
 
     /// Takes the sound level while the button listens: an RMS from 0 to 1,

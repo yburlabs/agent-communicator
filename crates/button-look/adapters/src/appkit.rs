@@ -69,6 +69,20 @@ pub fn main_thread() -> Result<MainThreadMarker, String> {
 ///
 /// Gives an error if it is not on the main thread.
 pub fn run(source: Box<dyn LookSource>, trace: bool) -> Result<(), String> {
+    run_with_setup(source, trace, Box::new(|_button| {}))
+}
+
+/// Like [`run`], and calls `setup` with the button before the event loop
+/// starts, so the caller can hook into listening and the sound level.
+///
+/// # Errors
+///
+/// Gives an error if it is not on the main thread.
+pub fn run_with_setup(
+    source: Box<dyn LookSource>,
+    trace: bool,
+    setup: Box<dyn FnOnce(&FloatingButton)>,
+) -> Result<(), String> {
     let mtm = main_thread()?;
     let app = NSApplication::sharedApplication(mtm);
     // A regular app has a Dock icon, and computer use can see it.
@@ -77,6 +91,7 @@ pub fn run(source: Box<dyn LookSource>, trace: bool) -> Result<(), String> {
     app.setMainMenu(Some(&bar));
     let button = FloatingButton::new(mtm, source);
     button.set_trace(trace);
+    setup(&button);
     // The menu items hold only a weak reference, so this binding keeps the
     // updater until the app quits.
     let updates = updater::start(mtm, trace);
