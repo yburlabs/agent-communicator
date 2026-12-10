@@ -25,6 +25,8 @@
 	<string>APPL</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>AgentCommunicator listens to the sound that this Mac plays, such as a call, to turn it into text on this Mac. The audio is never saved or sent.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
