@@ -345,7 +345,7 @@ mod tests {
 
     #[test]
     fn the_end_of_turn_before_the_last_words_gives_one_turn() {
-        let mut a = TurnAssembler::new();
+        let mut a = TurnAssembler::new(mic());
         a.push(TranscriptEvent::Partial {
             text: "Hello.".to_owned(),
         });

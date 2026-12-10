@@ -9,7 +9,7 @@ mod tests {
 
     use dictation::TurnAssembler;
     use dictation_adapters::{FileAudioSource, ProcessRecognizer};
-    use dictation_contract::{AudioSource, EngineInfo, Recognizer};
+    use dictation_contract::{AudioSource, Channel, EngineInfo, Recognizer};
 
     fn models(file: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -48,7 +48,9 @@ mod tests {
         let session = Arc::new(Mutex::new(
             recognizer.start_session().expect("worker starts"),
         ));
-        let assembler = Arc::new(Mutex::new(TurnAssembler::new()));
+        let assembler = Arc::new(Mutex::new(TurnAssembler::new(Channel::Input {
+            device: "file".to_owned(),
+        })));
         let turns = Arc::new(Mutex::new(Vec::new()));
         let (s, a, t) = (
             Arc::clone(&session),
