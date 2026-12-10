@@ -19,12 +19,33 @@ const NOW: i64 = 1_796_904_000_000;
 pub(crate) fn trials() -> Vec<Trial> {
     vec![
         trial(
-            "hover_shows_the_mini_card_beside_the_button",
-            hover_shows_the_mini_card_beside_the_button,
+            "hover_shows_the_satellite_beside_the_button",
+            hover_shows_the_satellite_beside_the_button,
         ),
         trial(
-            "a_rest_on_the_mini_card_expands_the_feed",
-            a_rest_on_the_mini_card_expands_the_feed,
+            "the_satellite_orbits_only_while_the_pointer_is_on_the_button",
+            the_satellite_orbits_only_while_the_pointer_is_on_the_button,
+        ),
+        trial(
+            "reduce_motion_parks_the_satellite",
+            reduce_motion_parks_the_satellite,
+        ),
+        trial(
+            "a_rest_on_the_satellite_expands_the_feed",
+            a_rest_on_the_satellite_expands_the_feed,
+        ),
+        trial(
+            "a_click_on_the_satellite_opens_the_feed",
+            a_click_on_the_satellite_opens_the_feed,
+        ),
+        trial(
+            "a_click_outside_collapses_the_feed",
+            a_click_outside_collapses_the_feed,
+        ),
+        trial("the_dash_is_easy_to_hit", the_dash_is_easy_to_hit),
+        trial(
+            "an_empty_day_shows_zero_on_the_satellite",
+            an_empty_day_shows_zero_on_the_satellite,
         ),
         trial("the_feed_groups_notes_by_day", the_feed_groups_notes_by_day),
         trial(
@@ -130,50 +151,80 @@ fn open_feed() -> Result<(FeedPanel, Rc<SampleStore>), String> {
     Ok((panel, store))
 }
 
-fn hover_shows_the_mini_card_beside_the_button() -> Result<(), String> {
+fn hover_shows_the_satellite_beside_the_button() -> Result<(), String> {
     let panel = panel_with(Rc::new(SampleStore::with_notes(NOW)), true)?;
     check(
-        panel.stage() == Stage::Hidden && !panel.is_polling(),
+        panel.stage() == Stage::Hidden && !panel.is_polling() && panel.monitors() == 0,
         "the feed starts hidden and idle",
     )?;
     panel.button_hover(true, button());
     check(
-        panel.stage() == Stage::Mini && panel.is_visible(),
-        "hover shows the mini card",
+        panel.stage() == Stage::Mini && panel.satellite_shows() && !panel.is_visible(),
+        "hover shows the satellite, not the panel",
     )?;
+    check(panel.badge() == "5", &format!("badge: {}", panel.badge()))?;
     let (count, newest) = panel.mini_lines();
     check(
-        count == "Сегодня 5 заметок",
-        &format!("count line: {count}"),
+        count == "Сегодня 5 заметок" && newest == "Отправить Анне список изменений",
+        &format!("tooltip lines: {count} / {newest}"),
     )?;
+    let orb = panel.orb_frame();
+    let button = button();
     check(
-        newest == "Отправить Анне список изменений",
-        &format!("newest: {newest}"),
+        orb.size.width < button.size.width / 2.0,
+        &format!("the orb is small: {}", orb.size.width),
     )?;
-    let frame = panel.frame();
+    let apart = (orb.origin.x + orb.size.width / 2.0 - (button.origin.x + 32.0))
+        .hypot(orb.origin.y + orb.size.height / 2.0 - (button.origin.y + 32.0));
     check(
-        frame.origin.x + frame.size.width <= button().origin.x,
-        "the card opens to the left, where the screen has room",
+        apart > 32.0_f64.hypot(32.0) + orb.size.width / 2.0,
+        "the orb never covers the button",
     )?;
-    check(panel.is_polling(), "a shown card checks for new notes")?;
-    panel.button_hover(false, button());
+    check(panel.is_polling(), "a shown satellite checks for new notes")?;
+    panel.button_hover(false, button);
     panel.finish_timers();
     check(
-        panel.stage() == Stage::Hidden && !panel.is_visible(),
-        "the card hides after the grace time",
+        panel.stage() == Stage::Hidden && !panel.satellite_shows(),
+        "the satellite hides after the grace time",
     )?;
-    check(!panel.is_polling(), "a hidden feed stops its timer")
+    check(
+        !panel.is_polling() && panel.monitors() == 0,
+        "a hidden feed stops its timer and its monitors",
+    )
 }
 
-fn a_rest_on_the_mini_card_expands_the_feed() -> Result<(), String> {
+fn the_satellite_orbits_only_while_the_pointer_is_on_the_button() -> Result<(), String> {
+    let panel = panel_with(Rc::new(SampleStore::with_notes(NOW)), true)?;
+    panel.set_reduce_motion(Some(false));
+    panel.button_hover(true, button());
+    check(panel.is_orbiting(), "the orb circles the button")?;
+    panel.button_hover(false, button());
+    check(!panel.is_orbiting(), "off the button, the orb rests")?;
+    panel.button_hover(true, button());
+    check(panel.is_orbiting(), "back on the button, it circles again")?;
+    panel.collapse();
+    check(!panel.is_orbiting(), "a hidden orb does not move")
+}
+
+fn reduce_motion_parks_the_satellite() -> Result<(), String> {
+    let panel = panel_with(Rc::new(SampleStore::with_notes(NOW)), true)?;
+    panel.set_reduce_motion(Some(true));
+    panel.button_hover(true, button());
+    check(
+        panel.stage() == Stage::Mini && !panel.is_orbiting(),
+        "under Reduce Motion the orb stays parked",
+    )
+}
+
+fn a_rest_on_the_satellite_expands_the_feed() -> Result<(), String> {
     let panel = panel_with(Rc::new(SampleStore::with_notes(NOW)), true)?;
     panel.button_hover(true, button());
     panel.button_hover(false, button());
     panel.pointer_on_panel(true);
     panel.finish_timers();
     check(
-        panel.stage() == Stage::Full,
-        "a rest on the card expands it",
+        panel.stage() == Stage::Full && !panel.satellite_shows(),
+        "a rest on the orb expands it into the feed",
     )?;
     check(panel.frame().size.width >= 320.0, "the full feed is wide")?;
     panel.pointer_on_panel(false);
@@ -187,6 +238,60 @@ fn a_rest_on_the_mini_card_expands_the_feed() -> Result<(), String> {
         panel.stage() == Stage::Hidden && !panel.is_visible(),
         "the dash collapses the feed",
     )
+}
+
+fn a_click_on_the_satellite_opens_the_feed() -> Result<(), String> {
+    let panel = panel_with(Rc::new(SampleStore::with_notes(NOW)), true)?;
+    panel.button_hover(true, button());
+    panel.button_hover(false, button());
+    let orb = panel.orb_frame();
+    let far = NSPoint::new(orb.origin.x - 300.0, orb.origin.y);
+    panel.pointer_at(far, true);
+    check(
+        panel.stage() == Stage::Mini,
+        "a click away from the orb does nothing",
+    )?;
+    let center = NSPoint::new(
+        orb.origin.x + orb.size.width / 2.0,
+        orb.origin.y + orb.size.height / 2.0,
+    );
+    panel.pointer_at(center, true);
+    check(
+        panel.stage() == Stage::Full,
+        "a click on the orb opens the feed",
+    )
+}
+
+fn a_click_outside_collapses_the_feed() -> Result<(), String> {
+    let (panel, _store) = open_feed()?;
+    check(panel.monitors() > 0, "the open feed watches for clicks")?;
+    panel.click_outside();
+    check(
+        panel.stage() == Stage::Hidden && panel.monitors() == 0,
+        "a click in another app collapses the feed",
+    )
+}
+
+fn the_dash_is_easy_to_hit() -> Result<(), String> {
+    let (panel, _store) = open_feed()?;
+    let size = panel.dash_size();
+    check(
+        size.width >= 28.0 && size.height >= 28.0,
+        &format!("the dash takes {}×{} points", size.width, size.height),
+    )?;
+    panel.hover_dash(true);
+    check(
+        panel.dash_lit(),
+        "the pointer lights a circle behind the dash",
+    )?;
+    panel.hover_dash(false);
+    check(!panel.dash_lit(), "the circle goes when the pointer leaves")
+}
+
+fn an_empty_day_shows_zero_on_the_satellite() -> Result<(), String> {
+    let panel = panel_with(Rc::new(SampleStore::empty()), true)?;
+    panel.button_hover(true, button());
+    check(panel.badge() == "0", &format!("badge: {}", panel.badge()))
 }
 
 fn the_feed_groups_notes_by_day() -> Result<(), String> {
@@ -336,7 +441,7 @@ fn new_notes_appear_while_the_panel_shows() -> Result<(), String> {
     )?;
     check(
         panel.mini_lines().0 == "Сегодня 6 заметок",
-        "the mini card counts it too",
+        "the satellite counts it too",
     )
 }
 
@@ -356,7 +461,7 @@ fn an_empty_feed_says_that_the_note_taker_is_off() -> Result<(), String> {
     )?;
     check(
         panel.mini_lines().1 == "Заметки Claude выключены",
-        "the mini card says it too",
+        "the satellite says it too",
     )
 }
 

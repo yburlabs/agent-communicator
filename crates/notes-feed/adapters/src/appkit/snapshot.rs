@@ -60,8 +60,11 @@ fn write(panel: &FeedPanel, dir: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Writes the mini card, the feed, an expanded note while another plays, a
-/// search and the empty feed with the note taker off, in light and dark mode, into `dir`.
+/// Writes the snapshots of the feed into `dir`, in light and dark mode.
+///
+/// They show the satellite, the feed, the dash under the pointer, an
+/// expanded note while another plays, a search, and the satellite and the
+/// feed with no notes and the note taker off.
 ///
 /// # Errors
 ///
@@ -82,9 +85,12 @@ pub fn snapshot_feed(dir: &Path) -> Result<Vec<PathBuf>, String> {
             Some(Arc::clone(&speaker)),
         );
         feed.button_hover(true, button());
-        paths.push(write(&feed, dir, &format!("feed-mini-{mode}"))?);
+        paths.push(write(&feed, dir, &format!("feed-satellite-{mode}"))?);
         feed.open();
         paths.push(write(&feed, dir, &format!("feed-full-{mode}"))?);
+        feed.hover_dash(true);
+        paths.push(write(&feed, dir, &format!("feed-dash-{mode}"))?);
+        feed.hover_dash(false);
         if !feed.click_play(1) {
             return Err("the sample card has no play button".to_owned());
         }
@@ -99,7 +105,8 @@ pub fn snapshot_feed(dir: &Path) -> Result<Vec<PathBuf>, String> {
         paths.push(write(&feed, dir, &format!("feed-search-{mode}"))?);
         feed.collapse();
         let off = panel(mtm, SampleStore::empty(), false, dark);
-        off.set_button(button());
+        off.button_hover(true, button());
+        paths.push(write(&off, dir, &format!("feed-satellite-empty-{mode}"))?);
         off.open();
         paths.push(write(&off, dir, &format!("feed-off-{mode}"))?);
         off.collapse();

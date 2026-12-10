@@ -1,10 +1,12 @@
-//! The feed panel in `AppKit`: a Liquid Glass mini card beside the button
-//! that expands into the full feed, and the global shortcut that opens it.
+//! The feed panel in `AppKit`: a small glass satellite that circles the
+//! button and expands into the full feed, and the global shortcut that opens
+//! it.
 
 mod card;
 mod hotkey;
 mod panel;
 mod ring;
+mod satellite;
 mod snapshot;
 mod views;
 mod widgets;
