@@ -4,6 +4,7 @@
 //! `main.rs` only calls [`run`], so tests can run the whole product through
 //! [`run_with`].
 
+mod connect;
 mod looks;
 mod mcp;
 mod notes_agent;
@@ -137,10 +138,14 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         ));
         return Ok(Vec::new());
     }
-    let voice = open_voice(&ledgers.app_id());
-    let notes = open_notes(&ledgers.app_id());
+    let app_id = ledgers.app_id();
+    let voice = open_voice(&app_id);
+    let notes = open_notes(&app_id);
     let setup: Box<dyn FnOnce(&appkit::FloatingButton)> = Box::new(move |button| {
         // Each item goes to the top of the menu, so the last one added is first.
+        if let Some(connect) = connect::menu(&app_id) {
+            button.add_action_menu(connect);
+        }
         if let Some(voice) = voice {
             wire_voice(button, voice);
         }

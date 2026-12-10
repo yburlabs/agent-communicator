@@ -73,6 +73,27 @@ app="$HOME/Applications/AgentCommunicator Dev.app/Contents/MacOS"
 claude mcp add agent-communicator-dev -- "$app/agent-communicator" mcp
 ```
 
+## Connect to Claude
+
+The right-click item «Подключить к Claude…» has 3 choices. Each one asks the
+user first. The app never edits `claude_desktop_config.json` or any other
+config of another app. The module is `connector`.
+
+- Claude Desktop: the app writes an MCP Bundle (`.mcpb`, manifest 0.3) to
+  `connector/` in the data folder and opens it with Claude Desktop. Claude
+  Desktop shows its own install dialog. The bundle holds `manifest.json` and
+  the shim `server/run`, a shell script that runs the app binary with `mcp`.
+  The app writes the shim at the time of the click, so the path is current.
+- Claude Code: the app asks `claude mcp get <name>`. It adds the server with
+  `claude mcp add --scope user --transport stdio <name> -- <binary> mcp`. If
+  the name exists for another program, it removes that entry first.
+- «Скопировать инструкцию»: a text with the JSON block
+  `{"command": "<binary>", "args": ["mcp"]}` and the `claude mcp add` line.
+- The release app is `agent-communicator` and the dev app is
+  `agent-communicator-dev`, so they never replace each other.
+- To check a bundle offline, run `npx -y @anthropic-ai/mcpb validate
+  manifest.json` on an unpacked copy. Run it from a scratch folder, not the repo.
+
 ## Note taker
 
 The notes form a knowledge base of JSON notes with a fixed schema. The

@@ -45,6 +45,7 @@ use objc2_foundation::{
 use objc2_quartz_core::{CAGradientLayer, CALayer, CATransform3D};
 
 use super::LookSource;
+use super::action_menu::{self, ActionMenu, ActionTarget};
 use super::aurora::{AuroraLayers, Mode, Placement};
 use super::figure::FigureLayers;
 use super::geometry::{
@@ -159,6 +160,8 @@ struct Ivars {
     wander_timer: RefCell<Option<Retained<NSTimer>>>,
     /// The targets of the on/off items in the menu. The items hold them weakly.
     toggle_targets: RefCell<Vec<Retained<ToggleTarget>>>,
+    /// The targets of the submenus of actions. The items hold them weakly.
+    action_targets: RefCell<Vec<Retained<ActionTarget>>>,
     /// The target of the notes items in the menu. The items hold it weakly.
     notes_target: RefCell<Option<Retained<NotesTarget>>>,
     press: Cell<Option<Press>>,
@@ -375,6 +378,7 @@ impl ButtonView {
             level_timer: RefCell::new(None),
             wander_timer: RefCell::new(None),
             toggle_targets: RefCell::new(Vec::new()),
+            action_targets: RefCell::new(Vec::new()),
             notes_target: RefCell::new(None),
             press: Cell::new(None),
             reduce_motion: Cell::new(None),
@@ -1283,6 +1287,32 @@ impl FloatingButton {
             add_items(mtm, &menu, &target);
         }
         self.view.ivars().notes_target.replace(Some(target));
+    }
+
+    /// Puts a submenu of actions at the top of the right-click menu. Each action
+    /// asks the user to confirm before it runs.
+    pub fn add_action_menu(&self, actions: ActionMenu) {
+        let mtm = self.view.mtm();
+        let target = action_menu::target(mtm, actions);
+        if let Some(menu) = self.view.menu() {
+            action_menu::add_submenu(mtm, &menu, &target);
+        }
+        self.view.ivars().action_targets.borrow_mut().push(target);
+    }
+
+    /// Gives the titles of the items of the submenu at `index` of the right-click menu.
+    #[must_use]
+    pub fn submenu_titles(&self, index: isize) -> Vec<String> {
+        self.view
+            .menu()
+            .and_then(|menu| menu.itemAtIndex(index))
+            .and_then(|item| item.submenu())
+            .map_or_else(Vec::new, |sub| {
+                sub.itemArray()
+                    .iter()
+                    .map(|item| item.title().to_string())
+                    .collect()
+            })
     }
 
     /// Gives the titles of the right-click menu items, top to bottom. Menu
