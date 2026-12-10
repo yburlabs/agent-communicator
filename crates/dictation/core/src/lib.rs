@@ -153,8 +153,7 @@ impl TurnAssembler {
                 self.note_end(&words);
                 self.committed.extend(words);
                 self.partial.clear();
-                turn
-                    .or_else(|| self.close_if_ended())
+                turn.or_else(|| self.close_if_ended())
                     .or_else(|| self.take_if_long())
             }
             TranscriptEvent::Replace { words } => {
@@ -162,8 +161,7 @@ impl TurnAssembler {
                 self.note_end(&words);
                 self.committed = words;
                 self.partial.clear();
-                turn
-                    .or_else(|| self.close_if_ended())
+                turn.or_else(|| self.close_if_ended())
                     .or_else(|| self.take_if_long())
             }
             TranscriptEvent::Language { code } => {

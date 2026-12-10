@@ -31,6 +31,10 @@ const POLL: Duration = Duration::from_secs(2);
 const SILENT_AFTER: Duration = Duration::from_secs(3);
 /// How long a channel waits after a failure before the next try.
 const RETRY_AFTER: Duration = Duration::from_secs(10);
+/// The sound of the speaker fades in the room for about this long after it ends, in seconds.
+const ECHO_TAIL: f64 = 0.3;
+/// How long the audio times of our speech stay in the list, in seconds.
+const ECHO_KEEP: f64 = 120.0;
 /// A push to the recognizer that takes longer than this is logged.
 const SLOW_PUSH: Duration = Duration::from_secs(2);
 /// How often the controller logs each channel.
@@ -59,6 +63,9 @@ pub struct Ports {
     pub listener: Option<Arc<dyn Listener>>,
     /// When to give up on a channel that went quiet or failed.
     pub watch: Watch,
+    /// True while the app's own speech plays. The microphone hears it, so a turn
+    /// of an input channel that overlaps it is echo, not the user.
+    pub speaking: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 /// When the controller reopens a channel.
@@ -188,6 +195,10 @@ struct Recorder {
     stats: Arc<Stats>,
     /// The samples given to the recognizer, to tell the time of the audio.
     audio_samples: usize,
+    /// True while the app's own speech plays.
+    speaking: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// The audio time of our own speech, from and to, in seconds, with the tail.
+    echo: Vec<(f64, f64)>,
 }
 
 /// The time now, in milliseconds since the Unix epoch.
@@ -228,8 +239,41 @@ impl Recorder {
         }
     }
 
+    /// The turn overlaps our own speech, on a channel that has a microphone.
+    fn is_echo(&self, turn: &dictation_contract::Turn) -> bool {
+        self.channel.starts_with("input:")
+            && self
+                .echo
+                .iter()
+                .any(|&(from, to)| turn.started_at < to && turn.ended_at > from)
+    }
+
+    /// Note the audio time in which our own speech played.
+    fn note_echo(&mut self, from: f64, to: f64) {
+        let to = to + ECHO_TAIL;
+        match self.echo.last_mut() {
+            Some(last) if from <= last.1 => last.1 = to,
+            _ => self.echo.push((from, to)),
+        }
+        // A turn is never older than the last minute or so.
+        self.echo.retain(|&(_, end)| end + ECHO_KEEP > to);
+    }
+
+    fn seconds_heard(&self) -> f64 {
+        f64::from(u32::try_from(self.audio_samples).unwrap_or(u32::MAX)) / f64::from(SAMPLE_RATE_HZ)
+    }
+
     /// Give a finished turn to the commands and the journal.
     fn emit(&self, turn: &dictation_contract::Turn) {
+        if self.is_echo(turn) {
+            // Our own voice, heard by the microphone. It is no note and no command.
+            // A «стоп» still works: the commands read it as a partial.
+            crate::voice_log::trace(&format!("{} echo dropped: {}", self.channel, turn.text));
+            if let Some(listener) = &self.listener {
+                listener.partial(&self.channel, &turn.text, clock_ms());
+            }
+            return;
+        }
         self.stats.turns.fetch_add(1, Ordering::Relaxed);
         crate::voice_log::trace(&format!("{} commits: {}", self.channel, turn.text));
         if let Some(listener) = &self.listener {
@@ -244,7 +288,12 @@ impl Recorder {
 
     fn push(&mut self, frames: &[f32]) {
         let began = Instant::now();
+        let from = self.seconds_heard();
         self.audio_samples = self.audio_samples.saturating_add(frames.len());
+        if self.speaking.as_ref().is_some_and(|speaking| speaking()) {
+            let to = self.seconds_heard();
+            self.note_echo(from, to);
+        }
         self.stats.pushing.store(true, Ordering::Relaxed);
         match self.session.push(frames) {
             Ok(events) => {
@@ -259,9 +308,7 @@ impl Recorder {
             }
         }
         // The engine ends a sentence before it sends the last words. If they never come, the live text is the turn.
-        let heard_s = f64::from(u32::try_from(self.audio_samples).unwrap_or(u32::MAX))
-            / f64::from(SAMPLE_RATE_HZ);
-        if let Some(turn) = self.assembler.settle(heard_s) {
+        if let Some(turn) = self.assembler.settle(self.seconds_heard()) {
             self.emit(&turn);
         }
         self.stats.pushing.store(false, Ordering::Relaxed);
@@ -428,11 +475,13 @@ impl Voice {
     ///
     /// `bluetooth_inputs` says if the microphone of a Bluetooth headset counts as a
     /// channel. The menu changes it, and the next channel poll follows it.
-    /// `listener` hears the words of each channel as they come.
+    /// `listener` hears the words of each channel as they come. `speaking` tells
+    /// when the app's own speech plays, so the microphone does not take it for the user.
     pub fn product(
         places: &Locations,
         bluetooth_inputs: Arc<AtomicBool>,
         listener: Option<Arc<dyn Listener>>,
+        speaking: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     ) -> Result<Self, String> {
         std::fs::create_dir_all(&places.data_dir)
             .map_err(|e| format!("{}: {e}", places.data_dir.display()))?;
@@ -482,6 +531,7 @@ impl Voice {
                 silent_after: Some(SILENT_AFTER),
                 retry_after: RETRY_AFTER,
             },
+            speaking,
         }))
     }
 }
@@ -551,6 +601,8 @@ fn open(
         channel: channel.id(),
         stats: Arc::clone(&stats),
         audio_samples: 0,
+        speaking: ports.speaking.clone(),
+        echo: Vec::new(),
     }));
     let mut source = (ports.source)(channel);
     let sink_recorder = Arc::clone(&recorder);
@@ -711,7 +763,8 @@ mod tests {
     /// A recognizer whose session commits a word for each batch of audio.
     struct Scripted;
 
-    struct ScriptedSession(usize);
+    /// The count of pushes, and the samples heard so far.
+    struct ScriptedSession(usize, usize);
 
     impl Recognizer for Scripted {
         fn info(&self) -> EngineInfo {
@@ -723,22 +776,25 @@ mod tests {
         }
 
         fn start_session(&mut self) -> Result<Box<dyn RecognitionSession>, DictationError> {
-            Ok(Box::new(ScriptedSession(0)))
+            Ok(Box::new(ScriptedSession(0, 0)))
         }
     }
 
     impl RecognitionSession for ScriptedSession {
-        fn push(&mut self, _frames: &[f32]) -> Result<Vec<TranscriptEvent>, DictationError> {
+        fn push(&mut self, frames: &[f32]) -> Result<Vec<TranscriptEvent>, DictationError> {
             self.0 += 1;
+            // The words sit in the audio that has just come, as a real engine places them.
+            let start = f64::from(u32::try_from(self.1).unwrap_or(u32::MAX)) / 16_000.0;
+            self.1 += frames.len();
             let word = Word {
                 text: format!("word{}", self.0),
-                start: 0.0,
-                end: 0.5,
+                start,
+                end: start + 0.5,
             };
             // The engine sends the end of the sentence before its last words.
             Ok(vec![
                 TranscriptEvent::EndOfTurn {
-                    at: 0.6,
+                    at: start + 0.6,
                     probability: 0.9,
                 },
                 TranscriptEvent::Commit { words: vec![word] },
@@ -813,6 +869,7 @@ mod tests {
             poll: Duration::from_millis(10),
             listener,
             watch: idle(),
+            speaking: None,
         })
     }
 
@@ -938,6 +995,7 @@ mod tests {
             poll: Duration::from_millis(10),
             listener: None,
             watch: idle(),
+            speaking: None,
         });
         voice.start();
         let all = wait_for(journal.as_ref(), 1);
@@ -990,6 +1048,7 @@ mod tests {
             poll: Duration::from_millis(10),
             listener: None,
             watch: idle(),
+            speaking: None,
         });
         voice.start();
         let all = wait_for(journal.as_ref(), 2);
@@ -1053,6 +1112,7 @@ mod tests {
             poll: Duration::from_millis(10),
             listener,
             watch,
+            speaking: None,
         });
         voice.start();
         let all = wait_for(journal.as_ref(), count);
@@ -1169,7 +1229,7 @@ mod tests {
             if self.1 && self.0 == 2 {
                 return Err(DictationError::Failed("the worker died".to_owned()));
             }
-            ScriptedSession(self.0).push(frames)
+            ScriptedSession(self.0, 0).push(frames)
         }
 
         fn finish(&mut self) -> Result<Vec<TranscriptEvent>, DictationError> {
@@ -1355,7 +1415,7 @@ mod tests {
     impl RecognitionSession for SluggishSession {
         fn push(&mut self, frames: &[f32]) -> Result<Vec<TranscriptEvent>, DictationError> {
             thread::sleep(Duration::from_millis(400));
-            ScriptedSession(0).push(frames)
+            ScriptedSession(0, 0).push(frames)
         }
 
         fn finish(&mut self) -> Result<Vec<TranscriptEvent>, DictationError> {
@@ -1382,5 +1442,110 @@ mod tests {
         );
         assert_eq!(all.len(), 1, "the turn comes: {all:?}");
         assert_eq!(starts.load(Ordering::SeqCst), 1, "no reopening");
+    }
+
+    /// Gives `n` blocks of one second each.
+    struct Seconds(usize);
+
+    impl AudioSource for Seconds {
+        fn start(&mut self, mut sink: AudioSink) -> Result<(), DictationError> {
+            for _ in 0..self.0 {
+                sink(&vec![0.1; 16_000]);
+            }
+            Ok(())
+        }
+
+        fn stop(&mut self) {}
+    }
+
+    /// Remembers the turns and the partials that it hears.
+    #[derive(Default)]
+    struct Everything {
+        turns: Mutex<Vec<String>>,
+        partials: Mutex<Vec<String>>,
+    }
+
+    impl Listener for Everything {
+        fn partial(&self, _channel: &str, text: &str, _now_ms: i64) {
+            self.partials.lock().unwrap().push(text.to_owned());
+        }
+
+        fn turn(&self, _channel: &str, text: &str, _now_ms: i64) {
+            self.turns.lock().unwrap().push(text.to_owned());
+        }
+    }
+
+    /// Runs the channels `a` (a microphone) with `speaking` as the state of our own speech.
+    fn echo_run(
+        blocks: usize,
+        speaking: Arc<dyn Fn() -> bool + Send + Sync>,
+        channel: Channel,
+        ears: &Arc<Everything>,
+    ) -> Vec<transcript_journal_contract::Utterance> {
+        let journal: Arc<dyn Journal> = Arc::new(SqliteJournal::open_in_memory().unwrap());
+        let listener: Arc<dyn Listener> = Arc::<Everything>::clone(ears);
+        let voice = Voice::new(Ports {
+            recognizer: Box::new(|| Box::new(Scripted)),
+            source: Box::new(move |_| Box::new(Seconds(blocks))),
+            channels: Box::new(move || vec![channel.clone()]),
+            journal: Arc::clone(&journal),
+            now_ms: Box::new(|| 0),
+            poll: Duration::from_millis(10),
+            listener: Some(listener),
+            watch: idle(),
+            speaking: Some(speaking),
+        });
+        voice.start();
+        // The last turn of a session comes when it ends, so wait for the session to run.
+        thread::sleep(Duration::from_millis(400));
+        voice.shutdown();
+        journal.read_since(Cursor(0), 100).unwrap()
+    }
+
+    #[test]
+    fn our_own_speech_on_the_microphone_is_no_note_and_no_command() {
+        let ears = Arc::new(Everything::default());
+        let all = echo_run(3, Arc::new(|| true), mic("a"), &ears);
+        assert!(all.is_empty(), "the journal holds no echo: {all:?}");
+        assert!(
+            ears.turns.lock().unwrap().is_empty(),
+            "no command from echo"
+        );
+    }
+
+    #[test]
+    fn a_stop_during_our_own_speech_still_reaches_the_commands() {
+        let ears = Arc::new(Everything::default());
+        echo_run(3, Arc::new(|| true), mic("a"), &ears);
+        assert!(
+            ears.partials.lock().unwrap().iter().any(|t| t == "word1"),
+            "the words of an echo turn go to the commands as partials, where a stop is heard"
+        );
+    }
+
+    #[test]
+    fn speech_after_ours_ends_is_written_again() {
+        let ears = Arc::new(Everything::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        // Our speech plays during the first block only. The tail covers the second.
+        let all = echo_run(
+            4,
+            Arc::new(move || counted.fetch_add(1, Ordering::SeqCst) == 0),
+            mic("a"),
+            &ears,
+        );
+        let texts: Vec<&str> = all.iter().map(|u| u.text.as_str()).collect();
+        assert_eq!(texts, ["word3", "word4"], "the user is heard again");
+    }
+
+    #[test]
+    fn an_app_channel_is_never_taken_for_echo() {
+        let ears = Arc::new(Everything::default());
+        let video = Channel::App {
+            bundle: "com.google.Chrome".to_owned(),
+        };
+        let all = echo_run(2, Arc::new(|| true), video, &ears);
+        assert_eq!(all.len(), 2, "a video keeps its rows: {all:?}");
     }
 }

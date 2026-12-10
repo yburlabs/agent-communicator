@@ -31,25 +31,22 @@ stops. The app keeps only text, never audio.
 
 - The app does not open the microphone of a Bluetooth device. Opening it
   makes macOS switch the headset to the call profile: mono sound, lower
-  quality, own volume.
-- The system output channel still hears what the headset plays.
+  quality, own volume. An app channel still hears what the headset plays.
 - The menu item "Микрофон Bluetooth-наушников" turns Bluetooth microphones
-  on. It is off by default. The file `bluetooth-input` in the data folder
-  holds the choice.
+  on. It is off by default. The file `bluetooth-input` holds the choice.
 
 ## Files
 
 - The journal is `transcripts.sqlite` in
   `~/Library/Application Support/<bundle id>/`. The dev app and the release
-  app have different bundle ids, so they have different journals.
+  app have their own.
 - The models are in `Contents/Resources/models/`. `mise run models:fetch`
   downloads them and checks their sha256 from `models.toml`.
 
 ## Try it
 
 1. Run `mise run app:install`.
-2. Click the button. Allow the microphone, and allow the system audio
-   when macOS asks.
+2. Click the button. Allow the microphone and the system audio.
 3. Speak, or play a video. Click the button again.
 4. Show the last 10 turns with the commands below.
 
@@ -59,16 +56,13 @@ sqlite3 -readonly "$dir"/transcripts.sqlite \
   "select seq, channel, text from utterances order by seq desc limit 10"
 ```
 
-To ask for the permissions again, run
-`tccutil reset Microphone com.yburlabs.agent-communicator.dev` and
-`tccutil reset AudioCapture com.yburlabs.agent-communicator.dev`.
+To ask for the permissions again, run `tccutil reset Microphone` and
+`tccutil reset AudioCapture` with `com.yburlabs.agent-communicator.dev`.
 
 ## Agents
 
 The app is also an MCP server: `agent-communicator mcp` serves the journal
-and the notes on stdin and stdout. The `voice-notes` skill tells agents how
-to use the tools. The server reads the data folder of its own app.
-
+and the notes. The `voice-notes` skill tells agents how to use the tools.
 To register the dev app in Claude Code, run this command:
 
 ```sh
@@ -84,7 +78,6 @@ The app runs exactly 2 commands, and nothing else. The module is
 - «Покажи погоду» («какая погода в Казани», "what's the weather in London"):
   the app opens Chrome on a fixed Google weather address, gets the forecast
   from Open-Meteo, and speaks one sentence in the language of the request.
-  There is no approval bubble.
 - «Стоп» («остановись», «хватит», «не делай этого», "stop"): the app cancels
   the running and waiting actions and silences the speaker. It reacts to
   partial words, so it needs about 1 second. A second stop within 2 s is ignored.
@@ -93,13 +86,13 @@ The app runs exactly 2 commands, and nothing else. The module is
 - The place is the spoken one, else the city of the menu item «Город для
   погоды…» (file `weather-city`). With neither, the app opens Chrome with
   no place, so the browser shows its own local weather, and asks for a city.
-  The app sends no location. No CoreLocation and no IP lookup.
+  There is no CoreLocation and no IP lookup.
 - Detection is local (`detect.rs`): at most 12 words, with a weather word and
   a cue word, or at most 3 words. The weather waits for the final turn.
   A forecast word needs a cue, and a past word («была», "was") rejects.
   A stop holds only a stop phrase and filler words («ну всё, хватит»).
-  `tests/it/corpus.txt` of the core crate holds ordinary speech. No line of
-  it may start a command: add a line when a real false accept appears.
+  No line of `tests/it/corpus.txt` (core crate) may start a command: add a
+  line when a real false accept appears.
 - The list of actions is the constant `ACTIONS` in the core crate, and a test
   fails when it changes. A new action needs a review of what it can reach.
   The browser adapter opens only `https://` addresses.
@@ -116,19 +109,18 @@ user first. The app never edits `claude_desktop_config.json` or any other
 config of another app. The module is `connector`.
 
 - Claude Desktop: the app writes an MCP Bundle (`.mcpb`, manifest 0.3) to
-  `connector/` in the data folder and opens it with Claude Desktop. Claude
-  Desktop shows its own install dialog. The bundle holds `manifest.json` and
-  the shim `server/run`, a shell script that runs the app binary with `mcp`.
-  The app writes the shim at the time of the click, so the path is current.
+  `connector/` in the data folder and opens it. Claude Desktop shows its own
+  install dialog. The bundle holds `manifest.json` and the shim `server/run`
+  (runs the app binary with `mcp`), which the app writes at each click.
 - Claude Code: the app asks `claude mcp get <name>`. It adds the server with
   `claude mcp add --scope user --transport stdio <name> -- <binary> mcp`. If
   the name exists for another program, it removes that entry first.
 - «Скопировать инструкцию»: a text with the JSON block
   `{"command": "<binary>", "args": ["mcp"]}` and the `claude mcp add` line.
-- The release app is `agent-communicator` and the dev app is
+- The server names are `agent-communicator` (release) and
   `agent-communicator-dev`, so they never replace each other.
 - To check a bundle offline, run `npx -y @anthropic-ai/mcpb validate
-  manifest.json` on an unpacked copy. Run it from a scratch folder, not the repo.
+  manifest.json` on an unpacked copy, in a scratch folder.
 
 ## Note taker
 
@@ -172,39 +164,37 @@ login of the user and never handles a login or a token.
   starts our server as `agent-communicator mcp --note-taker`, which offers
   no `ack` and no `wait_for_transcripts` and adds `report_batch`. The
   working folder `note-taker/empty` is empty, so no project file loads.
-- The app starts a new run after 10 batches, 20 000 tokens of context or
-  30 minutes. After a crash it waits 2 s, then longer. A rate limit pauses it.
+- The app starts a new run after 10 batches, 20 000 tokens or 30 minutes.
+  After a crash it waits 2 s, then longer.
 - A `rate_limit_event` with the status `rejected` pauses the run until
   `resetsAt`, for 6 hours at most. A turn whose whole answer is a limit
   notice also pauses it (`refusal` in `note-taker` core). «Prompt is too
   long» starts a new run. None of these moves the cursor. A turn that ends
   without `report_batch` moves no cursor either.
-- A test pins the whole argv of `claude` with a stub script.
+- Tests use stub scripts, and one pins the whole argv of `claude`. Never run
+  the real `claude` in a test.
 - A new agent note with the kind and the title of a note from the last day
   updates that note instead (`duplicate.rs` in `voice-notes` core).
-- Tests use stub scripts. Never run the real `claude` in a test.
 
 ## Stalls and the dev log
 
-- The engine sends the end of a sentence 0.24 s into the pause and the last
-  words 0.24 s later. `TurnAssembler` closes the turn with those words. If
-  they never come, `settle` closes it from the live text after 0.8 s of audio.
-- The controller reopens a channel if the device stopped its stream
-  (`AudioSource::failed`, set by the cpal error callback) or gave no audio for
-  3 s. It tries a failed open again after 10 s, but never after a denied
-  permission. A slow recognizer does not count as silence.
-- The dev app writes `voice.log` in its data folder (128 KiB, then
-  `voice.log.1`): channels opening and closing, sick channels, slow recognizer
-  pushes, events, turns, the spoken text and each stop. Times are
-  milliseconds since the epoch: `date -r <seconds>`.
-- To test with no microphone, make the folder `dev-audio` in the data folder
-  of the dev app and restart it. The app then listens to one fake channel,
-  `input:dev-mic`, and plays each `.wav` file (16 kHz mono) that you copy in.
-  The file `dev-no-browser` makes the weather command log the address
-  instead of opening Chrome. Remove both, and restart, to use the real mic.
+- The engine sends a sentence end 0.24 s before the last words.
+  `TurnAssembler` closes the turn with those words, or `settle` does after 0.8 s.
+- The controller reopens a channel when the device stopped its stream
+  (`AudioSource::failed`), or after 3 s with no audio. A failed open waits
+  10 s, and a denied permission is not tried again. A slow recognizer is not silence.
+- The microphone hears our own voice. `EchoSpeaker` tells `Echo` when speech
+  plays. A turn of an `input:*` channel that overlaps it, plus 0.3 s, is
+  dropped: no row, no note, no command. Its words still go to the commands as
+  partials, so «стоп» works. A headset gets the same guard.
+- The dev app writes `voice.log` (rotates at 128 KiB). Times are milliseconds
+  since the epoch: `date -r <seconds>`.
+- To test with no microphone, make the folder `dev-audio` in the dev data
+  folder and restart. The app then plays each 16 kHz mono `.wav` that you copy
+  in, as the channel `input:dev-mic`. The file `dev-no-browser` logs the
+  weather address instead of opening Chrome. Remove both to use the real mic.
 
 ## Tests
 
 - `mise run check:test` uses fake audio and a fake engine.
-- `mise run check:asr` runs the real model on speech from `say`. Run it
-  when you change the engine, the model or the protocol.
+- `mise run check:asr` runs the real model on speech from `say`.
