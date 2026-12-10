@@ -223,9 +223,9 @@ depends = ["models:fetch"]
 # DEVELOPER_ID_IDENTITY picks the signing identity and the build kind. Set, as
 # in the release workflow, it builds target/release/AgentCommunicator.app with
 # the release bundle id. Unset, it builds
-# target/release/AgentCommunicator Dev.app and signs it with the first Apple
-# Development identity (DEV_IDENTITY overrides the pick), or ad hoc if there
-# is none. The bundle id ends in .dev, so
+# target/release/AgentCommunicator Dev.app and signs it with the first
+# unrevoked Developer ID Application or Apple Development identity
+# (DEV_IDENTITY overrides the pick), or ad hoc if there is none. The bundle id ends in .dev, so
 # it has its own ledger and Sparkle settings, and it has no appcast, so it
 # never updates. A dev build never touches the user's release copy.
 # Sparkle's code is signed inside out, as its docs say: --deep signs wrongly.
@@ -276,11 +276,32 @@ sparkle="$bundle/Contents/Frameworks/Sparkle.framework"
 ditto "$(./bin/mise where github:sparkle-project/Sparkle)/Sparkle.framework" "$sparkle"
 identity="${DEVELOPER_ID_IDENTITY:-}"
 if [ -z "$identity" ]; then
-  # An Apple Development identity gives the dev app a designated requirement
-  # of the bundle id plus the team, so macOS keeps the microphone and audio
-  # grants across rebuilds. An ad hoc signature pins the cdhash, so macOS asks
-  # again after each build. With no identity, as on the CI runner, it signs ad hoc.
-  identity="${DEV_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)}"
+  # A certificate identity gives the dev app a designated requirement of the
+  # bundle id plus the team, so macOS keeps the microphone and audio grants
+  # across rebuilds. An ad hoc signature pins the cdhash, so macOS asks again
+  # after each build. The pick: Developer ID Application, then Apple
+  # Development, then ad hoc (as on the CI runner, which has no identity).
+  # security find-identity -v lists a revoked certificate as valid, but
+  # launchd refuses to start an app that it signed (POSIX 163, CERT_REVOKED).
+  # So each candidate must pass an OCSP check; offline, the pick falls to the
+  # next one. The identity goes by its SHA-1 hash, which names one certificate.
+  usable() {
+    security find-identity -v -p codesigning \
+      | sed -n "s/^ *[0-9]*) \([0-9A-F]\{40\}\) \"\($1: [^\"]*\)\".*/\1 \2/p" \
+      | while read -r hash name; do
+        pem=$(mktemp)
+        security find-certificate -a -Z -p -c "$name" \
+          | awk -v h="$hash" '/^SHA-1 hash:/ { keep = ($3 == h) } keep' > "$pem"
+        if security verify-cert -c "$pem" -p codeSign -R ocsp > /dev/null 2>&1; then
+          rm -f "$pem"
+          echo "$hash"
+          break
+        fi
+        rm -f "$pem"
+      done
+  }
+  identity="${DEV_IDENTITY:-$(usable "Developer ID Application")}"
+  identity="${identity:-$(usable "Apple Development")}"
   identity="${identity:--}"
 fi
 # Notarization needs the hardened runtime and a secure timestamp. A dev build

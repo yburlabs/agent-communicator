@@ -31,10 +31,12 @@ Create a module only with the `new-module` skill, never by hand.
 - To test the app on this Mac, run `mise run app:install`. It builds the
   dev app `AgentCommunicator Dev` and installs it in `~/Applications`. It
   restarts only that copy.
-- The dev app is signed with the first "Apple Development" identity in the
-  keychain (`DEV_IDENTITY` overrides it), so macOS keeps its microphone and
-  audio grants across builds. With no identity, it signs ad hoc, and macOS
-  asks again after each build.
+- The dev app is signed with the first unrevoked "Developer ID Application"
+  identity in the keychain, else "Apple Development" (`DEV_IDENTITY`
+  overrides it), so macOS keeps its microphone and audio grants across
+  builds. `app:bundle` checks each certificate with OCSP, because macOS does
+  not start an app that a revoked certificate signed. With no identity, it
+  signs ad hoc, and macOS asks again after each build.
 - The dev app has the bundle id `com.yburlabs.agent-communicator.dev`.
   It keeps its own ledger and never updates itself.
 - `app:bundle` builds the release app only if `DEVELOPER_ID_IDENTITY` is
