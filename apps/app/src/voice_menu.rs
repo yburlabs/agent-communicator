@@ -278,8 +278,13 @@ fn confirm(id: &str, downloads: Option<&Downloads>) -> Option<ChoiceConfirm> {
     match action {
         PackAction::Get => Some(ChoiceConfirm {
             text: format!(
-                "Скачать голоса {title}? Файлы весят {size} МБ и займут столько же места на диске. \
-                 Лицензия: {}. Скачивание идёт из интернета.",
+                "Скачать голоса {title}? Скачивание идёт из интернета и весит {size} МБ. {} \
+                 Лицензия: {}.",
+                if engine.notice.is_empty() {
+                    "Файлы займут столько же места на диске."
+                } else {
+                    engine.notice
+                },
                 engine.license
             ),
             agree: "Скачать".to_owned(),

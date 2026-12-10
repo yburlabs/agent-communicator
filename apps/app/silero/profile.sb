@@ -1,0 +1,14 @@
+;; The sandbox of the Silero worker. `sandbox-exec` is deprecated, but it still
+;; works and needs no signing of the downloaded Python. It is the only way to
+;; sandbox an interpreter that the app downloads. If a macOS update removes it,
+;; the worker does not start, and the voice is off.
+;; Parameters: PACK (the folder of the pack), SCRIPT (the folder of worker.py).
+(version 1)
+(deny default)
+(import "bsd.sb")
+(deny network*)
+(allow process-exec (subpath (param "PACK")))
+(allow file-read* (subpath (param "PACK")) (subpath (param "SCRIPT")))
+(allow file-map-executable (subpath (param "PACK")))
+(allow file-read-metadata)
+(allow sysctl-read)

@@ -130,7 +130,18 @@ impl PackSpeaker {
                         by_path: self.spec.by_path,
                     })
                     .collect(),
-                args: self.spec.arguments.iter().map(OsString::from).collect(),
+                args: self
+                    .spec
+                    .arguments
+                    .iter()
+                    .map(|argument| {
+                        if argument == "@folder@" {
+                            folder.clone().into_os_string()
+                        } else {
+                            OsString::from(argument)
+                        }
+                    })
+                    .collect(),
             })
             .map_err(SpeechError::Failed)?,
         );
