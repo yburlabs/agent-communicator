@@ -38,6 +38,9 @@ jobs:
             ~/.rustup
             ~/.cargo
           key: mise-${{ runner.os }}-${{ hashFiles('mise.toml', 'bin/mise') }}
+          # After a tool change, start from the last cache: mise then
+          # installs only the changed tools.
+          restore-keys: mise-${{ runner.os }}-
       - run: ./bin/mise install
       # Caches the built dependencies in target/, keyed by Cargo.lock. The
       # step above already caches ~/.cargo/bin.

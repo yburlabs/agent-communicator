@@ -31,12 +31,14 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
     env:
       CARGO_INCREMENTAL: "0"
+      # Install only the release tools below, not every check tool.
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # No cache: a release must not build from a cache that a pull request wrote.
-      - run: ./bin/mise install
+      - run: ./bin/mise install rust uv pypi:dmgbuild github:sparkle-project/Sparkle
       - name: Check the version, the secrets and the update key
         id: version
         env:
