@@ -29,7 +29,8 @@ use notes_feed::{
     DWELL_SECONDS, Event, GRACE_SECONDS, KINDS, Rect, Reveal, SOURCE_CHIPS, Stage, copy_text, days,
     empty_state, kind_style, mini_text, place, speech_text, spoken_share, taker_off_line,
 };
-use notes_feed_contract::{FeedNote, FeedStore, Filter, Speaker, SpeechError, SpeechEvent};
+use notes_feed_contract::{FeedNote, FeedStore, Filter};
+use speech_out_contract::{Speaker, SpeechError, SpeechEvent};
 
 use super::card::{self, Card};
 use super::views::{ActionTarget, Command, FeedWindow, FlippedView, RootView, SearchDelegate};

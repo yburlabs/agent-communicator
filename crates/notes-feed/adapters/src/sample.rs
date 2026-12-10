@@ -316,15 +316,12 @@ mod tests {
     }
 }
 
-/// What the voice gets for each sentence: the events of the current speech.
-type Events = Box<dyn Fn(notes_feed_contract::SpeechEvent) + Send>;
-
-/// A [`notes_feed_contract::Speaker`] that makes no sound. It keeps the
+/// A [`speech_out_contract::Speaker`] that makes no sound. It keeps the
 /// texts that it got, and [`SampleSpeaker::send`] plays its events.
 #[derive(Default)]
 pub struct SampleSpeaker {
     texts: std::sync::Mutex<Vec<String>>,
-    events: std::sync::Mutex<Option<Events>>,
+    events: std::sync::Mutex<Option<speech_out_contract::SpeechHandler>>,
 }
 
 impl core::fmt::Debug for SampleSpeaker {
@@ -345,7 +342,7 @@ impl SampleSpeaker {
 
     /// Sends `event` to the current speech, as the voice does. Tells if a
     /// speech listens.
-    pub fn send(&self, event: notes_feed_contract::SpeechEvent) -> bool {
+    pub fn send(&self, event: speech_out_contract::SpeechEvent) -> bool {
         let events = self
             .events
             .lock()
@@ -357,13 +354,13 @@ impl SampleSpeaker {
     }
 }
 
-impl notes_feed_contract::Speaker for SampleSpeaker {
+impl speech_out_contract::Speaker for SampleSpeaker {
     fn speak(
         &self,
         text: &str,
         _language: &str,
-        events: Events,
-    ) -> Result<(), notes_feed_contract::SpeechError> {
+        events: speech_out_contract::SpeechHandler,
+    ) -> Result<(), speech_out_contract::SpeechError> {
         self.texts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
