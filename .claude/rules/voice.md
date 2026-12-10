@@ -18,6 +18,9 @@ stops. The app keeps only text, never audio.
   engine `event:music`: the app in `channel`, the start and the end. A spell
   shorter than 30 seconds is not recorded.
 - Each channel has its own audio source and its own `asr-worker` process.
+- A turn ends at the end-of-turn event. It also ends at a commit once its
+  final words span 25 seconds or 120 words, and after 2.5 seconds of audio
+  with no event. The audio is the clock (`TurnAssembler::tick`).
 - Every 2 seconds the app reads the list of channels. A new device or a
   new app that plays sound opens its channel. A removed device or an app that
   stops playing closes its channel. The others keep running.
@@ -92,6 +95,10 @@ The app runs exactly 2 commands, and nothing else. The module is
   and does nothing else. No CoreLocation and no IP lookup.
 - Detection is local (`detect.rs`): at most 12 words, with a weather word and
   a cue word, or at most 3 words. The weather waits for the final turn.
+  A forecast word needs a cue, and a past word («была», "was") rejects.
+  A stop holds only a stop phrase and filler words («ну всё, хватит»).
+  `tests/it/corpus.txt` of the core crate holds ordinary speech. No line of
+  it may start a command: add a line when a real false accept appears.
 - The list of actions is the constant `ACTIONS` in the core crate, and a test
   fails when it changes. A new action needs a review of what it can reach.
   The browser adapter opens only `https://` addresses.

@@ -109,7 +109,14 @@ fn clock_ms() -> i64 {
 }
 
 impl Recorder {
-    fn handle(&mut self, events: Vec<dictation_contract::TranscriptEvent>, last: bool) {
+    /// `seconds` is the length of the audio that gave `events`. It is the clock
+    /// of the assembler, which ends a turn after 2.5 s with no event.
+    fn handle(
+        &mut self,
+        events: Vec<dictation_contract::TranscriptEvent>,
+        last: bool,
+        seconds: f64,
+    ) {
         let mut turns = Vec::new();
         for event in events {
             if let (Some(listener), dictation_contract::TranscriptEvent::Partial { text }) =
@@ -119,6 +126,7 @@ impl Recorder {
             }
             turns.extend(self.assembler.push(event));
         }
+        turns.extend(self.assembler.tick(seconds));
         if last {
             turns.extend(self.assembler.finish());
         }
@@ -136,17 +144,22 @@ impl Recorder {
 
     fn push(&mut self, frames: &[f32]) {
         match self.session.push(frames) {
-            Ok(events) => self.handle(events, false),
+            Ok(events) => {
+                // A block is far below 2^53 samples, so the conversion is exact.
+                let seconds = f64::from(u32::try_from(frames.len()).unwrap_or(u32::MAX))
+                    / f64::from(dictation_contract::SAMPLE_RATE_HZ);
+                self.handle(events, false, seconds);
+            }
             Err(error) => log(&error.to_string()),
         }
     }
 
     fn finish(&mut self) {
         match self.session.finish() {
-            Ok(events) => self.handle(events, true),
+            Ok(events) => self.handle(events, true, 0.0),
             Err(error) => {
                 log(&error.to_string());
-                self.handle(Vec::new(), true);
+                self.handle(Vec::new(), true, 0.0);
             }
         }
     }

@@ -17,6 +17,40 @@ const STOP_PHRASES: [&[&str]; 8] = [
 /// A stop is a short utterance. A long sentence with the word "stop" in it is speech.
 const STOP_MAX_WORDS: usize = 4;
 
+/// Words that can stand around a stop phrase, as in «ну всё, хватит». A stop
+/// holds only a phrase and these words: «этого хватит на троих» is speech.
+const STOP_FILLERS: [&str; 13] = [
+    "ну",
+    "все",
+    "так",
+    "эй",
+    "ладно",
+    "пожалуйста",
+    "ok",
+    "okay",
+    "hey",
+    "please",
+    "now",
+    "just",
+    "it",
+];
+
+/// Words that put a question about the weather in the past: it is not a request.
+const PAST: [&str; 12] = [
+    "была",
+    "было",
+    "был",
+    "были",
+    "вчера",
+    "прошлую",
+    "прошлой",
+    "was",
+    "were",
+    "yesterday",
+    "last",
+    "did",
+];
+
 /// A weather request is a short utterance too.
 const WEATHER_MAX_WORDS: usize = 12;
 
@@ -93,9 +127,15 @@ pub fn hear_stop(text: &str) -> bool {
         return false;
     }
     STOP_PHRASES.iter().any(|phrase| {
-        heard
-            .windows(phrase.len())
-            .any(|run| run.iter().zip(phrase.iter()).all(|(a, b)| a == b))
+        heard.windows(phrase.len()).enumerate().any(|(at, run)| {
+            run.iter().zip(phrase.iter()).all(|(a, b)| a == b)
+                && heard.iter().enumerate().all(|(i, word)| {
+                    (at..at + phrase.len()).contains(&i)
+                        || STOP_FILLERS.contains(&word.as_str())
+                        // «стоп стоп»: the user says the phrase again.
+                        || phrase.contains(&word.as_str())
+                })
+        })
     })
 }
 
@@ -111,10 +151,13 @@ fn language_of(text: &str) -> Language {
 }
 
 fn is_weather_word(word: &str) -> bool {
-    word.starts_with("погод")
-        || word.starts_with("прогноз")
-        || word == "weather"
-        || word == "forecast"
+    word.starts_with("погод") || word == "weather"
+}
+
+/// A forecast is not the weather alone: «прогнозы аналитиков» is speech. It
+/// counts only with a cue word, as in «покажи прогноз».
+fn is_forecast_word(word: &str) -> bool {
+    word.starts_with("прогноз") || word == "forecast"
 }
 
 fn place_of(original: &[&str], cleaned: &[String], at: usize) -> Option<String> {
@@ -145,9 +188,13 @@ pub fn hear_weather(text: &str) -> Option<Heard> {
     if cleaned.is_empty() || cleaned.len() > WEATHER_MAX_WORDS {
         return None;
     }
-    let at = cleaned.iter().position(|w| is_weather_word(w))?;
     let cue = cleaned.iter().any(|w| CUES.contains(&w.as_str()));
-    if !cue && cleaned.len() > BARE_MAX_WORDS {
+    let at = cleaned
+        .iter()
+        .position(|w| is_weather_word(w) || (cue && is_forecast_word(w)))?;
+    if (!cue && cleaned.len() > BARE_MAX_WORDS)
+        || cleaned.iter().any(|w| PAST.contains(&w.as_str()))
+    {
         return None;
     }
     Some(Heard {
@@ -220,5 +267,28 @@ mod tests {
         ] {
             assert_eq!(hear_weather(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn a_stop_holds_only_a_phrase_and_fillers() {
+        assert!(hear_stop("ну всё, хватит"));
+        assert!(hear_stop("stop it now"));
+        for text in [
+            "этого хватит на троих",
+            "не хватит денег",
+            "the bus stop",
+            "bus stop",
+        ] {
+            assert!(!hear_stop(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_forecast_needs_a_cue_and_a_past_question_is_speech() {
+        assert!(hear_weather("покажи прогноз").is_some());
+        assert!(hear_weather("show me the forecast").is_some());
+        assert_eq!(hear_weather("прогнозы аналитиков расходятся"), None);
+        assert_eq!(hear_weather("какая погода была вчера"), None);
+        assert_eq!(hear_weather("what was the weather like"), None);
     }
 }
