@@ -19,4 +19,5 @@ mod worker;
 pub use capture::{CpalAudioSource, available_channels};
 pub use file_source::FileAudioSource;
 pub use process::ProcessRecognizer;
+pub use process_tap::set_log as set_tap_log;
 pub use worker::{Engine, serve};

@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::io::Write;
 use std::ptr::NonNull;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use objc2::rc::Retained;
@@ -131,7 +132,22 @@ fn set_rate(device: AudioObjectID, rate: f64) -> bool {
 fn note(message: &str) {
     // Nothing more can be done if stderr is closed.
     let _ignored: std::io::Result<()> = writeln!(std::io::stderr(), "tap: {message}");
+    if let Some(sink) = SINK.get() {
+        sink(&format!("tap: {message}"));
+    }
 }
+
+static SINK: OnceLock<fn(&str)> = OnceLock::new();
+
+/// Send each line of the tap log to `sink` too, such as the dev log file.
+pub fn set_log(sink: fn(&str)) {
+    // A second call keeps the first sink.
+    let _kept = SINK.set(sink);
+}
+
+/// The start of the uid of every aggregate device that a tap makes. The
+/// device list shows such a device as an input, but it has no microphone.
+pub(crate) const AGGREGATE_UID_PREFIX: &str = "com.yburlabs.agent-communicator.tap";
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -192,7 +208,7 @@ impl ProcessTap {
         };
         // SAFETY: the description lives until here.
         let tap_uid = unsafe { description.UUID().UUIDString() };
-        let uid = format!("com.yburlabs.agent-communicator.tap.{pid}.{instance}");
+        let uid = format!("{AGGREGATE_UID_PREFIX}.{pid}.{instance}");
         let sub_tap = dictionary(vec![
             (to_str(kAudioSubTapUIDKey), any(tap_uid)),
             (

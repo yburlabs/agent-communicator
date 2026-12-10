@@ -33,11 +33,13 @@ fn log(message: &str) {
 pub fn available_channels() -> Vec<ChannelInfo> {
     let host = cpal::default_host();
     let bluetooth = transport::bluetooth_uids();
+    let hidden = transport::hidden_uids();
     let mut channels: Vec<ChannelInfo> = host
         .input_devices()
         .into_iter()
         .flatten()
         .filter_map(|device| device.id().ok())
+        .filter(|id| is_microphone(id.id(), &hidden))
         .map(|id| {
             let transport = classify(&id, &bluetooth);
             let device = id.to_string();
@@ -56,6 +58,14 @@ pub fn available_channels() -> Vec<ChannelInfo> {
             }),
     );
     channels
+}
+
+/// Tells if the device with `uid` can be a microphone. The aggregate device of
+/// our own tap shows in the list as an input, but it has no audio of its own:
+/// opening it makes a channel that never hears anything. A hidden device is
+/// private and is no microphone either.
+fn is_microphone(uid: &str, hidden: &HashSet<String>) -> bool {
+    !uid.starts_with(process_tap::AGGREGATE_UID_PREFIX) && !hidden.contains(uid)
 }
 
 /// The transport of a device. `bluetooth` holds bare Core Audio uids, but
@@ -291,6 +301,18 @@ mod tests {
         // The lookup fails before the microphone check, so the test never asks for permission.
         assert!(source.start(Box::new(|_| {})).is_err(), "no such device");
         source.stop();
+    }
+
+    #[test]
+    fn the_aggregate_of_a_tap_and_a_hidden_device_are_no_microphones() {
+        let hidden: HashSet<String> = ["hidden-uid".to_owned()].into();
+        assert!(!is_microphone(
+            "com.yburlabs.agent-communicator.tap.7909.3",
+            &hidden
+        ));
+        assert!(!is_microphone("hidden-uid", &hidden));
+        assert!(is_microphone("BuiltInMicrophoneDevice", &hidden));
+        assert!(is_microphone("AppleUSBAudioEngine:Mic:1", &hidden));
     }
 
     #[test]
