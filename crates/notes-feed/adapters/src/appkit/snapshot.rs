@@ -11,7 +11,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 use super::panel::{FeedPanel, FeedParts};
 use std::sync::Arc;
 
-use notes_feed_contract::{Speaker, SpeechEvent};
+use speech_out_contract::{Speaker, SpeechEvent};
 
 use crate::sample::{SampleSpeaker, SampleStore};
 

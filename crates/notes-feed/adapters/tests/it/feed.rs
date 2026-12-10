@@ -7,8 +7,9 @@ use notes_feed_adapters::appkit::{FeedPanel, FeedParts, KeyCommand, Stage, main_
 use std::sync::Arc;
 
 use notes_feed_adapters::sample::{SampleSpeaker, SampleStore, sample_notes};
-use notes_feed_contract::{FeedNote, FeedStore, Filter, Speaker, SpeechEvent};
+use notes_feed_contract::{FeedNote, FeedStore, Filter};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
+use speech_out_contract::{Speaker, SpeechEvent};
 
 use crate::{check, trial};
 
