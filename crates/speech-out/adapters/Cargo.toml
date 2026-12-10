@@ -8,7 +8,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+block2 = "0.6.2"
 cpal = "0.18.2"
+objc2 = "0.6.5"
+objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["AVAudioBuffer", "AVAudioFormat", "AVAudioTypes", "AVSpeechSynthesis", "block2", "std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSObject", "NSString", "std"] }
 rtrb = "0.4.1"
 serde = { version = "1.0.230", features = ["derive"] }
 speech-out = { path = "../core", version = "0.1.0" }

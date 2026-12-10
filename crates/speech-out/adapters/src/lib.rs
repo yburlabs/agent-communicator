@@ -5,13 +5,18 @@
 //! speaker plays it. The bytes between them are in [`framing`] and do not
 //! name an engine, so a new engine is a new worker with no change here.
 
+mod apple;
+mod apple_sys;
 mod catalog;
 pub mod framing;
 mod playback;
 mod resample;
 mod serve;
 mod speaker;
+mod switch;
 
+pub use apple::AppleSpeaker;
 pub use catalog::{VoiceSource, load_voices, parse_voices};
 pub use serve::{VoiceHost, serve};
 pub use speaker::{ProcessSpeaker, SpeakerConfig};
+pub use switch::{ChoiceStore, EngineSwitch};

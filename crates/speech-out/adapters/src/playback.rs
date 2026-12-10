@@ -74,6 +74,11 @@ impl Playback {
         }
     }
 
+    /// A handle that sends commands from another thread. It is ignored after the playback ended.
+    pub(crate) fn sender(&self) -> mpsc::Sender<Command> {
+        self.commands.clone()
+    }
+
     /// Give the playback a command. It is ignored after the playback ended.
     pub(crate) fn send(&self, command: Command) {
         // A closed channel means the playback is over, so nothing is lost.

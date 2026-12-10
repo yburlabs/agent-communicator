@@ -4,6 +4,26 @@ The play button of the notes feed reads a note aloud with an offline voice.
 The module is `speech-out`. The feed and the commands see only the `Speaker`
 trait in `speech-out-contract`.
 
+- `EngineSwitch` is the speaker that the app gives to the feed and the
+  commands. At each speech it reads `tts-voice` in the data folder and picks
+  the engine: a voice of macOS (`AppleSpeaker`) or Piper (`ProcessSpeaker`). The
+  rules are `decide` in `speech-out` core. A voice that is gone, or a language
+  with no voice, gives way to the best voice, so a speech never fails over the menu.
+- `tts-voice` holds 3 lines: `language: auto|ru|en`, `ru: <choice>` and
+  `en: <choice>`. A choice is `auto` (the best installed voice of the
+  language, else Piper), `piper` or `system:<identifier>`. `auto` language reads
+  the language of the text. `ru` or `en` reads every text in that language.
+- The menu «Голос озвучки ▸» sets the file. It lists the language, then the
+  voices of each language (premium and enhanced first), Piper and «Скачать
+  голоса…», which opens Spoken Content in System Settings. The list is made
+  again each time the menu opens. A pick speaks a short sample at once.
+- `AppleSpeaker` runs in the app, not in `tts-worker`: the speech service of
+  macOS is not for a sandboxed worker. `AVSpeechSynthesizer` writes buffers
+  and our own playback plays them, so the echo guard and stop work as for Piper.
+  The system calls back on the main queue, so no test of a plain thread can
+  hear it: test it on the dev app.
+- The dev app with the file `dev-silent` in the data folder plays the system
+  voices into a counter, not the speaker, and logs each speech in `voice.log`.
 - `ProcessSpeaker` in `speech-out-adapters` runs the `tts-worker` process
   and plays its sound with `cpal`. The worker starts at the first speech and
   ends after 60 seconds of silence, so a silent app holds no speech memory.

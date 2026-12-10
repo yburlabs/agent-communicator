@@ -37,12 +37,18 @@ pub struct SpeakerConfig {
 }
 
 /// Gives events to the handler of one speech, until it closes.
-struct Gate {
+pub(crate) struct Gate {
     handler: Mutex<Option<SpeechHandler>>,
 }
 
 impl Gate {
-    fn emit(&self, event: SpeechEvent) {
+    pub(crate) fn new(handler: SpeechHandler) -> Self {
+        Self {
+            handler: Mutex::new(Some(handler)),
+        }
+    }
+
+    pub(crate) fn emit(&self, event: SpeechEvent) {
         if let Some(handler) = self
             .handler
             .lock()
@@ -54,7 +60,7 @@ impl Gate {
     }
 
     /// No call to the handler starts after this returns, and none runs.
-    fn close(&self) {
+    pub(crate) fn close(&self) {
         drop(
             self.handler
                 .lock()
@@ -414,9 +420,7 @@ impl Speaker for ProcessSpeaker {
             return Err(SpeechError::NotAvailable);
         }
         self.close_gate();
-        let gate = Arc::new(Gate {
-            handler: Mutex::new(Some(events)),
-        });
+        let gate = Arc::new(Gate::new(events));
         *self.gate.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&gate));
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.inbox

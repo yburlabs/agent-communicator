@@ -39,6 +39,10 @@ pub(crate) fn trials() -> Vec<Trial> {
             action_menu_is_a_submenu_with_its_items,
         ),
         trial(
+            "button::choice_menu_checks_one_line_and_runs_the_choice",
+            choice_menu_checks_one_line_and_runs_the_choice,
+        ),
+        trial(
             "button::notes_item_shows_status_and_asks_before_it_turns_on",
             notes_item_shows_status_and_asks_before_it_turns_on,
         ),
@@ -468,6 +472,59 @@ fn action_menu_is_a_submenu_with_its_items() -> Result<(), String> {
     check(
         titles == ["One", "Two"],
         &format!("the submenu holds its actions: {titles:?}"),
+    )
+}
+
+fn choice_menu_checks_one_line_and_runs_the_choice() -> Result<(), String> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use button_look_adapters::appkit::{ChoiceEntry, ChoiceMenu};
+
+    let button = button()?;
+    let chosen: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&chosen);
+    button.add_choice_menu(ChoiceMenu {
+        title: "Voice".to_owned(),
+        entries: Box::new(|| {
+            vec![
+                ChoiceEntry::Item {
+                    id: "auto".to_owned(),
+                    title: "Auto".to_owned(),
+                    checked: false,
+                },
+                ChoiceEntry::Separator,
+                ChoiceEntry::Heading("Русский".to_owned()),
+                ChoiceEntry::Item {
+                    id: "system:a".to_owned(),
+                    title: "Katya (Premium)".to_owned(),
+                    checked: true,
+                },
+            ]
+        }),
+        choose: Box::new(move |id| seen.borrow_mut().push(id.to_owned())),
+    });
+    check(
+        button.menu_titles().first().map(String::as_str) == Some("Voice"),
+        "the submenu item is at the top",
+    )?;
+    let titles = button.submenu_titles(0);
+    check(
+        titles == ["Auto", "", "Русский", "Katya (Premium)"],
+        &format!("the submenu holds the lines: {titles:?}"),
+    )?;
+    check(
+        button.submenu_checks(0) == [false, false, false, true],
+        "only the chosen line has the check mark",
+    )?;
+    button.choose_submenu_item(0, 3);
+    button.choose_submenu_item(0, 2);
+    check(
+        *chosen.borrow() == ["system:a"],
+        &format!(
+            "a click runs the choice, a heading does not: {:?}",
+            chosen.borrow()
+        ),
     )
 }
 
