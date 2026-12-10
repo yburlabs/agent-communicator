@@ -89,6 +89,23 @@ run = "cargo fmt --all --check"
 description = "Lint Rust code (clippy and rustc lints)"
 run = "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings"
 
+# Builds the Swift worker, so the compiler checks its types. SwiftPM compiles the
+# Metal shaders of MLX itself and no option skips that step, so a type check alone
+# is not possible. Where Xcode has no Metal Toolchain, such as the CI runner, the
+# task skips with a note. It shares the build folder and the release build of
+# app:bundle, so a warm run takes seconds.
+[tasks."check:swift"]
+description = "Build the Swift worker (SwiftPM); skips without the Metal Toolchain"
+run = '''
+set -eu
+if ! xcrun --find metal >/dev/null 2>&1; then
+  echo "skipped: Xcode has no Metal Toolchain (xcodebuild -downloadComponent MetalToolchain)"
+  exit 0
+fi
+swift build --package-path swift/qwen-worker -c release \
+  --scratch-path "${XDG_CACHE_HOME:-$HOME/.cache}/agent-communicator/qwen-worker"
+'''
+
 [tasks."check:doc"]
 description = "Check Rust docs and their links (rustdoc)"
 env = { RUSTDOCFLAGS = "-D warnings" }
