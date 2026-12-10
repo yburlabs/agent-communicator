@@ -57,6 +57,7 @@ use super::render::{
     stop_loops_from_shown,
 };
 use super::style::{SYMBOL_POINT_SIZE, burst_shape};
+use super::toggle_menu::{ToggleMenu, ToggleTarget, add_item, target};
 use super::trace;
 use super::updater::Updates;
 
@@ -150,6 +151,8 @@ struct Ivars {
     level_source: LevelHook,
     /// The timer that reads `level_source`. It runs only while the button listens.
     level_timer: RefCell<Option<Retained<NSTimer>>>,
+    /// The targets of the on/off items in the menu. The items hold them weakly.
+    toggle_targets: RefCell<Vec<Retained<ToggleTarget>>>,
     /// What assistive apps call the current symbol.
     symbol_name: RefCell<String>,
     press: Cell<Option<Press>>,
@@ -358,6 +361,7 @@ impl ButtonView {
             on_listening: ListenHook::default(),
             level_source: LevelHook::default(),
             level_timer: RefCell::new(None),
+            toggle_targets: RefCell::new(Vec::new()),
             symbol_name: RefCell::new(String::new()),
             press: Cell::new(None),
             reduce_motion: Cell::new(None),
@@ -1265,6 +1269,36 @@ impl FloatingButton {
     pub(crate) fn add_check_for_updates(&self, updates: &Updates) {
         if let Some(menu) = self.view.menu() {
             add_check_for_updates(self.view.mtm(), &menu, updates);
+        }
+    }
+
+    /// Puts an on/off item with a check mark at the top of the right-click menu.
+    pub fn add_toggle_menu(&self, toggle: ToggleMenu) {
+        let mtm = self.view.mtm();
+        let target = target(mtm, toggle);
+        if let Some(menu) = self.view.menu() {
+            add_item(mtm, &menu, &target);
+        }
+        self.view.ivars().toggle_targets.borrow_mut().push(target);
+    }
+
+    /// Gives the titles of the right-click menu items, top to bottom. Menu
+    /// validation runs first, as when the menu opens.
+    #[must_use]
+    pub fn menu_titles(&self) -> Vec<String> {
+        self.view.menu().map_or_else(Vec::new, |menu| {
+            menu.update();
+            menu.itemArray()
+                .iter()
+                .map(|item| item.title().to_string())
+                .collect()
+        })
+    }
+
+    /// Chooses the menu item at `index`, as a click on it does.
+    pub fn choose_menu_item(&self, index: isize) {
+        if let Some(menu) = self.view.menu() {
+            menu.performActionForItemAtIndex(index);
         }
     }
 

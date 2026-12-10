@@ -13,6 +13,16 @@ stops. The app keeps only text, never audio.
 - Each journal row has the `channel` column. Use it to tell the user from the
   other side of a call.
 
+## Bluetooth headsets
+
+- The app does not open the microphone of a Bluetooth device. Opening it
+  makes macOS switch the headset to the call profile: mono sound, lower
+  quality, own volume.
+- The system output channel still hears what the headset plays.
+- The menu item "Микрофон Bluetooth-наушников" turns Bluetooth microphones
+  on. It is off by default. The file `bluetooth-input` in the data folder
+  holds the choice.
+
 ## Files
 
 - The journal is `transcripts.sqlite` in

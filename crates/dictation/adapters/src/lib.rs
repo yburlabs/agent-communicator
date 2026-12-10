@@ -11,6 +11,7 @@ pub mod framing;
 mod microphone;
 mod process;
 mod resample;
+mod transport;
 pub mod wire;
 mod worker;
 

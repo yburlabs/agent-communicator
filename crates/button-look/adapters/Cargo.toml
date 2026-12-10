@@ -32,6 +32,7 @@ objc2-app-kit = {
     "NSApplication",
     "NSBitmapImageRep",
     "NSBox",
+    "NSCell",
     "NSColor",
     "NSControl",
     "NSEvent",

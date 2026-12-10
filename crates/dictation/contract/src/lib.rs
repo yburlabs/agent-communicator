@@ -85,6 +85,25 @@ pub enum Channel {
     SystemOutput,
 }
 
+/// How an input device connects to the Mac. Only the part that matters to the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    /// A Bluetooth or Bluetooth LE device. Opening its microphone makes the
+    /// headset switch to a call profile with mono, lower sound.
+    Bluetooth,
+    /// Any other device, such as the built-in microphone or a USB one.
+    Other,
+}
+
+/// A channel that exists now, and how it connects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelInfo {
+    /// The channel.
+    pub channel: Channel,
+    /// How its device connects. The system output counts as [`Transport::Other`].
+    pub transport: Transport,
+}
+
 impl Channel {
     /// The text form that the journal stores: `input:<device uid>` or `output:system`.
     #[must_use]

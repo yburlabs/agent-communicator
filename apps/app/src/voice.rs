@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use dictation::{TurnAssembler, level};
+use dictation::{TurnAssembler, level, wanted};
 use dictation_adapters::{CpalAudioSource, ProcessRecognizer, available_channels};
 use dictation_contract::{
     AudioSource, Channel, DictationError, EngineInfo, RecognitionSession, Recognizer,
@@ -240,7 +240,10 @@ impl Voice {
     /// # Errors
     ///
     /// Gives an error if the data folder or the journal cannot open.
-    pub fn product(places: &Locations) -> Result<Self, String> {
+    ///
+    /// `bluetooth_inputs` says if the microphone of a Bluetooth headset counts as a
+    /// channel. The menu changes it, and the next channel poll follows it.
+    pub fn product(places: &Locations, bluetooth_inputs: Arc<AtomicBool>) -> Result<Self, String> {
         std::fs::create_dir_all(&places.data_dir)
             .map_err(|e| format!("{}: {e}", places.data_dir.display()))?;
         let journal = SqliteJournal::open(places.data_dir.join("transcripts.sqlite"))
@@ -261,7 +264,12 @@ impl Voice {
                 ))
             }),
             source: Box::new(|channel| Box::new(CpalAudioSource::new(channel.clone()))),
-            channels: Box::new(available_channels),
+            channels: Box::new(move || {
+                wanted(
+                    &available_channels(),
+                    bluetooth_inputs.load(Ordering::Acquire),
+                )
+            }),
             journal: Arc::new(journal),
             now_ms: Box::new(|| {
                 let elapsed = std::time::SystemTime::now()

@@ -7,11 +7,12 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{DeviceId, ErrorKind, SampleFormat, Stream, StreamConfig};
-use dictation_contract::{AudioSink, AudioSource, Channel, DictationError};
+use dictation_contract::{AudioSink, AudioSource, Channel, ChannelInfo, DictationError, Transport};
 use rtrb::RingBuffer;
 
 use crate::microphone;
 use crate::resample::{Downsampler, downmix};
+use crate::transport;
 
 /// How much audio the ring buffer holds between the device callback and the worker thread.
 const BUFFER_SECONDS: u32 = 2;
@@ -19,20 +20,34 @@ const BUFFER_SECONDS: u32 = 2;
 const IDLE_SLEEP: Duration = Duration::from_millis(5);
 
 /// The channels that exist now: every input device, and the system output.
+/// Each input says if it connects over Bluetooth.
 #[must_use]
-pub fn available_channels() -> Vec<Channel> {
+pub fn available_channels() -> Vec<ChannelInfo> {
     let host = cpal::default_host();
-    let mut channels: Vec<Channel> = host
+    let bluetooth = transport::bluetooth_uids();
+    let mut channels: Vec<ChannelInfo> = host
         .input_devices()
         .into_iter()
         .flatten()
         .filter_map(|device| device.id().ok())
-        .map(|id| Channel::Input {
-            device: id.to_string(),
+        .map(|id| {
+            let device = id.to_string();
+            let transport = if bluetooth.contains(&device) {
+                Transport::Bluetooth
+            } else {
+                Transport::Other
+            };
+            ChannelInfo {
+                channel: Channel::Input { device },
+                transport,
+            }
         })
         .collect();
     if host.default_output_device().is_some() {
-        channels.push(Channel::SystemOutput);
+        channels.push(ChannelInfo {
+            channel: Channel::SystemOutput,
+            transport: Transport::Other,
+        });
     }
     channels
 }
@@ -240,7 +255,7 @@ mod tests {
         assert!(
             channels
                 .iter()
-                .all(|c| Channel::parse(&c.id()).as_ref() == Some(c)),
+                .all(|c| Channel::parse(&c.channel.id()).as_ref() == Some(&c.channel)),
             "ids parse"
         );
     }
