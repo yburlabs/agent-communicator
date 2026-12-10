@@ -99,8 +99,7 @@ The app runs exactly 2 commands, and nothing else. The module is
   weather request is also a note of kind `task`: `done` if the app spoke,
   else `archived`.
 - The requests use `/usr/bin/curl` with fixed arguments, and a stop kills it.
-  The speaker is `Speaker` from `speech-out-contract`. Until the app has one,
-  it stays silent.
+  The speaker is `Speaker` from `speech-out-contract`.
 
 ## Connect to Claude
 
@@ -153,13 +152,14 @@ login of the user and never handles a login or a token.
 - The right-click item "Заметки Claude" turns it on. The first time, an
   alert asks for consent. Claude never starts without it. The file
   `note-taker/switch.json` in the data folder holds the switch and the consent.
-- The prompt file replaces the default system prompt of Claude Code, which
-  is long and written for coding. The stable text comes first and the
-  consumer name last, so the cached prefix stays the same.
+- The prompt file (`--append-system-prompt-file`) comes after the default
+  system prompt of Claude Code. The stable text comes first and the consumer
+  name last, so the cached prefix stays the same.
 - The app starts one long `claude -p` run with the model `haiku`. It sends
   one message for each batch of new turns, and the agent ends the batch with
   the tool `report_batch`. The app checks the report, then moves the cursor
-  `note-taker`.
+  `note-taker`. If the server refused every note write, the cursor stays.
+  The dev app logs the stream in `note-taker/stream.log`.
 - The agent can call only our MCP tools. It has no built-in tool. The app
   starts our server as `agent-communicator mcp --note-taker`, which offers
   no `ack` and no `wait_for_transcripts` and adds `report_batch`. The

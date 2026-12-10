@@ -6,7 +6,9 @@
 // A pure crate never needs unsafe code, so no #[expect] can let it in.
 #![forbid(unsafe_code)]
 
-use note_taker_contract::{AgentState, Availability, BatchReport, PauseReason, ReportStatus};
+use note_taker_contract::{
+    AgentState, Availability, BatchReport, PauseReason, ReportStatus, Writes,
+};
 
 /// The text that starts a batch. The system prompt of the agent explains it.
 pub const BATCH_PROMPT: &str = "New turns are waiting. Handle them.";
@@ -171,7 +173,10 @@ pub fn state(
 }
 
 /// Check the report of a batch against the turns that the app sent, from
-/// `first` to `last`.
+/// `first` to `last`, and against how its writes ended.
+///
+/// A batch whose writes were all refused is not done, even if the agent says
+/// so: the turns stay in the queue for the next try.
 ///
 /// The agent can read fewer turns than the app sent, so the report can end
 /// before `last`. It must start at `first` or before, and it must reach
@@ -180,7 +185,13 @@ pub fn state(
 /// # Errors
 ///
 /// Returns the reason that the app rejects the report.
-pub fn accept(report: &BatchReport, first: i64, last: i64) -> Result<i64, String> {
+pub fn accept(report: &BatchReport, first: i64, last: i64, writes: Writes) -> Result<i64, String> {
+    if writes.refused > 0 && writes.done == 0 {
+        return Err(format!(
+            "the server refused {} note writes and accepted none",
+            writes.refused
+        ));
+    }
     match report.status {
         ReportStatus::Error => Err(format!("the agent reported an error: {}", report.message)),
         ReportStatus::Ok | ReportStatus::Nothing => {
@@ -302,36 +313,99 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_whose_writes_were_all_refused_is_not_done() {
+        let ok = report(ReportStatus::Ok, 5, 9, &["A"]);
+        let refused = Writes {
+            done: 0,
+            refused: 2,
+        };
+        assert!(accept(&ok, 5, 9, refused).is_err(), "all refused");
+        let nothing = report(ReportStatus::Nothing, 5, 9, &[]);
+        assert!(
+            accept(&nothing, 5, 9, refused).is_err(),
+            "nothing after a refusal"
+        );
+        let mixed = Writes {
+            done: 1,
+            refused: 1,
+        };
+        assert_eq!(
+            accept(&ok, 5, 9, mixed),
+            Ok(9),
+            "the agent fixed it and wrote"
+        );
+    }
+
+    #[test]
     fn a_report_must_reach_the_start_of_the_batch() {
         assert_eq!(
-            accept(&report(ReportStatus::Ok, 5, 9, &["A"]), 5, 9),
+            accept(
+                &report(ReportStatus::Ok, 5, 9, &["A"]),
+                5,
+                9,
+                Writes::default()
+            ),
             Ok(9),
             "exact"
         );
         assert_eq!(
-            accept(&report(ReportStatus::Nothing, 4, 12, &[]), 5, 9),
+            accept(
+                &report(ReportStatus::Nothing, 4, 12, &[]),
+                5,
+                9,
+                Writes::default()
+            ),
             Ok(9),
             "wider is cut"
         );
         assert_eq!(
-            accept(&report(ReportStatus::Ok, 5, 7, &[]), 5, 9),
+            accept(
+                &report(ReportStatus::Ok, 5, 7, &[]),
+                5,
+                9,
+                Writes::default()
+            ),
             Ok(7),
             "partial: the rest comes next"
         );
         assert!(
-            accept(&report(ReportStatus::Ok, 6, 9, &[]), 5, 9).is_err(),
+            accept(
+                &report(ReportStatus::Ok, 6, 9, &[]),
+                5,
+                9,
+                Writes::default()
+            )
+            .is_err(),
             "starts late"
         );
         assert!(
-            accept(&report(ReportStatus::Ok, 1, 4, &[]), 5, 9).is_err(),
+            accept(
+                &report(ReportStatus::Ok, 1, 4, &[]),
+                5,
+                9,
+                Writes::default()
+            )
+            .is_err(),
             "ends before the batch"
         );
         assert!(
-            accept(&report(ReportStatus::Error, 5, 9, &[]), 5, 9).is_err(),
+            accept(
+                &report(ReportStatus::Error, 5, 9, &[]),
+                5,
+                9,
+                Writes::default()
+            )
+            .is_err(),
             "error"
         );
         assert!(
-            accept(&report(ReportStatus::Nothing, 5, 9, &["A"]), 5, 9).is_err(),
+            accept(
+                &report(ReportStatus::Nothing, 5, 9, &["A"]),
+                5,
+                9,
+                Writes::default()
+            )
+            .is_err(),
             "lies"
         );
     }
