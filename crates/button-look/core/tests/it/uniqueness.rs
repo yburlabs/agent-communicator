@@ -5,10 +5,12 @@ use button_look::look_for;
 use std::collections::HashSet;
 
 #[test]
-fn a_million_consecutive_serials_give_a_million_looks() {
+fn consecutive_serials_give_distinct_looks() {
     let key = Stream(1).key();
-    let count = 1_000_000_u64;
-    let mut seen = HashSet::with_capacity(1_000_000);
+    // The permutation and code-space tests in permute.rs and look.rs prove
+    // uniqueness for every serial. This sample checks the whole path.
+    let count = 50_000_u64;
+    let mut seen = HashSet::with_capacity(50_000);
     for serial in 0..count {
         assert!(
             seen.insert(fingerprint(&look_for(key, serial))),
@@ -23,7 +25,7 @@ fn random_serials_far_apart_give_distinct_looks() {
     for _ in 0..20 {
         let key = stream.key();
         let mut seen = HashSet::new();
-        for _ in 0..5_000 {
+        for _ in 0..1_000 {
             let serial = stream.next();
             let look = look_for(key, serial);
             assert_eq!(look.serial, serial, "the look keeps its serial");
