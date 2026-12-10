@@ -188,6 +188,10 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
     let commands = commands::for_app(&app_id, speaker.clone());
     // The voice input and the note taker tell the satellite what they do.
     let relay = activity::Relay::new();
+    // A downloaded voice needs seconds to load, so it loads while the user speaks.
+    if let Some(switch) = switch.clone() {
+        relay.on_listening(Box::new(move || switch.warm()));
+    }
     let voice = open_voice(
         &app_id,
         commands.as_ref().map(|c| Arc::clone(&c.listener)),
