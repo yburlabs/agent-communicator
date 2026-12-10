@@ -1,10 +1,11 @@
 //! The floating Liquid Glass button: a small panel that floats above all
 //! windows on every Space and draws one `ButtonLook`.
 //!
-//! At rest the glass is clear and half transparent, with the rest stops as
-//! a faint tint. On hover it turns regular, fades to the opaque hover
-//! stops, scales with a spring, plays the symbol effect once and runs the
-//! loops. A click fires a particle burst and shows the next look. Reduce
+//! At rest the glass is clear and half transparent, with the rest stops and
+//! a still aurora as a faint tint. On hover it turns regular, fades to the
+//! opaque hover stops, scales with a spring, plays the symbol effect once,
+//! runs the loops and lets the aurora flow. A click fires a particle burst
+//! and shows the next look: the aurora blobs flow to their new places. Reduce
 //! Motion leaves only 0.2 s crossfades. A drag moves the panel. A
 //! right-click opens a menu.
 #![expect(
@@ -30,8 +31,9 @@ use objc2_app_kit::{
     NSGlassEffectView, NSGlassEffectViewStyle, NSImage, NSImageSymbolConfiguration,
     NSImageSymbolScale, NSImageView, NSMenu, NSMenuDelegate, NSPanel, NSResponder, NSScreen,
     NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior,
-    NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace, NSWorkspaceScreensDidSleepNotification,
-    NSWorkspaceSessionDidResignActiveNotification,
+    NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+    NSWorkspaceScreensDidSleepNotification, NSWorkspaceSessionDidResignActiveNotification,
 };
 use objc2_core_foundation::CGPoint;
 use objc2_foundation::{
@@ -41,6 +43,7 @@ use objc2_foundation::{
 use objc2_quartz_core::{CAGradientLayer, CALayer, CAShapeLayer, CATransform3D};
 
 use super::LookSource;
+use super::aurora::{AuroraLayers, Mode, Placement};
 use super::geometry::{
     GLASS_INSET, GLASS_SIDE, PANEL_SIDE, dragged_origin, is_drag, resting_origin,
 };
@@ -67,6 +70,31 @@ const FADE_SECONDS: f64 = 0.25;
 /// The crossfade time when Reduce Motion is on, in seconds.
 const REDUCED_FADE_SECONDS: f64 = 0.2;
 
+/// The code that hears when listening starts (`true`) or ends (`false`).
+#[derive(Default)]
+struct ListenHook(RefCell<Option<Listener>>);
+
+/// The code that a [`ListenHook`] calls.
+type Listener = Box<dyn Fn(bool)>;
+
+impl ListenHook {
+    fn call(&self, listening: bool) {
+        if let Some(hook) = self.0.borrow().as_ref() {
+            hook(listening);
+        }
+    }
+}
+
+impl core::fmt::Debug for ListenHook {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(if self.0.borrow().is_some() {
+            "ListenHook(set)"
+        } else {
+            "ListenHook(none)"
+        })
+    }
+}
+
 /// The state of one press of the mouse button.
 #[derive(Clone, Copy, Debug)]
 struct Press {
@@ -86,10 +114,18 @@ struct Ivars {
     symbol: Retained<NSImageView>,
     gradient: Retained<CAGradientLayer>,
     aura: Retained<CAShapeLayer>,
+    /// The soft color blobs inside the gradient.
+    aurora: AuroraLayers,
     particles: Retained<CALayer>,
     look: Cell<ButtonLook>,
     source: RefCell<Box<dyn LookSource>>,
     hovered: Cell<bool>,
+    /// True from the click that starts listening to the click that ends it.
+    listening: Cell<bool>,
+    /// Tells another module when listening starts or ends.
+    on_listening: ListenHook,
+    /// What assistive apps call the current symbol.
+    symbol_name: RefCell<String>,
     press: Cell<Option<Press>>,
     /// Overrides the system Reduce Motion setting, for tests.
     reduce_motion: Cell<Option<bool>>,
@@ -152,6 +188,13 @@ define_class!(
         #[unsafe(method(screenWillHide:))]
         fn screen_will_hide(&self, _notification: &NSNotification) {
             self.set_hovered(false);
+        }
+
+        /// The user turned Reduce Motion on or off: the aurora stops or
+        /// starts to move.
+        #[unsafe(method(displayOptionsDidChange:))]
+        fn display_options_did_change(&self, _notification: &NSNotification) {
+            self.show_mode(self.mode(), false);
         }
 
         #[unsafe(method(mouseDragged:))]
@@ -222,6 +265,10 @@ pub(crate) struct ButtonState {
     pub(crate) symbol: &'static str,
     pub(crate) has_image: bool,
     pub(crate) loops: usize,
+    /// Idle, hover or listening.
+    pub(crate) mode: Mode,
+    /// The number of aurora animations that flow now.
+    pub(crate) flows: usize,
 }
 
 /// Builds the glass circle: a stage with the glass, its tint and the symbol.
@@ -276,10 +323,14 @@ impl ButtonView {
             symbol,
             gradient: gradient_layer(size),
             aura: aura_layer(size),
+            aurora: AuroraLayers::new(size),
             particles: CALayer::new(),
             look: Cell::new(look),
             source: RefCell::new(source),
             hovered: Cell::new(false),
+            listening: Cell::new(false),
+            on_listening: ListenHook::default(),
+            symbol_name: RefCell::new(String::new()),
             press: Cell::new(None),
             reduce_motion: Cell::new(None),
             trace: Cell::new(false),
@@ -304,6 +355,7 @@ impl ButtonView {
         unsafe { this.setMenu(Some(&menu)) };
         this.observe_screen();
         this.apply_look(&look, false);
+        this.show_mode(Mode::Idle, false);
         this
     }
 
@@ -312,6 +364,9 @@ impl ButtonView {
         let ivars = self.ivars();
         if let Some(content) = ivars.content.layer() {
             content.insertSublayer_atIndex(&ivars.gradient, 0);
+            // The gradient clips the field to the circle and fades it with
+            // the tint.
+            ivars.gradient.addSublayer(ivars.aurora.field());
             content.insertSublayer_atIndex(&ivars.aura, 1);
         }
         ivars.particles.setFrame(bounds);
@@ -361,6 +416,12 @@ impl ButtonView {
                     None,
                 );
             }
+            workspace.addObserver_selector_name_object(
+                observer,
+                sel!(displayOptionsDidChange:),
+                Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
+                None,
+            );
             distributed.addObserver_selector_name_object(
                 observer,
                 sel!(screenWillHide:),
@@ -413,8 +474,8 @@ impl ButtonView {
         });
     }
 
-    /// Starts the loops. The glyph anchor moves to its center first, so the
-    /// loops turn and scale it in place.
+    /// Starts the glyph loops. The glyph anchor moves to its center first,
+    /// so the loops turn and scale it in place.
     fn start_loops(&self) {
         let look = self.ivars().look.get();
         self.with_targets(|targets| {
@@ -429,9 +490,8 @@ impl ButtonView {
         });
     }
 
-    /// Stops the loops from where they are on screen, so nothing snaps:
-    /// the glyph springs back, or jumps back with `reduce`. The glass keeps
-    /// its shown scale for the caller to spring.
+    /// Stops the glyph loops from where they are on screen, so nothing
+    /// snaps: the glyph springs back, or jumps back with `reduce`.
     fn stop_loops_smoothly(&self, reduce: bool) {
         let spring = self.ivars().look.get().animation.hover_out;
         let seconds = if reduce { 0.0 } else { FADE_SECONDS };
@@ -446,6 +506,18 @@ impl ButtonView {
         });
     }
 
+    /// The mode of the button now. Listening wins over hover.
+    fn mode(&self) -> Mode {
+        let ivars = self.ivars();
+        if ivars.listening.get() {
+            Mode::Listening
+        } else if ivars.hovered.get() {
+            Mode::Hover
+        } else {
+            Mode::Idle
+        }
+    }
+
     fn set_hovered(&self, hovered: bool) {
         let ivars = self.ivars();
         if ivars.hovered.replace(hovered) == hovered {
@@ -454,6 +526,20 @@ impl ButtonView {
         let serial = ivars.look.get().serial;
         let state = if hovered { "hover in" } else { "hover out" };
         trace::detail(&format!("{state}, serial {serial}"), ivars.trace.get());
+        // While the button listens, the pointer does not change its look.
+        if ivars.listening.get() {
+            return;
+        }
+        let from = if hovered { Mode::Idle } else { Mode::Hover };
+        self.show_mode(from, false);
+    }
+
+    /// Shows the current mode after the button was in mode `from`. With
+    /// `new_look`, the look changed too, so the blobs move even if the mode
+    /// stays.
+    fn show_mode(&self, from: Mode, new_look: bool) {
+        let ivars = self.ivars();
+        let mode = self.mode();
         let reduce = self.reduce_motion();
         let fade = if reduce {
             REDUCED_FADE_SECONDS
@@ -461,26 +547,52 @@ impl ButtonView {
             FADE_SECONDS
         };
         let look = ivars.look.get();
-        self.paint_state(fade);
-        if hovered {
-            ivars.glass.setStyle(NSGlassEffectViewStyle::Regular);
-            fade_alpha(&ivars.glass, 1.0, fade);
-            if !reduce {
-                self.scale_glass(look.material.hover_scale, look.animation.hover_in);
-                play_symbol_effect(&ivars.symbol, look.animation.symbol_effect);
-                self.start_loops();
-            }
-        } else {
-            ivars.glass.setStyle(NSGlassEffectViewStyle::Clear);
-            fade_alpha(&ivars.glass, REST_ALPHA, fade);
+        if from == Mode::Hover {
             end_symbol_effects(&ivars.symbol);
             self.stop_loops_smoothly(reduce);
-            if reduce {
-                self.jump_glass(1.0);
-            } else {
-                self.scale_glass(1.0, look.animation.hover_out);
-            }
         }
+        self.paint_state(fade);
+        let active = mode != Mode::Idle;
+        let (style, alpha) = if active {
+            (NSGlassEffectViewStyle::Regular, 1.0)
+        } else {
+            (NSGlassEffectViewStyle::Clear, REST_ALPHA)
+        };
+        ivars.glass.setStyle(style);
+        // Fade only when the glass lights up or dims: a fade to the same
+        // alpha would race with one that still runs.
+        if active == (from != Mode::Idle) {
+            ivars.glass.setAlphaValue(alpha);
+        } else {
+            fade_alpha(&ivars.glass, alpha, fade);
+        }
+        let (scale, spring) = if active {
+            (look.material.hover_scale, look.animation.hover_in)
+        } else {
+            (1.0, look.animation.hover_out)
+        };
+        if reduce {
+            self.jump_glass(scale);
+        } else {
+            self.scale_glass(scale, spring);
+        }
+        let placement = match (reduce, new_look || from != mode) {
+            (false, _) => Placement::Spring,
+            (true, true) => Placement::Fade(REDUCED_FADE_SECONDS),
+            (true, false) => Placement::Jump,
+        };
+        ivars.aurora.place(&look.aurora, mode, placement);
+        if !reduce {
+            ivars.aurora.start_flow(&look.aurora, mode);
+        }
+        if mode != Mode::Listening {
+            ivars.aurora.swell(0.0, !reduce);
+        }
+        if mode == Mode::Hover && !reduce {
+            play_symbol_effect(&ivars.symbol, look.animation.symbol_effect);
+            self.start_loops();
+        }
+        self.update_label();
     }
 
     fn scale_glass(&self, scale: f64, spring: button_look_contract::Spring) {
@@ -502,15 +614,16 @@ impl ButtonView {
         }
     }
 
-    /// Paints the colors of the current state: the gradient stops and
-    /// opacity, the glyph color and the symbol colors. It fades in
-    /// `seconds`, or changes at once with 0.
+    /// Paints the colors of the current mode: the gradient stops and
+    /// opacity, the aurora, the glyph color and the symbol colors. It fades
+    /// in `seconds`, or changes at once with 0.
     fn paint_state(&self, seconds: f64) {
         let ivars = self.ivars();
         let look = ivars.look.get();
         let palette = look.palette;
-        let hovered = ivars.hovered.get();
-        let (stops, opacity_value, glyph) = if hovered {
+        let mode = self.mode();
+        let active = mode != Mode::Idle;
+        let (stops, opacity_value, glyph) = if active {
             (
                 palette.hover_stops,
                 look.material.hover_opacity,
@@ -524,6 +637,7 @@ impl ButtonView {
             )
         };
         paint_gradient(&ivars.gradient, &stops, palette.gradient_angle_deg, seconds);
+        ivars.aurora.paint(&look.aurora, mode, seconds);
         if seconds > 0.0 {
             fade_opacity(&ivars.gradient, opacity(opacity_value), seconds);
         } else {
@@ -531,7 +645,7 @@ impl ButtonView {
         }
         ivars
             .symbol
-            .setSymbolConfiguration(Some(&symbol_configuration(&look, hovered)));
+            .setSymbolConfiguration(Some(&symbol_configuration(&look, active)));
         paint_aura(
             &ivars.aura,
             look.glyph.aura,
@@ -540,7 +654,7 @@ impl ButtonView {
         );
         if let Some(layer) = ivars.symbol.layer() {
             // The shadow lifts the white glyph off a light background at rest.
-            paint_shadow(&layer, palette.glyph_shadow, !hovered, seconds);
+            paint_shadow(&layer, palette.glyph_shadow, !active, seconds);
         }
         ivars
             .symbol
@@ -548,12 +662,12 @@ impl ButtonView {
         self.paint_fill();
     }
 
-    /// Draws `look`. With `animated`, the symbol changes with the replace
-    /// transition, or a crossfade under Reduce Motion.
+    /// Sets the look and its symbol. With `animated`, the symbol changes
+    /// with the replace transition, or a crossfade under Reduce Motion.
+    /// The caller shows the mode, which paints the rest.
     fn apply_look(&self, look: &ButtonLook, animated: bool) {
         let ivars = self.ivars();
         ivars.look.set(*look);
-        self.paint_state(if animated { FADE_SECONDS } else { 0.0 });
         let image = symbol_image(look.glyph.symbol);
         let symbol = image
             .as_ref()
@@ -562,9 +676,7 @@ impl ButtonView {
                 || look.glyph.symbol.replace('.', " "),
                 |text| text.to_string(),
             );
-        self.setAccessibilityLabel(Some(&NSString::from_str(&format!(
-            "{ACCESSIBILITY_LABEL}, {symbol}"
-        ))));
+        ivars.symbol_name.replace(symbol);
         if let Some(image) = image {
             if animated {
                 replace_symbol(&ivars.symbol, &image, self.reduce_motion());
@@ -572,11 +684,20 @@ impl ButtonView {
                 ivars.symbol.setImage(Some(&image));
             }
         }
-        if !ivars.hovered.get() {
-            ivars.glass.setStyle(NSGlassEffectViewStyle::Clear);
-            ivars.glass.setTintColor(None);
-            ivars.glass.setAlphaValue(REST_ALPHA);
-        }
+    }
+
+    /// Names the button, its state and its symbol for assistive apps.
+    fn update_label(&self) {
+        let ivars = self.ivars();
+        let state = if ivars.listening.get() {
+            "listening, "
+        } else {
+            ""
+        };
+        let symbol = ivars.symbol_name.borrow();
+        self.setAccessibilityLabel(Some(&NSString::from_str(&format!(
+            "{ACCESSIBILITY_LABEL}, {state}{symbol}"
+        ))));
     }
 
     fn press_at(&self, mouse: NSPoint) {
@@ -617,50 +738,64 @@ impl ButtonView {
         }
     }
 
-    /// Fires the burst and shows the next look.
+    /// Turns listening on or off. Each start of listening shows the next
+    /// look with a particle burst; the end keeps the look.
     fn click(&self) {
         let ivars = self.ivars();
-        // With no new look, such as on a ledger error, the look stays.
-        let before = ivars.look.get().serial;
         let trace_on = ivars.trace.get();
-        let Some(look) = ivars.source.borrow_mut().next_look() else {
-            trace::event(
-                &format!("click, no new look: serial {before} stays"),
+        let from = self.mode();
+        let serial = ivars.look.get().serial;
+        if ivars.listening.replace(false) {
+            trace::event(&format!("click, listening off, serial {serial}"), trace_on);
+            self.show_mode(from, false);
+            ivars.on_listening.call(false);
+            return;
+        }
+        // With no new look, such as on a ledger error, the look stays and
+        // the button still listens.
+        let next = ivars.source.borrow_mut().next_look();
+        match next {
+            Some(look) => trace::event(
+                &format!(
+                    "click, listening on, serial {serial} -> {} ({})",
+                    look.serial, look.glyph.symbol
+                ),
                 trace_on,
+            ),
+            None => trace::event(
+                &format!("click, listening on, no new look: serial {serial} stays"),
+                trace_on,
+            ),
+        }
+        if let Some(look) = &next {
+            self.apply_look(look, true);
+        }
+        ivars.listening.set(true);
+        self.show_mode(from, next.is_some());
+        if let Some(look) = next
+            && !self.reduce_motion()
+        {
+            let (particles, seconds, reach) = burst_shape(look.serial);
+            let center = CGPoint::new(PANEL_SIDE / 2.0, PANEL_SIDE / 2.0);
+            burst(
+                &ivars.particles,
+                center,
+                Burst {
+                    particles,
+                    seconds,
+                    reach,
+                },
+                &look.palette.hover_stops,
             );
-            return;
-        };
-        let symbol = look.glyph.symbol;
-        trace::event(
-            &format!("click, serial {before} -> {} ({symbol})", look.serial),
-            trace_on,
-        );
-        let hovered = ivars.hovered.get();
-        let reduce = self.reduce_motion();
-        if hovered {
-            self.stop_loops_smoothly(reduce);
         }
-        self.apply_look(&look, true);
-        if reduce {
-            return;
-        }
-        let (particles, seconds, reach) = burst_shape(look.serial);
-        let center = CGPoint::new(PANEL_SIDE / 2.0, PANEL_SIDE / 2.0);
-        burst(
-            &ivars.particles,
-            center,
-            Burst {
-                particles,
-                seconds,
-                reach,
-            },
-            &look.palette.hover_stops,
-        );
-        if hovered {
-            // The new look has its own hover scale.
-            self.scale_glass(look.material.hover_scale, look.animation.hover_in);
-            play_symbol_effect(&ivars.symbol, look.animation.symbol_effect);
-            self.start_loops();
+        ivars.on_listening.call(true);
+    }
+
+    /// Swells the aurora with the sound `level`, 0 to 1, while the button
+    /// listens. Reduce Motion keeps the aurora still.
+    fn set_level(&self, level: f32) {
+        if self.ivars().listening.get() && !self.reduce_motion() {
+            self.ivars().aurora.swell(level, true);
         }
     }
 
@@ -883,6 +1018,33 @@ impl FloatingButton {
     /// Overrides the system Reduce Motion setting; `None` follows the system.
     pub fn set_reduce_motion(&self, reduce: Option<bool>) {
         self.view.ivars().reduce_motion.set(reduce);
+        self.view.show_mode(self.view.mode(), false);
+    }
+
+    /// Tells if the button listens: a click turned listening on, and no
+    /// click has turned it off yet.
+    #[must_use]
+    pub fn is_listening(&self) -> bool {
+        self.view.ivars().listening.get()
+    }
+
+    /// Calls `hook` with `true` when a click starts listening and with
+    /// `false` when a click ends it.
+    pub fn set_on_listening(&self, hook: Box<dyn Fn(bool)>) {
+        self.view.ivars().on_listening.0.replace(Some(hook));
+    }
+
+    /// Takes the sound level while the button listens: an RMS from 0 to 1,
+    /// about 30 times a second. The aurora swells with it. Outside
+    /// listening, or with Reduce Motion, it does nothing.
+    pub fn set_level(&self, level: f32) {
+        self.view.set_level(level);
+    }
+
+    /// Gives the scale that the aurora swells to now.
+    #[must_use]
+    pub fn aurora_swell(&self) -> f64 {
+        self.view.ivars().aurora.swell_target()
     }
 
     /// Sets the hover look, as when the mouse enters or leaves the button.
@@ -937,6 +1099,14 @@ impl FloatingButton {
             .count()
     }
 
+    /// Gives the number of aurora animations that flow now: a drift for
+    /// each blob, a breath for each blob except at idle, and the turn of
+    /// the field.
+    #[must_use]
+    pub fn aurora_flows(&self) -> usize {
+        self.view.ivars().aurora.flows()
+    }
+
     /// Gives the state that the self-test checks.
     pub(crate) fn state(&self) -> ButtonState {
         let ivars = self.view.ivars();
@@ -970,6 +1140,8 @@ impl FloatingButton {
             symbol: look.glyph.symbol,
             has_image: self.has_symbol_image(),
             loops: self.running_loops(),
+            mode: self.view.mode(),
+            flows: self.aurora_flows(),
         }
     }
 

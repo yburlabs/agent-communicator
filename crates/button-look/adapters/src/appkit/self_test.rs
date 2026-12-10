@@ -15,6 +15,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSDate, NSPoint, NSRunLoop};
 use objc2_quartz_core::CATransaction;
 
+use super::aurora::Mode;
 use super::button::FloatingButton;
 use super::geometry::PANEL_SIDE;
 use super::{LookSource, main_thread};
@@ -43,9 +44,11 @@ impl Report {
     }
 }
 
-/// Shows the real panel with looks from `source`, feeds it synthetic mouse
-/// events and checks the state after each step: rest, hover, click, drag
-/// and rest again.
+/// Shows the real panel with looks from `source` and checks each state.
+///
+/// It feeds the panel synthetic mouse events and checks the state after
+/// each step: rest, hover, a click that starts listening, a drag, a click
+/// that ends it and rest again.
 ///
 /// The user sees the panel only if `seen`. A test passes `false`, so no
 /// panel shows on the user's screen.
@@ -98,6 +101,14 @@ pub fn self_test(source: Box<dyn LookSource>, seen: bool) -> Result<Report, Stri
         (20..=40).contains(&particles),
         &format!("click: a burst of {particles} particles"),
     );
+    report.check(after.mode == Mode::Listening, "click: the button listens");
+    report.check(
+        after.loops == 0 && after.flows > 0,
+        &format!(
+            "click: the aurora swirls ({} flows) and the glyph holds still",
+            after.flows
+        ),
+    );
 
     let start = button.frame().origin;
     let moved = NSPoint::new(center.x + 40.0, center.y + 30.0);
@@ -119,6 +130,8 @@ pub fn self_test(source: Box<dyn LookSource>, seen: bool) -> Result<Report, Stri
         ),
     );
 
+    check_listening_ends(&button, &mut report, center, after.serial)?;
+
     view.mouseExited(&*enter_exit(NSEventType::MouseExited, center)?);
     let settled = settle(|| button.state().shown_scale, 1.0);
     report.check(
@@ -129,10 +142,45 @@ pub fn self_test(source: Box<dyn LookSource>, seen: bool) -> Result<Report, Stri
     Ok(report)
 }
 
+/// Clicks again while the button listens: listening ends and the look stays.
+fn check_listening_ends(
+    button: &FloatingButton,
+    report: &mut Report,
+    center: NSPoint,
+    serial: u64,
+) -> Result<(), String> {
+    let view = button.responder();
+    view.mouseDown(&*mouse(NSEventType::LeftMouseDown, center)?);
+    view.mouseUp(&*mouse(NSEventType::LeftMouseUp, center)?);
+    pump(Duration::from_millis(100));
+    let stopped = button.state();
+    report.check(
+        stopped.mode == Mode::Hover,
+        "click again: the button stops listening",
+    );
+    report.check(
+        stopped.serial == serial,
+        &format!("click again: serial {serial} stays"),
+    );
+    report.check(
+        stopped.loops > 0,
+        &format!("click again: the hover loops run again ({})", stopped.loops),
+    );
+    Ok(())
+}
+
 fn check_rest(button: &FloatingButton, report: &mut Report, step: &str) {
     let state = button.state();
     let look = button.look();
     report.check(!state.glass_regular, &format!("{step}: the glass is clear"));
+    report.check(
+        state.mode == Mode::Idle && state.loops == 0,
+        &format!("{step}: no listening and no glyph loop"),
+    );
+    report.check(
+        state.flows > 0,
+        &format!("{step}: the aurora drifts slowly ({} flows)", state.flows),
+    );
     report.check(
         close(state.glass_alpha, 0.6),
         &format!("{step}: glass alpha {:.2} is 0.60", state.glass_alpha),

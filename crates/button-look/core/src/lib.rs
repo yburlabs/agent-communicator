@@ -3,7 +3,7 @@
 //! This crate has no I/O. It gets files, network, time and the environment
 //! through traits that `button-look-adapters` implements.
 //!
-//! The look of a click comes only from the installation key and the click
+//! A look comes only from the installation key and the look
 //! serial. No clock and no random source take part, so the same key and
 //! serial always give the same look. No 2 serials below `LOOK_COUNT` give
 //! the same look, and 2 neighbours always differ in hue, symbol and loop
@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+mod aurora;
 mod color;
 mod drift;
 mod gradient;
