@@ -16,6 +16,7 @@ use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use objc2_core_audio::{
     AudioObjectAddPropertyListener, AudioObjectID, AudioObjectPropertyAddress,
@@ -69,11 +70,25 @@ fn remove(object: AudioObjectID, selector: u32) {
     };
 }
 
+/// After a change, the list is read again this often for [`BURST`]: a new
+/// process shows in the list a little before it starts its output, and Core
+/// Audio does not always tell the second step.
+const BURST_STEP: Duration = Duration::from_millis(250);
+const BURST: Duration = Duration::from_secs(3);
+
+/// The time of the last change and of the last read that it caused.
+#[derive(Debug, Default)]
+struct Burst {
+    changed_at: Option<Instant>,
+    read_at: Option<Instant>,
+}
+
 /// The listeners of the system object and of each audio process.
 #[derive(Debug)]
 pub struct AudioChanges {
     system: AudioObjectID,
     processes: Mutex<HashSet<AudioObjectID>>,
+    burst: Mutex<Burst>,
 }
 
 /// The lists of the system object that change when the world changes.
@@ -95,20 +110,35 @@ impl AudioChanges {
         let changes = Self {
             system,
             processes: Mutex::new(HashSet::new()),
+            burst: Mutex::new(Burst::default()),
         };
         changes.follow_processes();
         CHANGED.store(true, Ordering::Release);
         changes
     }
 
-    /// Tells if anything changed since the last call. The controller reads the
-    /// list of channels again when it does.
+    /// Tells if the list of channels should be read again: something changed
+    /// since the last call, or a change was lately and the burst goes on.
     pub fn take(&self) -> bool {
-        let changed = CHANGED.swap(false, Ordering::AcqRel);
-        if changed {
+        let now = Instant::now();
+        let mut burst = self.burst.lock().unwrap_or_else(PoisonError::into_inner);
+        if CHANGED.swap(false, Ordering::AcqRel) {
             self.follow_processes();
+            burst.changed_at = Some(now);
+            burst.read_at = Some(now);
+            return true;
         }
-        changed
+        let lately = burst
+            .changed_at
+            .is_some_and(|at| now.duration_since(at) < BURST);
+        let due = burst
+            .read_at
+            .is_none_or(|at| now.duration_since(at) >= BURST_STEP);
+        if lately && due {
+            burst.read_at = Some(now);
+            return true;
+        }
+        false
     }
 
     /// Listen to the output flag of each process that Core Audio lists now,
