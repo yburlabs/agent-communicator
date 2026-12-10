@@ -21,7 +21,10 @@
 - Choose the fastest and lightest tool. If one is written in Rust, choose
   it.
 - Do not add hooks: no Claude Code hooks and no git hooks.
-- Do not add a README. `CLAUDE.md` and `.claude/` hold all the docs.
+- `CLAUDE.md` and `.claude/` hold all the docs for Claude.
+- The root `README.md` of `rust-bootstrap` tells people how to create an
+  app with Claude. Copier does not copy it to app repos.
+- Do not add any other README.
 - Do not add `AGENTS.md`. Claude is the only agent in this project.
 
 ## Boy Scout rule
