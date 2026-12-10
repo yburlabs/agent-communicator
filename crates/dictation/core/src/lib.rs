@@ -9,7 +9,7 @@
 mod duplicates;
 
 use dictation_contract::{Channel, ListeningState, TranscriptEvent, Turn, Word};
-pub use duplicates::{DuplicateFilter, Mic};
+pub use duplicates::{CAP_MS, DuplicateFilter, Mic, Settled};
 
 /// A probability above this value means that the sentence ended.
 const SENTENCE_END: f32 = 0.5;

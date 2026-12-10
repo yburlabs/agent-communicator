@@ -26,8 +26,8 @@ stops. The app keeps only text, never audio.
   `com.yburlabs.agent-communicator.tap`) and hidden devices: they hear nothing.
 - Only a microphone closes for silence: a paused video is no failure.
 - On speakers the microphone hears the video, so a microphone turn that
-  repeats an app turn (3+ content words, 70% found, within 6 s) is dropped.
-  `DuplicateFilter` holds a turn 4 s while an app is heard, else it passes.
+  repeats an app turn (3+ content words, 70% found, same audio time ±1 s)
+  is dropped. A turn waits until each app engine has passed it, 15 s at most.
 - Each journal row has the `channel` column: it tells the user from the call.
 
 ## Bluetooth headsets

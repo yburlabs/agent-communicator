@@ -250,6 +250,16 @@ struct Recorder {
     activity: Option<Arc<dyn ActivitySink>>,
     /// Finds the microphone turns that only repeat an app turn.
     duplicates: Duplicates,
+    /// The wall clock time of the first sample of the audio, in milliseconds.
+    /// A block never arrives before its sound, so the smallest difference
+    /// between the arrival and the audio time is the best guess.
+    origin_ms: Option<i64>,
+}
+
+/// `seconds` of audio, in milliseconds.
+fn audio_ms(seconds: f64) -> i64 {
+    let time = Duration::try_from_secs_f64(seconds).unwrap_or_default();
+    i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// The time now, in milliseconds since the Unix epoch.
@@ -281,10 +291,8 @@ impl Recorder {
                 if let Some(activity) = &self.activity {
                     activity.tell(Happening::Heard);
                 }
-                if self.channel.starts_with("output:") {
-                    lock(&self.duplicates).app_heard(clock_ms());
-                }
             }
+            self.note_progress(&event);
             turns.extend(self.assembler.push(event));
         }
         turns.extend(self.assembler.tick(seconds));
@@ -293,6 +301,41 @@ impl Recorder {
         }
         for turn in turns {
             self.emit(&turn);
+        }
+        self.settle();
+    }
+
+    /// The wall clock time, in milliseconds, of `seconds` of this channel's audio.
+    fn wall_ms(&self, seconds: f64) -> i64 {
+        self.origin_ms
+            .unwrap_or_else(clock_ms)
+            .saturating_add(audio_ms(seconds))
+    }
+
+    /// An app engine that answers for audio up to a time has passed it: the
+    /// microphone turns that wait for it can be decided.
+    fn note_progress(&self, event: &dictation_contract::TranscriptEvent) {
+        if !self.channel.starts_with("output:") {
+            return;
+        }
+        let at = match event {
+            dictation_contract::TranscriptEvent::EndOfTurn { at, .. } => Some(*at),
+            dictation_contract::TranscriptEvent::Commit { words }
+            | dictation_contract::TranscriptEvent::Replace { words } => {
+                words.iter().map(|word| word.end).reduce(f64::max)
+            }
+            dictation_contract::TranscriptEvent::Partial { .. }
+            | dictation_contract::TranscriptEvent::Language { .. } => None,
+        };
+        if let Some(at) = at {
+            lock(&self.duplicates).app_progress(&self.channel, self.wall_ms(at));
+        }
+    }
+
+    /// Decide the held microphone turns that the app channels have passed.
+    fn settle(&self) {
+        if self.channel.starts_with("output:") {
+            settle_held(&self.duplicates);
         }
     }
 
@@ -343,19 +386,17 @@ impl Recorder {
             return;
         }
         let emitter = self.emitter();
+        let (start, end) = (self.wall_ms(turn.started_at), self.wall_ms(turn.ended_at));
         if self.channel.starts_with("output:") {
             // The app channel wins: the microphone turns that repeat it are dropped.
-            let copies = lock(&self.duplicates).app_turn(clock_ms(), &turn.text);
-            for (copy, dropped) in copies {
-                crate::voice_log::trace(&format!(
-                    "{} copy of {} dropped: {}",
-                    copy.channel, self.channel, dropped.text
-                ));
-            }
+            lock(&self.duplicates).app_turn(&self.channel, start, end, &turn.text);
             emitter.emit(turn);
+            settle_held(&self.duplicates);
         } else if self.channel.starts_with("input:") {
             let verdict = lock(&self.duplicates).mic_turn(
                 clock_ms(),
+                start,
+                end,
                 &turn.text,
                 (emitter.clone(), turn.clone()),
             );
@@ -379,10 +420,17 @@ impl Recorder {
         let began = Instant::now();
         let from = self.seconds_heard();
         self.audio_samples = self.audio_samples.saturating_add(frames.len());
-        // The sound of an app is heard before its words come: the microphone
-        // engine may end the same sentence first, and its turn must wait.
+        let arrived = clock_ms();
+        let heard_ms = audio_ms(self.seconds_heard());
+        self.origin_ms = Some(
+            self.origin_ms
+                .map_or(arrived - heard_ms, |origin| origin.min(arrived - heard_ms)),
+        );
+        // The sound of an app is noted when it is captured: the app engine may
+        // be far behind, and the microphone turns must wait for it.
         if self.channel.starts_with("output:") && level(frames) > APP_SOUND {
-            lock(&self.duplicates).app_heard(clock_ms());
+            let at = self.wall_ms(self.seconds_heard());
+            lock(&self.duplicates).app_sound(&self.channel, at);
         }
         if self.speaking.as_ref().is_some_and(|speaking| speaking()) {
             let to = self.seconds_heard();
@@ -423,6 +471,11 @@ impl Recorder {
                 log(&error.to_string());
                 self.handle(Vec::new(), true, 0.0);
             }
+        }
+        if self.channel.starts_with("output:") {
+            // Nothing more comes from this app: the turns that waited for it are the user's.
+            lock(&self.duplicates).app_closed(&self.channel);
+            settle_held(&self.duplicates);
         }
     }
 }
@@ -729,6 +782,7 @@ fn open(
         echo: Vec::new(),
         activity: ports.activity.clone(),
         duplicates: Arc::clone(&shared.duplicates),
+        origin_ms: None,
     }));
     let mut source = (ports.source)(channel);
     let sink_recorder = Arc::clone(&recorder);
@@ -870,19 +924,39 @@ fn control(shared: &Arc<Shared>, stopped: &AtomicBool) {
     record_music(&shared.ports, &info, &music.finish((shared.ports.now_ms)()));
 }
 
-/// Give the microphone turns that no app channel repeated. With `all`, give
-/// every held turn: the listening ends.
-fn release_held(shared: &Shared, all: bool) {
-    let due = {
-        let mut filter = lock(&shared.duplicates);
-        if all {
-            filter.release_all()
-        } else {
-            filter.release(clock_ms())
-        }
-    };
-    for (emitter, turn) in due {
+/// Decide the held microphone turns that the app channels have passed.
+fn settle_held(duplicates: &Duplicates) {
+    let settled = lock(duplicates).settle(clock_ms());
+    for (emitter, turn) in settled.dropped {
+        crate::voice_log::trace(&format!(
+            "{} copy of an app dropped: {}",
+            emitter.channel, turn.text
+        ));
+    }
+    for (emitter, turn) in settled.passed {
         emitter.emit(&turn);
+    }
+    for (emitter, turn) in settled.capped {
+        crate::voice_log::trace(&format!(
+            "{} waited {} s for an app engine: {}",
+            emitter.channel,
+            dictation::CAP_MS / 1000,
+            turn.text
+        ));
+        emitter.emit(&turn);
+    }
+}
+
+/// Give the microphone turns that wait for an app channel, when the listening ends.
+fn release_held(shared: &Shared, all: bool) {
+    if all {
+        let due = lock(&shared.duplicates).release_all();
+        for (emitter, turn) in due {
+            emitter.emit(&turn);
+        }
+    } else {
+        // The cap of a turn that waits for an engine far behind.
+        settle_held(&shared.duplicates);
     }
 }
 
@@ -1067,6 +1141,7 @@ mod tests {
             echo: Vec::new(),
             activity: None,
             duplicates: Arc::clone(duplicates),
+            origin_ms: None,
         }
     }
 
@@ -1119,7 +1194,7 @@ mod tests {
         let duplicates: Duplicates = Arc::new(Mutex::new(DuplicateFilter::new()));
         let app = recorder_for("output:com.google.Chrome", &journal, &duplicates);
         let mic = recorder_for("input:mic", &journal, &duplicates);
-        lock(&duplicates).app_heard(clock_ms());
+        lock(&duplicates).app_sound("output:com.google.Chrome", clock_ms());
         mic.emit(&turn_of("m", "in my lap we study how memory works"));
         assert!(texts(&journal).is_empty(), "the microphone turn waits");
         app.emit(&turn_of(
@@ -1130,15 +1205,8 @@ mod tests {
         assert_eq!(texts(&journal).len(), 1, "{:?}", texts(&journal));
     }
 
-    fn release_held_for_test(duplicates: &Duplicates, all: bool) {
-        let due = {
-            let mut filter = lock(duplicates);
-            if all {
-                filter.release_all()
-            } else {
-                filter.release(clock_ms())
-            }
-        };
+    fn release_held_for_test(duplicates: &Duplicates, _all: bool) {
+        let due = lock(duplicates).release_all();
         for (emitter, turn) in due {
             emitter.emit(&turn);
         }
