@@ -48,6 +48,10 @@ trait in `speech-out-contract`.
   signs it with the identity of the app, before the workers. The hardened
   runtime keeps library validation on.
 - Without the worker, the library or a voice, the feed shows no play button.
+- When the user starts to listen, `EngineSwitch::warm` starts the worker of the
+  downloaded voice that the choice names and loads it, so the first speech does
+  not wait 15 s for Qwen. It warms one engine, never at app start. The worker
+  still ends after 60 s without speech.
 - `check:asr` also runs the real voices through the real worker.
 
 ## Downloaded voices

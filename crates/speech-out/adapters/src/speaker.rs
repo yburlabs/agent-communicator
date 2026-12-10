@@ -83,6 +83,11 @@ enum Message {
         text: String,
         gate: Arc<Gate>,
     },
+    /// Start the worker and load the voice, so the next speech starts at once.
+    Warm {
+        language: String,
+        voice: String,
+    },
     Stop,
     /// A reply of the worker with the number of the worker that wrote it.
     Reply(u64, Reply),
@@ -245,6 +250,25 @@ impl Supervisor {
         }
     }
 
+    /// A failure here is not told: the next speech tries again and says why.
+    fn warm(&mut self, language: &str, voice: &str) {
+        if self.current.is_some() {
+            return;
+        }
+        self.last_used = Instant::now();
+        let started = if self.worker.is_none() {
+            self.spawn_worker()
+        } else {
+            Ok(())
+        };
+        if started
+            .and_then(|()| self.ensure_voice(language, voice))
+            .is_err()
+        {
+            self.drop_worker();
+        }
+    }
+
     fn speak(&mut self, id: u64, language: &str, voice: &str, text: &str, gate: &Arc<Gate>) {
         self.cancel();
         self.last_used = Instant::now();
@@ -337,6 +361,7 @@ impl Supervisor {
                 text,
                 gate,
             } => self.speak(id, &language, &voice, &text, &gate),
+            Message::Warm { language, voice } => self.warm(&language, &voice),
             Message::Stop => self.cancel(),
             Message::Reply(number, reply) => self.reply(number, reply),
             Message::WorkerGone(number) => {
@@ -469,6 +494,20 @@ impl ProcessSpeaker {
                 gate,
             })
             .map_err(|_e| SpeechError::Failed("the speaker is closed".to_owned()))
+    }
+
+    /// Start the worker and load `voice` for `language` now, without a speech.
+    /// The worker still ends after the idle time.
+    pub fn warm(&self, voice: &str, language: &str) {
+        let wanted = language_base(language);
+        if voice_for(&self.voices, &wanted).is_some() {
+            // A closed inbox means the speaker is gone, and there is nothing to warm.
+            let sent: Result<(), _> = self.inbox.send(Message::Warm {
+                language: wanted,
+                voice: voice.to_owned(),
+            });
+            drop(sent);
+        }
     }
 }
 

@@ -36,6 +36,10 @@ pub trait ExtraSpeaker: Send + Sync {
         events: SpeechHandler,
     ) -> Result<(), SpeechError>;
 
+    /// Start the worker and load `voice` now, so the next speech starts at once.
+    /// It does nothing if the files are not there.
+    fn warm(&self, voice: &str, language: &str);
+
     /// Stop the speech now.
     fn stop(&self);
 
@@ -169,6 +173,12 @@ impl ExtraSpeaker for PackSpeaker {
         events: SpeechHandler,
     ) -> Result<(), SpeechError> {
         self.speaker()?.speak_as(voice, text, language, events)
+    }
+
+    fn warm(&self, voice: &str, language: &str) {
+        if let Ok(speaker) = self.speaker() {
+            speaker.warm(voice, language);
+        }
     }
 
     fn stop(&self) {
