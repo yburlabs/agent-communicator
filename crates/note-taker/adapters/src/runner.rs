@@ -19,16 +19,15 @@ use crate::workspace::{SERVER_NAME, Workspace};
 
 /// The tools that the agent may call: read turns, write notes, report. It
 /// may not call `ack` or `wait_for_transcripts`: the app owns the cursor.
-const TOOLS: [&str; 9] = [
+const TOOLS: [&str; 8] = [
     "transcripts_since",
     "search_transcripts",
     "write_note",
     "update_note",
     "link_notes",
-    "list_notes",
     "read_note",
     "search_notes",
-    "list_categories",
+    "list_entities",
 ];
 
 /// How long `claude auth status` may run.
@@ -395,7 +394,7 @@ mod tests {
         );
     }
 
-    const REPORT_LINE: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__agent-communicator__report_batch","input":{"status":"ok","from_seq":1,"to_seq":3,"note_ids":[7],"message":"m"}}]}}"#;
+    const REPORT_LINE: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__agent-communicator__report_batch","input":{"status":"ok","from_seq":1,"to_seq":3,"note_ids":["01A"],"message":"m"}}]}}"#;
 
     #[test]
     fn a_message_in_gives_a_report_out_and_the_stop_ends_the_run() {
@@ -421,7 +420,7 @@ mod tests {
                 status: ReportStatus::Ok,
                 from_seq: 1,
                 to_seq: 3,
-                note_ids: vec![7],
+                note_ids: vec!["01A".to_owned()],
                 message: "m".to_owned()
             }),
             "report"

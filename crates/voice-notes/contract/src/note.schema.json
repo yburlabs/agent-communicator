@@ -1,0 +1,307 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"title": "NoteDoc",
+	"description": "A note as the store keeps it and the tools show it.",
+	"type": "object",
+	"properties": {
+		"author": {
+			"description": "Who wrote or last changed it.",
+			"$ref": "#/$defs/AuthorDoc"
+		},
+		"body": {
+			"description": "The note: 1 to 5 sentences, up to 800 characters.",
+			"type": "string"
+		},
+		"confidence": {
+			"description": "How sure the author is, from 0 to 1.",
+			"type": "number",
+			"format": "double"
+		},
+		"created_at": {
+			"description": "When it was written, in UTC (RFC 3339).",
+			"type": "string"
+		},
+		"entities": {
+			"description": "The named things in the note, up to 10.",
+			"type": "array",
+			"items": {
+				"$ref": "#/$defs/EntityDoc"
+			}
+		},
+		"id": {
+			"description": "A ULID: it sorts by creation time.",
+			"type": "string"
+		},
+		"importance": {
+			"description": "1 low, 2 normal, 3 high.",
+			"type": "integer",
+			"format": "uint8",
+			"maximum": 255,
+			"minimum": 0
+		},
+		"kind": {
+			"description": "What the note is.",
+			"$ref": "#/$defs/KindDoc"
+		},
+		"language": {
+			"description": "A BCP-47 tag such as `en` or `ru`.",
+			"type": "string"
+		},
+		"legacy_id": {
+			"description": "The integer id from before the ids became ULIDs, for a migrated note.",
+			"type": ["integer", "null"],
+			"format": "int64"
+		},
+		"links": {
+			"description": "The links from this note.",
+			"type": "array",
+			"items": {
+				"$ref": "#/$defs/LinkDoc"
+			}
+		},
+		"locked": {
+			"description": "The user edited it, so an agent can change only its links, tags, state and pin.",
+			"type": "boolean"
+		},
+		"pinned": {
+			"description": "The user's flag.",
+			"type": "boolean"
+		},
+		"revision": {
+			"description": "1 for a new note. Each change adds 1.",
+			"type": "integer",
+			"format": "uint32",
+			"minimum": 0
+		},
+		"source": {
+			"description": "Where it comes from.",
+			"$ref": "#/$defs/SourceDoc"
+		},
+		"status": {
+			"description": "The state. Only a task or a question leaves `active`.",
+			"$ref": "#/$defs/StatusDoc"
+		},
+		"summary": {
+			"description": "One sentence for the feed, up to 200 characters.",
+			"type": "string"
+		},
+		"tags": {
+			"description": "Up to 5 labels: lowercase words that hyphens join.",
+			"type": "array",
+			"items": {
+				"type": "string"
+			}
+		},
+		"title": {
+			"description": "One line, up to 80 characters.",
+			"type": "string"
+		},
+		"updated_at": {
+			"description": "When it last changed, in UTC (RFC 3339).",
+			"type": "string"
+		},
+		"when": {
+			"description": "A date `YYYY-MM-DD` or a time `YYYY-MM-DDTHH:MM`, for a task or an event.",
+			"type": ["string", "null"]
+		}
+	},
+	"required": [
+		"id",
+		"kind",
+		"title",
+		"summary",
+		"body",
+		"language",
+		"source",
+		"entities",
+		"tags",
+		"when",
+		"status",
+		"importance",
+		"confidence",
+		"links",
+		"pinned",
+		"locked",
+		"created_at",
+		"updated_at",
+		"revision",
+		"author"
+	],
+	"$defs": {
+		"AppDoc": {
+			"description": "The app that played the sound.",
+			"type": "object",
+			"properties": {
+				"bundle_id": {
+					"description": "The bundle id, such as `com.google.Chrome`.",
+					"type": "string"
+				},
+				"name": {
+					"description": "The plain name, such as `Chrome`.",
+					"type": "string"
+				}
+			},
+			"required": ["bundle_id", "name"]
+		},
+		"AuthorDoc": {
+			"description": "Who wrote or last changed a note: `\"user\"` or an agent.",
+			"anyOf": [
+				{
+					"description": "An agent and its model.",
+					"type": "object",
+					"properties": {
+						"agent": {
+							"description": "The consumer name of the agent.",
+							"type": "string"
+						},
+						"model": {
+							"description": "The model, or null if unknown.",
+							"type": ["string", "null"]
+						}
+					},
+					"required": ["agent", "model"]
+				},
+				{
+					"description": "The user.",
+					"$ref": "#/$defs/UserWord"
+				}
+			]
+		},
+		"CapturedDoc": {
+			"description": "When the material was captured.",
+			"type": "object",
+			"properties": {
+				"end": {
+					"description": "The end of the last turn, in UTC (RFC 3339).",
+					"type": "string"
+				},
+				"start": {
+					"description": "The start of the first turn, in UTC (RFC 3339).",
+					"type": "string"
+				}
+			},
+			"required": ["start", "end"]
+		},
+		"EntityDoc": {
+			"description": "A named thing in a note.",
+			"type": "object",
+			"properties": {
+				"name": {
+					"description": "Its name, as people say it.",
+					"type": "string"
+				},
+				"type": {
+					"description": "What it is.",
+					"$ref": "#/$defs/EntityTypeDoc"
+				}
+			},
+			"required": ["type", "name"]
+		},
+		"EntityTypeDoc": {
+			"type": "string",
+			"enum": ["person", "org", "place", "product", "topic"]
+		},
+		"KindDoc": {
+			"type": "string",
+			"enum": [
+				"fact",
+				"idea",
+				"insight",
+				"decision",
+				"task",
+				"question",
+				"person",
+				"event",
+				"quote",
+				"resource"
+			]
+		},
+		"LinkDoc": {
+			"description": "A link from a note to another note.",
+			"type": "object",
+			"properties": {
+				"relation": {
+					"description": "What the note is to it.",
+					"$ref": "#/$defs/RelationDoc"
+				},
+				"to": {
+					"description": "The id of the other note.",
+					"type": "string"
+				}
+			},
+			"required": ["to", "relation"]
+		},
+		"RelationDoc": {
+			"type": "string",
+			"enum": ["extends", "supports", "contradicts", "about", "duplicates"]
+		},
+		"SourceDoc": {
+			"description": "Where a note comes from.",
+			"type": "object",
+			"properties": {
+				"app": {
+					"description": "The app, or null for the user's own voice.",
+					"anyOf": [
+						{
+							"$ref": "#/$defs/AppDoc"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"captured": {
+					"description": "When the material was captured.",
+					"$ref": "#/$defs/CapturedDoc"
+				},
+				"channel": {
+					"description": "The channel of the first turn, such as `output:com.google.Chrome`.",
+					"type": "string"
+				},
+				"turns": {
+					"description": "The turns of the journal that the note comes from.",
+					"$ref": "#/$defs/TurnsDoc"
+				},
+				"type": {
+					"description": "What the material is.",
+					"$ref": "#/$defs/SourceTypeDoc"
+				}
+			},
+			"required": ["type", "app", "channel", "turns", "captured"]
+		},
+		"SourceTypeDoc": {
+			"type": "string",
+			"enum": ["self", "call", "video", "podcast", "music", "other"]
+		},
+		"StatusDoc": {
+			"type": "string",
+			"enum": ["active", "done", "archived"]
+		},
+		"TurnsDoc": {
+			"description": "The first and last turn of the journal that a note comes from.",
+			"type": "object",
+			"properties": {
+				"from_seq": {
+					"description": "The first turn (`seq`).",
+					"type": "integer",
+					"format": "int64"
+				},
+				"to_seq": {
+					"description": "The last turn (`seq`).",
+					"type": "integer",
+					"format": "int64"
+				}
+			},
+			"required": ["from_seq", "to_seq"]
+		},
+		"UserWord": {
+			"oneOf": [
+				{
+					"description": "The user.",
+					"type": "string",
+					"const": "user"
+				}
+			]
+		}
+	}
+}

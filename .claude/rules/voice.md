@@ -75,12 +75,27 @@ claude mcp add agent-communicator-dev -- "$app/agent-communicator" mcp
 
 ## Note taker
 
-The notes form a knowledge base. The note taker writes atomic notes about
-facts, ideas, learnings, people, decisions and sources. Each note names its
-source from the channel of its turns. Before it writes, it searches, and it
-updates a note on the same topic. It joins related notes with `link_notes`.
-The prompt in `crates/note-taker/adapters/src/prompt.txt` maps bundle ids
-to plain names, so add an app there when the user plays sound from it.
+The notes form a knowledge base of JSON notes with a fixed schema. The
+schema is `NOTE_SCHEMA` in `voice-notes-contract`, and the MCP tools publish it
+as their output schema. A note has a `kind` (fact, idea, insight, decision,
+task, question, person, event, quote or resource), a summary, entities, tags,
+links with a relation, a status, a pin and a revision.
+
+- The note taker picks the kind and writes the words. The server fills
+  `source` (type, app, channel and times) from the turns. The table of app
+  names is `APPS` in the `voice-notes` core crate: add an app there when the
+  user plays sound from it.
+- Before it writes, the note taker searches, and it updates a note on the same
+  topic. It joins related notes with `link_notes`.
+- A user edit sets `locked`. An agent cannot change the words of a locked
+  note, only its tags, links, state and pin.
+- The store keeps one JSON document for each note in `note_docs`, with
+  index tables and full-text search. To change the model, change the types in
+  `voice-notes-adapters` and `agent-gateway-adapters` (`wire.rs`) together,
+  then run `UPDATE_NOTE_SCHEMA=1 cargo test -p voice-notes-adapters schema`.
+  A test fails if the two copies or the published schema differ.
+- The old tables of versions 1 and 2 stay in the file as `notes_legacy` and
+  `links_legacy`.
 
 The app can run the user's own Claude Code as a note taker. It uses the
 login of the user and never handles a login or a token.

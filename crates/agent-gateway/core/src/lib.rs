@@ -91,6 +91,23 @@ impl Gateway {
             .map_err(|e| failed(&e))
     }
 
+    /// The turns `from_seq` to `to_seq`, oldest first, at most `limit`. A note cites them as its source.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the journal fails.
+    pub fn turns_between(
+        &self,
+        from_seq: i64,
+        to_seq: i64,
+        limit: Option<usize>,
+    ) -> Result<Vec<Utterance>, GatewayError> {
+        let wanted = usize::try_from(to_seq - from_seq + 1).unwrap_or(0);
+        self.journal
+            .read_since(Cursor(from_seq.max(1) - 1), clamp(limit).min(wanted))
+            .map_err(|e| failed(&e))
+    }
+
     /// Say that `consumer` has handled every turn up to and including `upto`.
     ///
     /// # Errors
@@ -244,6 +261,22 @@ mod tests {
         assert!(gateway.transcripts_since("", None).is_err(), "empty name");
         assert!(gateway.ack("agent", 2).is_err(), "past the newest turn");
         assert!(gateway.ack("agent", -1).is_err(), "negative");
+    }
+
+    #[test]
+    fn turns_between_gives_a_range() {
+        let gateway = gateway(&["a", "b", "c", "d"]);
+        let seqs = |from, to, limit| {
+            gateway
+                .turns_between(from, to, limit)
+                .unwrap()
+                .iter()
+                .map(|u| u.seq)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(seqs(2, 3, None), vec![2, 3], "range");
+        assert_eq!(seqs(2, 4, Some(2)), vec![2, 3], "limit");
+        assert!(seqs(3, 2, None).is_empty(), "backwards");
     }
 
     #[test]

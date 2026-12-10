@@ -73,7 +73,7 @@ pub struct BatchReport {
     /// The last turn (`seq`) of the batch.
     pub to_seq: i64,
     /// The numbers of the notes the agent wrote.
-    pub note_ids: Vec<i64>,
+    pub note_ids: Vec<String>,
     /// A short text for the log.
     pub message: String,
 }

@@ -1766,7 +1766,11 @@ dependencies = [
 name = "voice-notes-adapters"
 version = "0.1.0"
 dependencies = [
+ "getrandom",
  "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
  "tempfile",
  "voice-notes-contract",
 ]

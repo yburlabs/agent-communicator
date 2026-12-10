@@ -85,7 +85,7 @@ mod tests {
             "consumer filled in"
         );
         assert!(prompt.contains("report_batch"), "the report rule");
-        for tool in ["search_notes", "update_note", "link_notes"] {
+        for tool in ["search_notes", "update_note", "link_notes", "event:music"] {
             assert!(prompt.contains(tool), "{tool}");
         }
         assert!(
