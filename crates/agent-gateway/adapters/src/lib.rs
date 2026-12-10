@@ -589,7 +589,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Write a note to the knowledge base. Pick its kind, give a title, a one-sentence summary and a body of 1 to 5 sentences, and the range of turns it comes from. The server fills the source (type, app, channel, times) from those turns. Search first: if a note on the topic exists, call update_note instead."
+        description = "Write a note to the knowledge base. Pick its kind, give a title, a one-sentence summary and a body of 1 to 5 sentences, and the range of turns it comes from. The server fills the source (type, app, channel, times) from those turns. Search first: if a note on the topic exists, call update_note instead. If a note of the same kind and title was written in the last day, the server updates that note and returns it, with its own id."
     )]
     fn write_note(&self, Parameters(args): Parameters<WriteArgs>) -> Result<Json<NoteDoc>, String> {
         let note = c::NewNote {

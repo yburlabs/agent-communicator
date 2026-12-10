@@ -92,6 +92,60 @@ pub fn backoff_ms(failures: u32) -> u64 {
     }
 }
 
+/// Why the service refused a turn, when Claude Code returns the refusal as
+/// the answer text instead of an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The account used up its plan limit or its credit.
+    Quota,
+    /// The service is busy or limits the rate.
+    RateLimit,
+    /// The context of the run is too large for the model.
+    Overflow,
+    /// The login is missing or expired.
+    Auth,
+}
+
+/// The longest answer that can be a refusal. A refusal is one short line,
+/// so a long answer that only uses the same words is never one.
+const REFUSAL_LONGEST: usize = 300;
+
+/// The start of each refusal text of Claude Code 2.1, a word that the text
+/// must hold too, and its class. The order matters: an `API Error` line about
+/// the prompt size is an overflow.
+const REFUSALS: [(&str, &str, Refusal); 13] = [
+    ("prompt is too long", "", Refusal::Overflow),
+    ("api error: 400", "prompt is too long", Refusal::Overflow),
+    ("you've hit your", "limit", Refusal::Quota),
+    ("claude ai usage limit reached", "", Refusal::Quota),
+    ("5-hour limit reached", "", Refusal::Quota),
+    ("weekly limit reached", "", Refusal::Quota),
+    ("credit balance is too low", "", Refusal::Quota),
+    ("api error: 429", "", Refusal::RateLimit),
+    ("api error: 529", "", Refusal::RateLimit),
+    ("not logged in", "", Refusal::Auth),
+    ("invalid api key", "", Refusal::Auth),
+    ("oauth token", "", Refusal::Auth),
+    ("api error: 401", "", Refusal::Auth),
+];
+
+/// Find out if the answer of a turn is a refusal of the service.
+///
+/// The whole answer must be the refusal: it is short, and it starts with a
+/// known text. Prose that only uses the same words is no refusal.
+#[must_use]
+pub fn refusal(answer: &str) -> Option<Refusal> {
+    let text = answer.trim();
+    if text.chars().count() > REFUSAL_LONGEST {
+        return None;
+    }
+    let lower = text.to_lowercase();
+    REFUSALS
+        .iter()
+        .find(|(start, word, _)| lower.starts_with(start) && lower.contains(word))
+        .map(|(_, _, class)| *class)
+}
+
 /// The switch in the menu, with the consent of the user.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Switch {
@@ -250,6 +304,49 @@ mod tests {
         assert_eq!(&steps[..5], &[0, 2_000, 4_000, 8_000, 16_000], "start");
         assert_eq!(steps[9], 300_000, "capped");
         assert_eq!(backoff_ms(200), 300_000, "no overflow");
+    }
+
+    #[test]
+    fn a_refusal_is_the_whole_answer() {
+        for (text, class) in [
+            (
+                "You've hit your session limit · resets 3pm (Europe/Berlin)",
+                Refusal::Quota,
+            ),
+            ("You've hit your usage limit", Refusal::Quota),
+            ("Claude AI usage limit reached|1797375600", Refusal::Quota),
+            ("Credit balance is too low", Refusal::Quota),
+            (
+                "API Error: 429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}",
+                Refusal::RateLimit,
+            ),
+            ("API Error: 529 Overloaded", Refusal::RateLimit),
+            ("Prompt is too long", Refusal::Overflow),
+            (
+                "API Error: 400 {\"message\":\"prompt is too long: 210000 tokens > 200000 maximum\"}",
+                Refusal::Overflow,
+            ),
+            ("Not logged in · Please run /login", Refusal::Auth),
+            ("Invalid API key · Fix external API key", Refusal::Auth),
+            ("OAuth token has expired", Refusal::Auth),
+        ] {
+            assert_eq!(refusal(text), Some(class), "{text}");
+        }
+    }
+
+    #[test]
+    fn prose_that_uses_the_words_is_no_refusal() {
+        let long = format!("You've hit your limit. {}", "More words. ".repeat(40));
+        for text in [
+            "",
+            "You've hit your stride.",
+            "I read 3 turns. The user said they hit their usage limit at work, so I wrote a note.",
+            "The prompt is too long to keep, so I wrote a summary.",
+            "API Error: 400 invalid tool input",
+            long.as_str(),
+        ] {
+            assert_eq!(refusal(text), None, "{text}");
+        }
     }
 
     #[test]
