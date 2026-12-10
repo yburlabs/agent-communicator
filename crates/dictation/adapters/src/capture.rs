@@ -96,13 +96,21 @@ fn find_device(channel: &Channel) -> Result<(cpal::Device, Option<ProcessTap>), 
         Channel::App { bundle } => {
             let objects = process_tap::objects_of(bundle);
             if objects.is_empty() {
-                return Err(unavailable());
+                // The scan saw the app play, but it stopped before the open.
+                return Err(DictationError::Unavailable(format!(
+                    "{bundle} plays no sound now, so there is nothing to tap"
+                )));
             }
             let tap = ProcessTap::open(&objects).map_err(DictationError::Unavailable)?;
             let id: DeviceId = format!("coreaudio:{}", tap.uid())
                 .parse()
                 .map_err(|e| DictationError::Unavailable(format!("tap id: {e}")))?;
-            let found = host.device_by_id(&id).ok_or_else(unavailable)?;
+            let found = host.device_by_id(&id).ok_or_else(|| {
+                DictationError::Unavailable(format!(
+                    "the aggregate device {} of the tap of {bundle} is not in the device list",
+                    tap.uid()
+                ))
+            })?;
             Ok((found, Some(tap)))
         }
         // The app no longer offers the system output as one channel.
