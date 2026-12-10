@@ -16,20 +16,25 @@ use core::cell::{Cell, OnceCell, RefCell};
 use button_look_contract::{ButtonLook, SymbolRendering, SymbolScale, SymbolWeight};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::runtime::ProtocolObject;
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+};
 use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAnimationContext, NSBackingStoreType, NSBitmapImageFileType,
-    NSBox, NSBoxType, NSColor, NSEvent, NSFloatingWindowLevel, NSFontWeight, NSFontWeightBlack,
-    NSFontWeightBold, NSFontWeightHeavy, NSFontWeightLight, NSFontWeightMedium,
+    NSBox, NSBoxType, NSColor, NSEvent, NSEventModifierFlags, NSFloatingWindowLevel, NSFontWeight,
+    NSFontWeightBlack, NSFontWeightBold, NSFontWeightHeavy, NSFontWeightLight, NSFontWeightMedium,
     NSFontWeightRegular, NSFontWeightSemibold, NSFontWeightThin, NSFontWeightUltraLight,
     NSGlassEffectView, NSGlassEffectViewStyle, NSImage, NSImageSymbolConfiguration,
-    NSImageSymbolScale, NSImageView, NSPanel, NSResponder, NSScreen, NSTitlePosition,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior,
-    NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSImageSymbolScale, NSImageView, NSMenu, NSMenuDelegate, NSPanel, NSResponder, NSScreen,
+    NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior,
+    NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace, NSWorkspaceScreensDidSleepNotification,
+    NSWorkspaceSessionDidResignActiveNotification,
 };
 use objc2_core_foundation::CGPoint;
 use objc2_foundation::{
-    NSArray, NSDictionary, NSNumber, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+    NSArray, NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNumber,
+    NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, ns_string,
 };
 use objc2_quartz_core::{CAGradientLayer, CALayer, CAShapeLayer, CATransform3D};
 
@@ -42,7 +47,7 @@ use super::render::{
     Burst, LoopTargets, animation_keys, aura_layer, burst, burst_size, end_symbol_effects,
     fade_opacity, gradient_layer, jump_to, ns_color, paint_aura, paint_gradient, paint_shadow,
     play_symbol_effect, replace_symbol, scale_about_center, shown_transform, spring_to, start_loop,
-    stop_loops,
+    stop_loops_from_shown,
 };
 use super::style::{SYMBOL_POINT_SIZE, burst_shape};
 use super::trace;
@@ -109,8 +114,13 @@ define_class!(
         }
 
         #[unsafe(method(mouseEntered:))]
-        fn mouse_entered(&self, _event: &NSEvent) {
-            self.set_hovered(true);
+        fn mouse_entered(&self, event: &NSEvent) {
+            self.hover_at(screen_location(event));
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            self.hover_at(screen_location(event));
         }
 
         #[unsafe(method(mouseExited:))]
@@ -120,7 +130,20 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
+            if is_menu_click(event.modifierFlags()) {
+                // A control-click opens the menu, as a right-click does, and
+                // takes no serial.
+                self.rightMouseDown(event);
+                return;
+            }
             self.press_at(screen_location(event));
+        }
+
+        /// The system hides the screen: the pointer can leave unseen, so the
+        /// loops stop, and idle CPU stays at 0 %.
+        #[unsafe(method(screenWillHide:))]
+        fn screen_will_hide(&self, _notification: &NSNotification) {
+            self.set_hovered(false);
         }
 
         #[unsafe(method(mouseDragged:))]
@@ -136,6 +159,16 @@ define_class!(
 
     // SAFETY: NSObjectProtocol has no required methods.
     unsafe impl NSObjectProtocol for ButtonView {}
+
+    // SAFETY: menuDidClose: takes an NSMenu, as NSMenuDelegate declares.
+    unsafe impl NSMenuDelegate for ButtonView {
+        /// The menu tracks the mouse on its own, so the view misses the
+        /// exit: hover follows where the pointer is now.
+        #[unsafe(method(menuDidClose:))]
+        fn menu_did_close(&self, _menu: &NSMenu) {
+            self.hover_at(NSEvent::mouseLocation());
+        }
+    }
 );
 
 /// Gives where `event` happened, in screen points. A real event uses the
@@ -147,6 +180,11 @@ fn screen_location(event: &NSEvent) -> NSPoint {
     } else {
         NSEvent::mouseLocation()
     }
+}
+
+/// Tells if a left click with `flags` asks for the menu.
+const fn is_menu_click(flags: NSEventModifierFlags) -> bool {
+    flags.contains(NSEventModifierFlags::Control)
 }
 
 /// What the self-test checks after each step.
@@ -161,6 +199,8 @@ pub(crate) struct ButtonState {
     pub(crate) shown_scale: f64,
     /// The scale that the hover spring goes to.
     pub(crate) model_scale: f64,
+    /// How far, in points, the shown scale moves the glass center.
+    pub(crate) center_drift: f64,
     /// Tells if the hover spring still runs.
     pub(crate) springing: bool,
     pub(crate) serial: u64,
@@ -238,8 +278,12 @@ impl ButtonView {
         this.addSubview(&this.ivars().stage);
         this.add_layers(bounds);
         this.add_tracking_area();
-        // SAFETY: the menu lives as long as the view that holds it.
-        unsafe { this.setMenu(Some(&context_menu(mtm))) };
+        let menu = context_menu(mtm);
+        menu.setDelegate(Some(ProtocolObject::from_ref(&*this)));
+        // SAFETY: `menu` is a valid NSMenu; the view keeps a strong reference
+        // to it, so it lives as long as the view.
+        unsafe { this.setMenu(Some(&menu)) };
+        this.observe_screen();
         this.apply_look(&look, false);
         this
     }
@@ -257,16 +301,18 @@ impl ButtonView {
         }
     }
 
-    /// Tracks the mouse over the glass circle, also when the app is not active.
+    /// Tracks the mouse over the whole panel, also when the app is not
+    /// active. Hover follows the circle inside it, see [`Self::hover_at`].
     fn add_tracking_area(&self) {
-        let options =
-            NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveAlways;
+        let options = NSTrackingAreaOptions::MouseEnteredAndExited
+            | NSTrackingAreaOptions::MouseMoved
+            | NSTrackingAreaOptions::ActiveAlways;
         let owner: &AnyObject = self;
         // SAFETY: the owner is this view, which outlives its own tracking area.
         let area = unsafe {
             NSTrackingArea::initWithRect_options_owner_userInfo(
                 NSTrackingArea::alloc(),
-                self.ivars().stage.frame(),
+                self.bounds(),
                 options,
                 Some(owner),
                 None,
@@ -275,11 +321,55 @@ impl ButtonView {
         self.addTrackingArea(&area);
     }
 
-    /// Tells if `point`, in view points, is on the glass circle.
+    /// Stops the hover when the displays sleep, the screen locks or the
+    /// user session switches away.
+    fn observe_screen(&self) {
+        let observer: &AnyObject = self;
+        let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
+        let distributed = NSDistributedNotificationCenter::defaultCenter();
+        // SAFETY: the observer is this view, screenWillHide: takes one
+        // NSNotification, and the names are valid. A selector observer needs
+        // no removal: the center does not retain it.
+        unsafe {
+            for name in [
+                NSWorkspaceScreensDidSleepNotification,
+                NSWorkspaceSessionDidResignActiveNotification,
+            ] {
+                workspace.addObserver_selector_name_object(
+                    observer,
+                    sel!(screenWillHide:),
+                    Some(name),
+                    None,
+                );
+            }
+            distributed.addObserver_selector_name_object(
+                observer,
+                sel!(screenWillHide:),
+                Some(ns_string!("com.apple.screenIsLocked")),
+                None,
+            );
+        }
+    }
+
+    /// Sets the hover from the pointer at `mouse`, in screen points.
+    fn hover_at(&self, mouse: NSPoint) {
+        let origin = self
+            .window()
+            .map_or(NSPoint::ZERO, |window| window.frame().origin);
+        self.set_hovered(self.is_on_glass(NSPoint::new(mouse.x - origin.x, mouse.y - origin.y)));
+    }
+
+    /// Tells if `point`, in view points, is on the glass circle at its
+    /// current size: the rest size, or the hover size while hovered.
     fn is_on_glass(&self, point: NSPoint) -> bool {
         let center = PANEL_SIDE / 2.0;
-        let reach = GLASS_SIDE / 2.0 * self.ivars().look.get().material.hover_scale.max(1.0);
-        (point.x - center).hypot(point.y - center) <= reach
+        let ivars = self.ivars();
+        let scale = if ivars.hovered.get() {
+            ivars.look.get().material.hover_scale.max(1.0)
+        } else {
+            1.0
+        };
+        (point.x - center).hypot(point.y - center) <= GLASS_SIDE / 2.0 * scale
     }
 
     fn reduce_motion(&self) -> bool {
@@ -320,19 +410,20 @@ impl ButtonView {
         });
     }
 
-    /// Stops the loops and springs the glyph back from where it is on
-    /// screen, so nothing snaps.
-    fn stop_loops_smoothly(&self) {
+    /// Stops the loops from where they are on screen, so nothing snaps:
+    /// the glyph springs back, or jumps back with `reduce`. The glass keeps
+    /// its shown scale for the caller to spring.
+    fn stop_loops_smoothly(&self, reduce: bool) {
         let spring = self.ivars().look.get().animation.hover_out;
+        let seconds = if reduce { 0.0 } else { FADE_SECONDS };
         self.with_targets(|targets| {
-            let shown = shown_transform(targets.glyph);
-            stop_loops(targets);
-            targets.glyph.setTransform(shown);
-            spring_to(
-                targets.glyph,
-                CATransform3D::new_scale(1.0, 1.0, 1.0),
-                spring,
-            );
+            stop_loops_from_shown(targets, seconds);
+            let rest = CATransform3D::new_scale(1.0, 1.0, 1.0);
+            if reduce {
+                jump_to(targets.glyph, rest);
+            } else {
+                spring_to(targets.glyph, rest, spring);
+            }
         });
     }
 
@@ -364,7 +455,7 @@ impl ButtonView {
             ivars.glass.setStyle(NSGlassEffectViewStyle::Clear);
             fade_alpha(&ivars.glass, REST_ALPHA, fade);
             end_symbol_effects(&ivars.symbol);
-            self.stop_loops_smoothly();
+            self.stop_loops_smoothly(reduce);
             if reduce {
                 self.jump_glass(1.0);
             } else {
@@ -518,7 +609,7 @@ impl ButtonView {
         let hovered = ivars.hovered.get();
         let reduce = self.reduce_motion();
         if hovered {
-            self.stop_loops_smoothly();
+            self.stop_loops_smoothly(reduce);
         }
         self.apply_look(&look, true);
         if reduce {
@@ -537,6 +628,8 @@ impl ButtonView {
             &look.palette.hover_stops,
         );
         if hovered {
+            // The new look has its own hover scale.
+            self.scale_glass(look.material.hover_scale, look.animation.hover_in);
             play_symbol_effect(&ivars.symbol, look.animation.symbol_effect);
             self.start_loops();
         }
@@ -808,6 +901,14 @@ impl FloatingButton {
                 .stage
                 .layer()
                 .map_or(1.0, |layer| shown_transform(&layer).m11),
+            center_drift: ivars.stage.layer().map_or(0.0, |layer| {
+                let shown = shown_transform(&layer);
+                let center = GLASS_SIDE / 2.0;
+                // A scale s about the center moves the corner by c(1 - s).
+                center
+                    .mul_add(-(1.0 - shown.m11), shown.m41)
+                    .hypot(center.mul_add(-(1.0 - shown.m22), shown.m42))
+            }),
             model_scale: ivars
                 .stage
                 .layer()
@@ -827,6 +928,15 @@ impl FloatingButton {
     /// Gives the view that takes the mouse events.
     pub(crate) fn responder(&self) -> &NSView {
         &self.view
+    }
+
+    /// Closes the menu as `AppKit` does: through the menu delegate.
+    pub fn close_menu(&self) {
+        if let Some(menu) = self.view.menu()
+            && let Some(delegate) = menu.delegate()
+        {
+            delegate.menuDidClose(&menu);
+        }
     }
 
     /// Gives the number of particles of the last burst.
@@ -883,5 +993,22 @@ impl FloatingButton {
             bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &properties)
         }?;
         Some(data.to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2_app_kit::NSEventModifierFlags;
+
+    use super::is_menu_click;
+
+    #[test]
+    fn only_a_control_click_asks_for_the_menu() {
+        assert!(is_menu_click(NSEventModifierFlags::Control));
+        assert!(is_menu_click(
+            NSEventModifierFlags::Control | NSEventModifierFlags::Shift
+        ));
+        assert!(!is_menu_click(NSEventModifierFlags::empty()));
+        assert!(!is_menu_click(NSEventModifierFlags::Command));
     }
 }

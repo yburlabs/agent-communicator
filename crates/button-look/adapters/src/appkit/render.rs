@@ -322,14 +322,22 @@ pub(crate) fn start_loop(targets: &LoopTargets<'_>, index: usize, motion: Loop) 
             targets.glyph.addAnimation_forKey(&animation, Some(&key));
         }
         LoopKind::Pulse => {
-            let (low, high) = (NSNumber::new_f64(-amp), NSNumber::new_f64(amp));
-            let animation = sway(
-                ns_string!("transform.scale"),
-                &low,
-                &high,
-                motion.period_s,
-                true,
-            );
+            // Scale about the center: the layer anchor is its corner. An
+            // additive transform concatenates with the hover spring, and two
+            // scalings about one center commute.
+            let size = targets.glass.bounds().size;
+            let values: Vec<Retained<AnyObject>> = (0..=24)
+                .map(|step| {
+                    let turn = TAU * f64::from(step) / 24.0;
+                    object(boxed(scale_about_center(
+                        size,
+                        amp.mul_add(turn.sin(), 1.0),
+                    )))
+                })
+                .collect();
+            let animation = keyframes(ns_string!("transform"), &values, motion.period_s);
+            animation.setAdditive(true);
+            animation.setTimingFunctions(None);
             targets.glass.addAnimation_forKey(&animation, Some(&key));
         }
         LoopKind::Orbit => {
@@ -374,8 +382,63 @@ pub(crate) fn start_loop(targets: &LoopTargets<'_>, index: usize, motion: Loop) 
     }
 }
 
-/// Stops every loop. The caller springs the layers back.
-pub(crate) fn stop_loops(targets: &LoopTargets<'_>) {
+/// Stops every loop with no jump: each layer goes back from where it is on
+/// screen. The glyph turn and the glass scale stay at their shown values
+/// for the caller to spring back; the glyph position and the gradient
+/// direction ease back in `seconds`, or jump back with 0.
+pub(crate) fn stop_loops_from_shown(targets: &LoopTargets<'_>, seconds: f64) {
+    let glyph_transform = shown_transform(targets.glyph);
+    let glass_transform = shown_transform(targets.glass);
+    // SAFETY: the presentation layer is a read-only copy of what is on screen.
+    let glyph_position = unsafe { targets.glyph.presentationLayer() }
+        .map_or_else(|| targets.glyph.position(), |shown| shown.position());
+    // SAFETY: as above, for the gradient.
+    let gradient = unsafe { targets.gradient.presentationLayer() }
+        .and_then(|shown| shown.downcast::<CAGradientLayer>().ok());
+    let (start, end) = gradient.map_or_else(
+        || (targets.gradient.startPoint(), targets.gradient.endPoint()),
+        |shown| (shown.startPoint(), shown.endPoint()),
+    );
+    stop_loops(targets);
+    targets.glyph.setTransform(glyph_transform);
+    targets.glass.setTransform(glass_transform);
+    ease_point(
+        targets.glyph,
+        ns_string!("position"),
+        glyph_position,
+        targets.glyph.position(),
+        seconds,
+    );
+    ease_point(
+        targets.gradient,
+        ns_string!("startPoint"),
+        start,
+        targets.gradient.startPoint(),
+        seconds,
+    );
+    ease_point(
+        targets.gradient,
+        ns_string!("endPoint"),
+        end,
+        targets.gradient.endPoint(),
+        seconds,
+    );
+}
+
+/// Eases the point at `key_path` from `from` to its model value `to`.
+fn ease_point(layer: &CALayer, key_path: &NSString, from: CGPoint, to: CGPoint, seconds: f64) {
+    if seconds <= 0.0 || (from.x - to.x).hypot(from.y - to.y) < 1e-6 {
+        return;
+    }
+    let animation = CABasicAnimation::animationWithKeyPath(Some(key_path));
+    animation.setDuration(seconds);
+    animation.setTimingFunction(Some(&ease("out")));
+    set_range(&animation, &NSValue::new(from), &NSValue::new(to));
+    layer.addAnimation_forKey(&animation, Some(key_path));
+}
+
+/// Stops every loop at once.
+fn stop_loops(targets: &LoopTargets<'_>) {
     for index in 0..2 {
         let key = loop_key(index);
         targets.glyph.removeAnimationForKey(&key);

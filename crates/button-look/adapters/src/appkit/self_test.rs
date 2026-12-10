@@ -68,10 +68,10 @@ pub fn self_test(source: Box<dyn LookSource>) -> Result<Report, String> {
     check_rest(&button, &mut report, "launch");
 
     let view = button.responder();
-    view.mouseEntered(&*enter_exit(NSEventType::MouseEntered)?);
+    let center = center_of(&button);
+    view.mouseEntered(&*enter_exit(NSEventType::MouseEntered, center)?);
     check_hover(&button, &mut report);
 
-    let center = center_of(&button);
     let before = button.state();
     view.mouseDown(&*mouse(NSEventType::LeftMouseDown, center)?);
     view.mouseUp(&*mouse(NSEventType::LeftMouseUp, center)?);
@@ -110,7 +110,7 @@ pub fn self_test(source: Box<dyn LookSource>) -> Result<Report, String> {
         ),
     );
 
-    view.mouseExited(&*enter_exit(NSEventType::MouseExited)?);
+    view.mouseExited(&*enter_exit(NSEventType::MouseExited, center)?);
     let settled = settle(|| button.state().shown_scale, 1.0);
     report.check(
         settled.is_some(),
@@ -144,8 +144,8 @@ fn check_rest(button: &FloatingButton, report: &mut Report, step: &str) {
 fn check_hover(button: &FloatingButton, report: &mut Report) {
     let look = button.look();
     let target = look.material.hover_scale;
-    // A pulse loop adds to the same scale, so the scale on screen moves by
-    // up to its amplitude while the pointer stays.
+    // A pulse loop multiplies the same scale, so the scale on screen moves
+    // by up to its amplitude times the hover scale while the pointer stays.
     let pulse: f64 = [Some(look.animation.primary), look.animation.secondary]
         .into_iter()
         .flatten()
@@ -162,10 +162,17 @@ fn check_hover(button: &FloatingButton, report: &mut Report) {
         ),
     );
     report.check(
-        (state.shown_scale - target).abs() <= pulse + TOLERANCE,
+        (state.shown_scale - target).abs() <= pulse.mul_add(target, TOLERANCE),
         &format!(
             "hover in: the scale on screen {:.3} is {target:.3} ± {pulse:.3} of pulse",
             state.shown_scale
+        ),
+    );
+    report.check(
+        state.center_drift < 0.5,
+        &format!(
+            "hover in: the glass scales about its center (drift {:.2} pt)",
+            state.center_drift
         ),
     );
     report.check(state.glass_regular, "hover in: the glass is regular");
@@ -264,12 +271,13 @@ fn mouse(kind: NSEventType, at: NSPoint) -> Result<Retained<NSEvent>, String> {
     .ok_or_else(|| format!("AppKit made no {kind:?} event"))
 }
 
-fn enter_exit(kind: NSEventType) -> Result<Retained<NSEvent>, String> {
+/// An enter or exit event at `at`, in screen points, with no window.
+fn enter_exit(kind: NSEventType, at: NSPoint) -> Result<Retained<NSEvent>, String> {
     // SAFETY: the user data pointer may be null, and AppKit never reads it.
     unsafe {
         NSEvent::enterExitEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_trackingNumber_userData(
             kind,
-            NSPoint::ZERO,
+            at,
             NSEventModifierFlags::empty(),
             0.0,
             0,

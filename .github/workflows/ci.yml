@@ -15,8 +15,9 @@ concurrency:
 jobs:
   check:
     name: check
-    # The app links AppKit, which exists only on macOS. A pinned image, not
-    # macos-latest, so an image change never breaks CI by surprise.
+    # The app links AppKit, which exists only on macOS. A fixed macOS
+    # version, not macos-latest, so no new major macOS lands by surprise;
+    # GitHub still updates the image tools every week.
     runs-on: macos-26
     permissions:
       contents: read

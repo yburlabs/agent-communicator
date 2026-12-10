@@ -2,6 +2,7 @@
 
 use button_look_adapters::appkit::{FloatingButton, main_thread};
 use libtest_mimic::Trial;
+use objc2_app_kit::NSEvent;
 use objc2_foundation::NSPoint;
 
 use crate::looks::TestLooks;
@@ -33,6 +34,10 @@ pub(crate) fn trials() -> Vec<Trial> {
             unknown_symbol_falls_back,
         ),
         trial("button::right_click_has_a_menu", right_click_has_a_menu),
+        trial(
+            "button::closing_the_menu_rechecks_the_hover",
+            closing_the_menu_rechecks_the_hover,
+        ),
         trial(
             "button::no_new_look_keeps_the_look",
             no_new_look_keeps_the_look,
@@ -226,5 +231,27 @@ fn no_other_copy_to_bring_forward() -> Result<(), String> {
     check(
         !button_look_adapters::appkit::bring_forward("com.example.no-such-app"),
         "an app that does not run is not found",
+    )
+}
+
+/// The menu tracks the mouse on its own, so the view can miss the exit.
+/// Closing it sets the hover from where the pointer is, and with no hover
+/// no loop runs.
+fn closing_the_menu_rechecks_the_hover() -> Result<(), String> {
+    let button = button()?;
+    button.set_reduce_motion(Some(false));
+    button.set_hovered(true);
+    check(button.running_loops() > 0, "loops run while hovered")?;
+    button.close_menu();
+    let mouse = NSEvent::mouseLocation();
+    let origin = button.frame().origin;
+    let on_glass = button.is_on_glass(NSPoint::new(mouse.x - origin.x, mouse.y - origin.y));
+    check(
+        button.is_hovered() == on_glass,
+        "the hover follows the pointer after the menu",
+    )?;
+    check(
+        button.is_hovered() || button.running_loops() == 0,
+        "no loop runs without a hover",
     )
 }

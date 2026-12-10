@@ -40,6 +40,8 @@ allow-wildcard-paths = true
 # button-look adapters may use them. The framework bindings also wrap each
 # other: AppKit uses Core Animation and Core Graphics.
 deny = [
+  { crate = "objc2", wrappers = ["block2", "button-look-adapters", "objc2-app-kit", "objc2-core-foundation", "objc2-core-graphics", "objc2-foundation", "objc2-quartz-core", "objc2-symbols"] },
+  { crate = "objc2-foundation", wrappers = ["button-look-adapters", "objc2-app-kit", "objc2-quartz-core", "objc2-symbols"] },
   { crate = "objc2-app-kit", wrappers = ["button-look-adapters"] },
   { crate = "objc2-core-graphics", wrappers = ["button-look-adapters", "objc2-app-kit", "objc2-quartz-core"] },
   { crate = "objc2-quartz-core", wrappers = ["button-look-adapters", "objc2-app-kit"] },

@@ -187,9 +187,18 @@ run = '''
 set -eu
 bundle=/Applications/AgentCommunicator.app
 cargo build --release --locked -p app --bin agent-communicator
-# Quit the running copy first, so open starts the new build.
-pkill -x agent-communicator || true
-while pgrep -x agent-communicator >/dev/null; do sleep 0.1; done
+# Quit this user's running copy first, so open starts the new build.
+user=$(id -u)
+pkill -x -U "$user" agent-communicator || true
+tries=50
+while pgrep -x -U "$user" agent-communicator >/dev/null; do
+  tries=$((tries - 1))
+  if [ "$tries" -eq 0 ]; then
+    echo "agent-communicator did not quit within 5 s" >&2
+    exit 1
+  fi
+  sleep 0.1
+done
 mkdir -p "$bundle/Contents/MacOS"
 cp apps/app/Info.plist "$bundle/Contents/Info.plist"
 cp target/release/agent-communicator "$bundle/Contents/MacOS/agent-communicator"
