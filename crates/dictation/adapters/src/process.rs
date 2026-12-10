@@ -12,6 +12,9 @@ use dictation_contract::{
 use crate::framing::{read_reply, write_finish, write_frames, write_init};
 use crate::wire::{Reply, reply_events};
 
+/// The macOS tool that starts a program under a `QoS` clamp.
+const TASKPOLICY: &str = "/usr/sbin/taskpolicy";
+
 fn failed(error: &io::Error) -> DictationError {
     DictationError::Failed(error.to_string())
 }
@@ -119,7 +122,11 @@ impl Recognizer for ProcessRecognizer {
             .map_err(|e| DictationError::Unavailable(format!("model: {e}")))?;
         let vad =
             fs::read(&self.vad).map_err(|e| DictationError::Unavailable(format!("vad: {e}")))?;
-        let mut child = Command::new(&self.worker)
+        // taskpolicy replaces itself with the worker, so the worker runs at the
+        // utility QoS class and never slows the UI.
+        let mut child = Command::new(TASKPOLICY)
+            .args(["-c", "utility"])
+            .arg(&self.worker)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

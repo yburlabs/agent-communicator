@@ -25,6 +25,8 @@ rumdl = "0.4.1"
 "github:sparkle-project/Sparkle" = { version = "2.10.1", asset_pattern = "Sparkle-{{ version }}.tar.xz", checksum = "sha256:1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27", bin_path = "bin" }
 tombi = "1.11.4"
 typos = "1.53.0"
+# Reads models.toml for models:fetch.
+yq = "4.54.3"
 zizmor = "1.33.1"
 # Keep rust last: PATH follows this order, and ~/.cargo/bin holds
 # cargo-installed tools that would hide the pins above.
@@ -202,16 +204,7 @@ description = "Download the pinned speech models to target/models/ and check the
 run = '''
 set -eu
 mkdir -p target/models
-awk -F' = ' '
-  function flush() { if (file != "") print repo, rev, file, sha; file = "" }
-  /^\[\[model\]\]/ { flush() }
-  { gsub(/"/, "", $2) }
-  $1 == "repo" { repo = $2 }
-  $1 == "rev" { rev = $2 }
-  $1 == "file" { file = $2 }
-  $1 == "sha256" { sha = $2 }
-  END { flush() }
-' models.toml | while read -r repo rev file sha; do
+yq --input-format toml --output-format yaml '.model[] | .repo + " " + .rev + " " + .file + " " + .sha256' models.toml | while read -r repo rev file sha; do
   dest="target/models/$(basename "$file")"
   if ! echo "$sha  $dest" | shasum -a 256 -c - >/dev/null 2>&1; then
     url="$(echo "$repo" | sed 's|https://github.com/|https://raw.githubusercontent.com/|')/$rev/$file"

@@ -2,8 +2,7 @@
 # to target/models/ and checks its sha256. app:bundle copies the files to
 # Contents/Resources/models/. `rev` is the tinyasr commit that holds the
 # file: the repo has no tags. To update a model, change rev, sha256 and size
-# in one pull request. Keep one `key = "value"` on each line: models:fetch
-# reads this file with awk.
+# in one pull request.
 
 [[model]]
 engine = "tinyasr"
