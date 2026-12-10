@@ -29,9 +29,9 @@ use objc2::{
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityWindowRole,
     NSAnimatablePropertyContainer, NSAnimationContext, NSBackingStoreType, NSBitmapImageFileType,
-    NSBox, NSBoxType, NSColor, NSEvent, NSEventModifierFlags, NSFloatingWindowLevel,
-    NSGlassEffectView, NSGlassEffectViewStyle, NSMenu, NSMenuDelegate, NSPanel, NSResponder,
-    NSScreen, NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSBox, NSBoxType, NSColor, NSControlStateValueOn, NSEvent, NSEventModifierFlags,
+    NSFloatingWindowLevel, NSGlassEffectView, NSGlassEffectViewStyle, NSMenu, NSMenuDelegate,
+    NSPanel, NSResponder, NSScreen, NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView,
     NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
     NSWorkspaceScreensDidSleepNotification, NSWorkspaceSessionDidResignActiveNotification,
@@ -1227,6 +1227,19 @@ impl FloatingButton {
             menu.itemArray()
                 .iter()
                 .map(|item| item.title().to_string())
+                .collect()
+        })
+    }
+
+    /// Gives whether each right-click menu item has a check mark, top to
+    /// bottom. Menu validation runs first, as when the menu opens.
+    #[must_use]
+    pub fn menu_checks(&self) -> Vec<bool> {
+        self.view.menu().map_or_else(Vec::new, |menu| {
+            menu.update();
+            menu.itemArray()
+                .iter()
+                .map(|item| item.state() == NSControlStateValueOn)
                 .collect()
         })
     }

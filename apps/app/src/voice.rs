@@ -18,7 +18,7 @@ use std::time::Duration;
 use dictation::{TurnAssembler, level, wanted};
 use dictation_adapters::{CpalAudioSource, ProcessRecognizer, available_channels};
 use dictation_contract::{
-    AudioSource, Channel, DictationError, EngineInfo, RecognitionSession, Recognizer,
+    AudioSource, Channel, ChannelInfo, DictationError, EngineInfo, RecognitionSession, Recognizer,
 };
 use transcript_journal::{SessionInfo, record};
 use transcript_journal_adapters::SqliteJournal;
@@ -52,6 +52,32 @@ impl std::fmt::Debug for Ports {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Ports")
     }
+}
+
+/// The channels to open. It logs each device once for each decision, so the
+/// log tells why a headset microphone is open or skipped.
+fn choose(
+    found: &[ChannelInfo],
+    bluetooth_inputs: bool,
+    logged: &Mutex<HashSet<String>>,
+) -> Vec<Channel> {
+    let chosen = wanted(found, bluetooth_inputs);
+    for info in found {
+        let state = if chosen.contains(&info.channel) {
+            "open"
+        } else {
+            "skipped"
+        };
+        let line = format!("{} {:?} {state}", info.channel.id(), info.transport);
+        if logged
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(line.clone())
+        {
+            log(&line);
+        }
+    }
+    chosen
 }
 
 fn log(message: &str) {
@@ -249,6 +275,7 @@ impl Voice {
         let journal = SqliteJournal::open(places.data_dir.join("transcripts.sqlite"))
             .map_err(|e| e.to_string())?;
         let places = places.clone();
+        let logged: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
         Ok(Self::new(Ports {
             recognizer: Box::new(move || {
                 let info = EngineInfo {
@@ -265,9 +292,10 @@ impl Voice {
             }),
             source: Box::new(|channel| Box::new(CpalAudioSource::new(channel.clone()))),
             channels: Box::new(move || {
-                wanted(
+                choose(
                     &available_channels(),
                     bluetooth_inputs.load(Ordering::Acquire),
+                    &logged,
                 )
             }),
             journal: Arc::new(journal),
@@ -603,6 +631,40 @@ mod tests {
             channels,
             HashSet::from(["input:a", "input:b"]),
             "a closed, b opened: {all:?}"
+        );
+    }
+
+    #[test]
+    fn a_bluetooth_microphone_is_skipped_until_the_user_allows_it() {
+        use dictation_contract::Transport;
+
+        let info = |device: &str, transport| ChannelInfo {
+            channel: Channel::Input {
+                device: device.to_owned(),
+            },
+            transport,
+        };
+        let found = vec![
+            info("coreaudio:08-65-18-8E-FE-B5:input", Transport::Bluetooth),
+            info("coreaudio:BuiltInMicrophoneDevice", Transport::Other),
+        ];
+        let logged = Mutex::new(HashSet::new());
+        let ids = |allowed| -> Vec<String> {
+            choose(&found, allowed, &logged)
+                .iter()
+                .map(Channel::id)
+                .collect()
+        };
+        assert_eq!(
+            ids(false),
+            vec!["input:coreaudio:BuiltInMicrophoneDevice"],
+            "headset mic closed"
+        );
+        assert_eq!(ids(true).len(), 2, "open after the user allows it");
+        assert_eq!(
+            logged.lock().unwrap().len(),
+            3,
+            "each decision is logged once"
         );
     }
 }
