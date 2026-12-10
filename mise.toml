@@ -15,7 +15,14 @@ cargo-nextest = "0.9.152"
 # with uv, so uv comes first.
 uv = "0.13.13"
 "pypi:copier" = "9.19.1"
+# Builds the app DMG from apps/app/dmg.json with diskutil, and needs no
+# Finder scripting, so it runs on a CI runner with no login session.
+"pypi:dmgbuild" = "2.0.0"
 rumdl = "0.4.1"
+# The app's update framework. app:bundle embeds Sparkle.framework from this
+# archive; bin/ holds generate_appcast for app:appcast. On an upgrade, also
+# set checksum to the sha256 digest that the release page lists.
+"github:sparkle-project/Sparkle" = { version = "2.10.1", asset_pattern = "Sparkle-{{ version }}.tar.xz", checksum = "sha256:1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27", bin_path = "bin" }
 tombi = "1.11.4"
 typos = "1.53.0"
 zizmor = "1.33.1"
@@ -179,14 +186,115 @@ exit "$status"
 
 # ---------------------------------------------------------------- app
 
+# The release order: app:bundle, app:notarize on the .app, app:dmg,
+# app:notarize on the .dmg, app:appcast. .github/workflows/release.yml runs it.
+
+[tasks."app:bundle"]
+description = "Build target/release/AgentCommunicator.app with Sparkle and sign it"
+# A plain Info.plist, ditto and codesign need no bundler tool. The version
+# comes from the workspace version in Cargo.toml, and Sparkle compares
+# CFBundleVersion, so each release needs a higher workspace version.
+# DEVELOPER_ID_IDENTITY picks the signing identity; unset, it signs ad hoc.
+# Sparkle's code is signed inside out, as its docs say: --deep signs wrongly.
+# No entitlements: the app is not sandboxed, and Sparkle needs none then.
+run = '''
+set -eu
+bundle=target/release/AgentCommunicator.app
+version=$(cargo pkgid -p app | sed 's/.*[#@]//')
+cargo build --release --locked -p app --bin agent-communicator
+rm -rf "$bundle"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Frameworks"
+plutil -convert xml1 -o "$bundle/Contents/Info.plist" apps/app/Info.plist
+plutil -insert CFBundleShortVersionString -string "$version" "$bundle/Contents/Info.plist"
+plutil -insert CFBundleVersion -string "$version" "$bundle/Contents/Info.plist"
+cp target/release/agent-communicator "$bundle/Contents/MacOS/agent-communicator"
+sparkle="$bundle/Contents/Frameworks/Sparkle.framework"
+ditto "$(./bin/mise where github:sparkle-project/Sparkle)/Sparkle.framework" "$sparkle"
+identity="${DEVELOPER_ID_IDENTITY:--}"
+# Notarization needs the hardened runtime and a secure timestamp. An ad hoc
+# build gets neither: the runtime's library check rejects an ad hoc
+# Sparkle.framework, as it has no team id.
+flags="--options=runtime --timestamp"
+if [ "$identity" = - ]; then flags=--timestamp=none; fi
+# $flags splits into its words on purpose.
+sign() { codesign --force $flags --sign "$identity" "$@"; }
+sign "$sparkle/Versions/B/XPCServices/Installer.xpc"
+sign --preserve-metadata=entitlements "$sparkle/Versions/B/XPCServices/Downloader.xpc"
+sign "$sparkle/Versions/B/Autoupdate"
+sign "$sparkle/Versions/B/Updater.app"
+sign "$sparkle"
+sign "$bundle"
+codesign --verify --deep --strict "$bundle"
+echo "$bundle $version"
+'''
+
+[tasks."app:dmg"]
+description = "Build target/release/dist/AgentCommunicator-<version>.dmg from the app bundle (dmgbuild)"
+# No depends on app:bundle: a new bundle would drop the notarization ticket
+# that app:notarize stapled. The window layout is in apps/app/dmg.json.
+run = '''
+set -eu
+bundle=target/release/AgentCommunicator.app
+if [ ! -d "$bundle" ]; then
+  echo "$bundle does not exist → run: mise run app:bundle" >&2
+  exit 1
+fi
+version=$(plutil -extract CFBundleShortVersionString raw "$bundle/Contents/Info.plist")
+# generate_appcast reads every archive in dist, so it holds only this DMG.
+rm -rf target/release/dist
+mkdir -p target/release/dist
+dmg="target/release/dist/AgentCommunicator-$version.dmg"
+dmgbuild -s apps/app/dmg.json AgentCommunicator "$dmg"
+if [ -n "${DEVELOPER_ID_IDENTITY:-}" ]; then
+  codesign --force --timestamp --sign "$DEVELOPER_ID_IDENTITY" "$dmg"
+fi
+echo "$dmg"
+'''
+
+[tasks."app:notarize"]
+description = "Notarize an .app or .dmg with an App Store Connect API key, then staple the ticket"
+usage = 'arg "<path>" help="The .app or .dmg to notarize"'
+# Without the 3 key variables it skips, so a local build needs no account.
+run = '''
+set -eu
+path="$usage_path"
+if [ -z "${APPSTORE_API_KEY_P8_BASE64:-}" ] || [ -z "${APPSTORE_API_KEY_ID:-}" ] || [ -z "${APPSTORE_API_ISSUER_ID:-}" ]; then
+  echo "skipped notarization of $path: set APPSTORE_API_KEY_P8_BASE64, APPSTORE_API_KEY_ID and APPSTORE_API_ISSUER_ID" >&2
+  exit 0
+fi
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+printf '%s' "$APPSTORE_API_KEY_P8_BASE64" | base64 --decode > "$work/key.p8"
+upload="$path"
+# notarytool takes a zip, a dmg or a pkg, but not a bare .app.
+case "$path" in
+  *.app) upload="$work/app.zip"; ditto -c -k --keepParent "$path" "$upload" ;;
+esac
+xcrun notarytool submit "$upload" --key "$work/key.p8" --key-id "$APPSTORE_API_KEY_ID" \
+  --issuer "$APPSTORE_API_ISSUER_ID" --wait
+# stapler fails if Apple rejected the upload, so a rejection fails this task.
+xcrun stapler staple "$path"
+'''
+
+[tasks."app:appcast"]
+description = "Write target/release/dist/appcast.xml for the DMG, signed with the Sparkle EdDSA key (generate_appcast)"
+# The key goes to generate_appcast on stdin, so it never is in a file or an argument.
+run = '''
+set -eu
+: "${SPARKLE_ED_PRIVATE_KEY:?set SPARKLE_ED_PRIVATE_KEY to the private Sparkle EdDSA key}"
+version=$(plutil -extract CFBundleShortVersionString raw target/release/AgentCommunicator.app/Contents/Info.plist)
+printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | generate_appcast --ed-key-file - \
+  --download-url-prefix "https://github.com/yburlabs/agent-communicator/releases/download/v$version/" \
+  target/release/dist
+'''
+
 [tasks."app:install"]
-description = "Build the release app, install it as /Applications/AgentCommunicator.app and restart it"
-# A plain Info.plist and codesign need no bundler tool. Computer use trusts
-# this bundle id, so keep the path and the id as they are.
+description = "Bundle the app, install it as /Applications/AgentCommunicator.app and restart it"
+# Computer use trusts this bundle id, so keep the path and the id as they are.
+depends = ["app:bundle"]
 run = '''
 set -eu
 bundle=/Applications/AgentCommunicator.app
-cargo build --release --locked -p app --bin agent-communicator
 # Quit this user's running copy first, so open starts the new build.
 user=$(id -u)
 pkill -x -U "$user" agent-communicator || true
@@ -199,11 +307,9 @@ while pgrep -x -U "$user" agent-communicator >/dev/null; do
   fi
   sleep 0.1
 done
-mkdir -p "$bundle/Contents/MacOS"
-cp apps/app/Info.plist "$bundle/Contents/Info.plist"
-cp target/release/agent-communicator "$bundle/Contents/MacOS/agent-communicator"
-# Ad hoc signature: a new binary breaks the old one.
-codesign --force --sign - "$bundle"
+# A fresh copy: ditto into an old bundle would keep its stale files.
+rm -rf "$bundle"
+ditto target/release/AgentCommunicator.app "$bundle"
 open "$bundle"
 '''
 

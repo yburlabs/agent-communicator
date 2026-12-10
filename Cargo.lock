@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "app"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "button-look",
  "button-look-adapters",
@@ -79,14 +79,14 @@ dependencies = [
 
 [[package]]
 name = "button-look"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "button-look-contract",
 ]
 
 [[package]]
 name = "button-look-adapters"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "block2",
  "button-look",
@@ -103,7 +103,7 @@ dependencies = [
 
 [[package]]
 name = "button-look-contract"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "clap"

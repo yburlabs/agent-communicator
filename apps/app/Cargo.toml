@@ -19,9 +19,9 @@ name = "it"
 path = "tests/it/main.rs"
 
 [dependencies]
-button-look = { path = "../../crates/button-look/core", version = "0.0.0" }
-button-look-adapters = { path = "../../crates/button-look/adapters", version = "0.0.0" }
-button-look-contract = { path = "../../crates/button-look/contract", version = "0.0.0" }
+button-look = { path = "../../crates/button-look/core", version = "0.1.0" }
+button-look-adapters = { path = "../../crates/button-look/adapters", version = "0.1.0" }
+button-look-contract = { path = "../../crates/button-look/contract", version = "0.1.0" }
 
 [dev-dependencies]
 libtest-mimic = "0.8.2"

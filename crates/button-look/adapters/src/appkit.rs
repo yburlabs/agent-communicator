@@ -12,6 +12,7 @@ mod self_test;
 mod snapshot;
 mod style;
 mod trace;
+mod updater;
 
 pub use button::FloatingButton;
 use button_look_contract::ButtonLook;
@@ -61,6 +62,8 @@ pub fn main_thread() -> Result<MainThreadMarker, String> {
 /// Shows the floating button and runs the macOS event loop until the user
 /// quits. With `trace`, every hover, click and look also goes to stderr.
 ///
+/// In the app bundle, Sparkle also checks for updates once a day.
+///
 /// # Errors
 ///
 /// Gives an error if it is not on the main thread.
@@ -69,9 +72,19 @@ pub fn run(source: Box<dyn LookSource>, trace: bool) -> Result<(), String> {
     let app = NSApplication::sharedApplication(mtm);
     // A regular app has a Dock icon, and computer use can see it.
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-    app.setMainMenu(Some(&menu::main_menu(mtm)));
+    let bar = menu::main_menu(mtm);
+    app.setMainMenu(Some(&bar));
     let button = FloatingButton::new(mtm, source);
     button.set_trace(trace);
+    // The menu items hold only a weak reference, so this binding keeps the
+    // updater until the app quits.
+    let updates = updater::start(mtm, trace);
+    if let Some(updates) = &updates {
+        if let Some(app_menu) = menu::app_menu(&bar) {
+            menu::add_check_for_updates(mtm, &app_menu, updates);
+        }
+        button.add_check_for_updates(updates);
+    }
     button.show();
     app.run();
     Ok(())
