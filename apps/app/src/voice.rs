@@ -1222,6 +1222,7 @@ mod tests {
                 retry_after: Duration::ZERO,
             },
             speaking: None,
+            activity: None,
         });
         voice.start();
         thread::sleep(Duration::from_millis(600));
