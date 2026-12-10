@@ -106,6 +106,10 @@ jobs:
           # Lets codesign use the key with no password prompt.
           security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
           security list-keychains -d user -s "$keychain" login.keychain-db
+      # The Qwen worker (Swift, MLX) compiles Metal shaders. Xcode 26 ships the
+      # Metal Toolchain as a separate component, so download it if it is missing.
+      - name: Get the Metal Toolchain
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Build and sign the app
         env:
           DEVELOPER_ID_IDENTITY: ${{ secrets.DEVELOPER_ID_IDENTITY }}

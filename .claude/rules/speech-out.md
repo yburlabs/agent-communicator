@@ -52,21 +52,35 @@ trait in `speech-out-contract`.
 
 ## Downloaded voices
 
-- Vosk-TTS is a voice that the app downloads on request. The model is 783 MB,
-  so the bundle does not ship it. The menu line «Скачать голоса Vosk…» asks
-  first and states the size. Then the app downloads the pinned ZIP file
-  (`vosk_pack` in `apps/app/src/speech.rs`), checks its SHA-256 and unpacks it
-  to `voices/vosk-ru-0.9` in the data folder. The same menu cancels the
-  download and deletes the files.
-- `Packs` in `speech-out-adapters` does the download with `/usr/bin/curl`. A
-  `.ready` file marks a folder that is whole. A partial file stays after a
-  failure, and the next try goes on from it.
-- `PackSpeaker` runs `tts-worker <runtime> vosk` on the files of a pack. The
-  app streams the files to the worker (`write_load_from_files`), so the app
-  never holds them. The worker is sandboxed as for Piper.
-- The Vosk front end is in `speech_out::vosk`, with no I/O: numbers and Latin
-  letters in words, WordPiece for the prosody model (ruBert-base), the
-  dictionary and the fallback rules. It ports `vosk-tts`. A test compares it
-  with the numbers that the Python package gives for the real model.
-- A new downloaded engine is a new `ExtraSpeaker`, a new worker argument and
-  a new `Pack`. `EngineSwitch` and the menu need no new rule.
+- Vosk-TTS (783 MB) and Qwen3-TTS (4.5 GB) are voices that the app downloads
+  on request, because they are too big to ship. The menu line «Скачать голоса
+  …» asks first and states the size and the license. Then the app downloads the
+  files into `voices/<pack id>` in the data folder. The same menu cancels the
+  download and deletes the files. Each engine is an entry in
+  `apps/app/src/speech.rs` (`downloads`).
+- A pack is pinned: a ZIP file with one SHA-256 (Vosk), or single files at one
+  revision of a Hugging Face repository, each with its own SHA-256 (Qwen).
+  `Packs` in `speech-out-adapters` downloads with `/usr/bin/curl` and checks
+  each file. A `.ready` file marks a folder that is whole. A partial file stays
+  after a failure, and the next try goes on from it.
+- `PackSpeaker` runs a worker on the files of a pack. The worker starts at the
+  first speech and ends after 60 seconds of silence, as for Piper. A new
+  downloaded engine is a new `Entry` in `downloads`, a worker and a pack.
+- Vosk runs in `tts-worker <runtime> vosk`. The app streams the files to the
+  worker (`write_load_from_files`), so the app never holds them. The Vosk front
+  end is in `speech_out::vosk`, with no I/O: it ports `vosk-tts`. A test
+  compares it with the numbers that the Python package gives for the real model.
+- Qwen runs in `qwen-worker`, a Swift program in `swift/qwen-worker`. MLX has
+  no Rust binding for Qwen3-TTS. The program speaks the same bytes as
+  `tts-worker`. The app sends the path of the model folder, not the files,
+  because MLX reads the 4.5 GB from the disk (`by_path`). The sandbox of the
+  worker allows read access to the `voices` folder of the app and nothing else.
+- Only `mise run app:bundle` builds `qwen-worker`, with SwiftPM. `check` never
+  does, so the CI runner needs no Swift toolchain, and no check covers the
+  Swift code. Xcode needs its Metal Toolchain: run
+  `xcodebuild -downloadComponent MetalToolchain` once. The release workflow
+  does it. `mlx-audio-swift` is pinned to one revision in `Package.swift`.
+- macOS ties the sandbox container of a worker to the signer of its first run.
+  If you sign `qwen-worker` ad hoc in a test, its start hangs later with a real
+  identity, and you cannot remove the container. Test only the bundle that
+  `app:bundle` signs.

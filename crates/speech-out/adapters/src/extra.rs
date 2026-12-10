@@ -53,16 +53,18 @@ pub struct PackSpec {
     pub engine: String,
     /// The pack that holds the files.
     pub pack: Pack,
-    /// The language that the voices speak.
-    pub language: String,
+    /// The languages that the voices speak.
+    pub languages: Vec<String>,
     /// The names of the voices.
     pub voices: Vec<String>,
     /// The speech worker executable.
     pub worker: PathBuf,
     /// The ONNX Runtime library.
     pub runtime: PathBuf,
-    /// The argument that tells the worker which engine to run.
-    pub argument: String,
+    /// The arguments after the runtime, which tell the worker which engine to run.
+    pub arguments: Vec<String>,
+    /// The worker reads the files itself, so the app sends it a path.
+    pub by_path: bool,
     /// Where the files are inside the folder of the pack.
     pub files: Files,
 }
@@ -112,17 +114,23 @@ impl PackSpeaker {
             ProcessSpeaker::new(SpeakerConfig {
                 worker: self.spec.worker.clone(),
                 runtime: self.spec.runtime.clone(),
-                voices: vec![VoiceSource {
-                    voice: Voice {
-                        engine: self.spec.engine.clone(),
-                        name: self.spec.engine.clone(),
-                        language: self.spec.language.clone(),
-                    },
-                    config,
-                    model,
-                    extra,
-                }],
-                args: vec![OsString::from(&self.spec.argument)],
+                voices: self
+                    .spec
+                    .languages
+                    .iter()
+                    .map(|language| VoiceSource {
+                        voice: Voice {
+                            engine: self.spec.engine.clone(),
+                            name: self.spec.engine.clone(),
+                            language: language.clone(),
+                        },
+                        config: config.clone(),
+                        model: model.clone(),
+                        extra: extra.clone(),
+                        by_path: self.spec.by_path,
+                    })
+                    .collect(),
+                args: self.spec.arguments.iter().map(OsString::from).collect(),
             })
             .map_err(SpeechError::Failed)?,
         );
@@ -141,12 +149,14 @@ impl ExtraSpeaker for PackSpeaker {
             return Vec::new();
         }
         self.spec
-            .voices
+            .languages
             .iter()
-            .map(|voice| ExtraVoice {
-                engine: self.spec.engine.clone(),
-                voice: voice.clone(),
-                language: self.spec.language.clone(),
+            .flat_map(|language| {
+                self.spec.voices.iter().map(|voice| ExtraVoice {
+                    engine: self.spec.engine.clone(),
+                    voice: voice.clone(),
+                    language: language.clone(),
+                })
             })
             .collect()
     }

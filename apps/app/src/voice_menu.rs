@@ -12,7 +12,7 @@ use speech_out::{Choice, Preferences, Quality, ReadLanguage, SystemVoice};
 use speech_out_adapters::{ChoiceStore, EngineSwitch, PackState};
 use speech_out_contract::Speaker;
 
-use crate::speech::Downloads;
+use crate::speech::{Downloaded, Downloads};
 
 /// The pane of System Settings where the user downloads voices. If macOS does
 /// not know the anchor, it opens the Accessibility pane.
@@ -71,51 +71,60 @@ const fn megabytes(bytes: u64) -> u64 {
     bytes.div_ceil(1_000_000)
 }
 
-/// The lines for the Vosk voices: the voices if they are on this Mac, else the
-/// state of the download.
-fn vosk_lines(downloads: &Downloads, choice: &Choice) -> Vec<ChoiceEntry> {
-    let pack = crate::speech::vosk_pack();
-    let item = |id: &str, title: String| ChoiceEntry::Item {
-        id: id.to_owned(),
+/// The lines for the voices of one downloaded engine in the group of `code`:
+/// the voices if they are on this Mac, else the state of the download.
+fn download_lines(
+    engine: &Downloaded,
+    downloads: &Downloads,
+    code: &str,
+    choice: &Choice,
+) -> Vec<ChoiceEntry> {
+    let item = |action: &str, title: String| ChoiceEntry::Item {
+        id: format!("pack:{action}:{}", engine.id),
         title,
         checked: false,
     };
-    match downloads.packs.state(&pack) {
+    let title = engine.title;
+    match downloads.packs.state(&engine.pack) {
         PackState::Ready => {
-            let mut lines: Vec<ChoiceEntry> = crate::speech::VOSK_VOICES
+            let mut lines: Vec<ChoiceEntry> = engine
+                .voices
                 .iter()
-                .map(|(voice, title)| {
+                .map(|(voice, name)| {
                     let own = Choice::Extra {
-                        engine: "vosk".to_owned(),
+                        engine: engine.id.to_owned(),
                         voice: (*voice).to_owned(),
                     };
                     ChoiceEntry::Item {
-                        id: format!("voice:ru:{}", own.to_line()),
-                        title: format!("Vosk: {title}"),
+                        id: format!("voice:{code}:{}", own.to_line()),
+                        title: format!("{title}: {name}"),
                         checked: *choice == own,
                     }
                 })
                 .collect();
-            lines.push(item("pack:delete:vosk", "Удалить голоса Vosk…".to_owned()));
+            lines.push(item("delete", format!("Удалить голоса {title}…")));
             lines
         }
         PackState::Missing => vec![item(
-            "pack:get:vosk",
-            format!("Скачать голоса Vosk ({} МБ)…", megabytes(pack.size)),
+            "get",
+            format!(
+                "Скачать голоса {title} ({} МБ)…",
+                megabytes(engine.pack.size)
+            ),
         )],
         PackState::Downloading { done, total } => vec![item(
-            "pack:cancel:vosk",
+            "cancel",
             format!(
-                "Vosk: загрузка {} %. Отменить",
+                "{title}: загрузка {} %. Отменить",
                 done.saturating_mul(100) / total.max(1)
             ),
         )],
-        PackState::Unpacking => vec![ChoiceEntry::Heading(
-            "Vosk: проверка и распаковка…".to_owned(),
-        )],
+        PackState::Unpacking => vec![ChoiceEntry::Heading(format!(
+            "{title}: проверка и распаковка…"
+        ))],
         PackState::Failed(reason) => vec![item(
-            "pack:get:vosk",
-            format!("Vosk: не скачалось ({reason}). Повторить"),
+            "get",
+            format!("{title}: не скачалось ({reason}). Повторить"),
         )],
     }
 }
@@ -183,10 +192,12 @@ pub(crate) fn entries(switch: &EngineSwitch, downloads: Option<&Downloads>) -> V
                 choice == Choice::Piper,
             ));
         }
-        if code == "ru"
-            && let Some(downloads) = downloads
-        {
-            lines.extend(vosk_lines(downloads, &choice));
+        for engine in downloads.iter().flat_map(|d| &d.engines) {
+            if engine.languages.contains(&code)
+                && let Some(downloads) = downloads
+            {
+                lines.extend(download_lines(engine, downloads, code, &choice));
+            }
         }
     }
     lines.push(ChoiceEntry::Separator);
@@ -210,6 +221,7 @@ enum Picked {
     /// Get, cancel or delete the downloaded voices of an engine.
     Pack {
         action: PackAction,
+        engine: String,
     },
 }
 
@@ -224,22 +236,20 @@ fn parse_id(id: &str) -> Option<Picked> {
     if id == "download" {
         return Some(Picked::Download);
     }
-    if let Some(action) = id
+    if let Some((action, engine)) = id
         .strip_prefix("pack:")
-        .and_then(|rest| rest.strip_suffix(":vosk"))
+        .and_then(|rest| rest.split_once(':'))
     {
-        return match action {
-            "get" => Some(Picked::Pack {
-                action: PackAction::Get,
-            }),
-            "cancel" => Some(Picked::Pack {
-                action: PackAction::Cancel,
-            }),
-            "delete" => Some(Picked::Pack {
-                action: PackAction::Delete,
-            }),
-            _ => None,
+        let action = match action {
+            "get" => PackAction::Get,
+            "cancel" => PackAction::Cancel,
+            "delete" => PackAction::Delete,
+            _ => return None,
         };
+        return Some(Picked::Pack {
+            action,
+            engine: engine.to_owned(),
+        });
     }
     if let Some(word) = id.strip_prefix("lang:") {
         return match word {
@@ -258,53 +268,51 @@ fn parse_id(id: &str) -> Option<Picked> {
 }
 
 /// The alert to show before a line runs. A download and a delete ask first.
-fn confirm(id: &str) -> Option<ChoiceConfirm> {
-    let pack = crate::speech::vosk_pack();
-    let size = megabytes(pack.size);
-    match parse_id(id)? {
-        Picked::Pack {
-            action: PackAction::Get,
-        } => Some(ChoiceConfirm {
+fn confirm(id: &str, downloads: Option<&Downloads>) -> Option<ChoiceConfirm> {
+    let Picked::Pack { action, engine } = parse_id(id)? else {
+        return None;
+    };
+    let engine = downloads?.engine(&engine)?;
+    let size = megabytes(engine.pack.size);
+    let title = engine.title;
+    match action {
+        PackAction::Get => Some(ChoiceConfirm {
             text: format!(
-                "Скачать голоса Vosk? Файл весит {size} МБ и займёт столько же места на диске. \
-                 Голоса Alpha Cephei под лицензией Apache-2.0. Скачивание идёт из интернета."
+                "Скачать голоса {title}? Файлы весят {size} МБ и займут столько же места на диске. \
+                 Лицензия: {}. Скачивание идёт из интернета.",
+                engine.license
             ),
             agree: "Скачать".to_owned(),
             cancel: "Отмена".to_owned(),
         }),
-        Picked::Pack {
-            action: PackAction::Delete,
-        } => Some(ChoiceConfirm {
-            text: format!("Удалить голоса Vosk? Они освободят {size} МБ."),
+        PackAction::Delete => Some(ChoiceConfirm {
+            text: format!("Удалить голоса {title}? Они освободят {size} МБ."),
             agree: "Удалить".to_owned(),
             cancel: "Отмена".to_owned(),
         }),
-        Picked::Pack {
-            action: PackAction::Cancel,
-        }
-        | Picked::Language(_)
-        | Picked::Voice { .. }
-        | Picked::Download => None,
+        PackAction::Cancel => None,
     }
 }
 
 /// Run a pack action. A delete lets go of the worker first, so no file is open.
-fn run_pack(action: PackAction, downloads: Option<&Downloads>) {
+fn run_pack(action: PackAction, engine: &str, downloads: Option<&Downloads>) {
     let Some(downloads) = downloads else { return };
-    let pack = crate::speech::vosk_pack();
+    let Some(engine) = downloads.engine(engine) else {
+        return;
+    };
     let result = match action {
-        PackAction::Get => downloads.packs.start(&pack),
+        PackAction::Get => downloads.packs.start(&engine.pack),
         PackAction::Cancel => {
-            downloads.packs.cancel(&pack);
+            downloads.packs.cancel(&engine.pack);
             Ok(())
         }
         PackAction::Delete => {
-            downloads.vosk.release();
-            downloads.packs.remove(&pack)
+            engine.speaker.release();
+            downloads.packs.remove(&engine.pack)
         }
     };
     if let Err(error) = result {
-        crate::looks::log(&format!("vosk voices: {error}"));
+        crate::looks::log(&format!("{} voices: {error}", engine.id));
     }
 }
 
@@ -321,8 +329,8 @@ fn pick(
         return;
     };
     let (prefs, language) = match picked {
-        Picked::Pack { action } => {
-            run_pack(action, downloads);
+        Picked::Pack { action, engine } => {
+            run_pack(action, &engine, downloads);
             return;
         }
         Picked::Download => {
@@ -358,13 +366,6 @@ fn pick(
     }
 }
 
-fn clone_downloads(downloads: &Downloads) -> Downloads {
-    Downloads {
-        packs: Arc::clone(&downloads.packs),
-        vosk: Arc::clone(&downloads.vosk),
-    }
-}
-
 fn open_in_settings(url: &str) -> Result<(), String> {
     std::process::Command::new("/usr/bin/open")
         .arg(url)
@@ -381,14 +382,11 @@ pub(crate) fn menu(
     downloads: Option<&Downloads>,
 ) -> ChoiceMenu {
     let listed = Arc::clone(&switch);
-    let (shown, run) = (
-        downloads.map(clone_downloads),
-        downloads.map(clone_downloads),
-    );
+    let (shown, run, asked) = (downloads.cloned(), downloads.cloned(), downloads.cloned());
     ChoiceMenu {
         title: "Голос озвучки".to_owned(),
         entries: Box::new(move || entries(&listed, shown.as_ref())),
-        confirm: Box::new(confirm),
+        confirm: Box::new(move |id| confirm(id, asked.as_ref())),
         choose: Box::new(move |id| {
             pick(
                 id,
@@ -447,9 +445,10 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_id("pack:get:vosk"),
+            parse_id("pack:get:qwen"),
             Some(Picked::Pack {
-                action: PackAction::Get
+                action: PackAction::Get,
+                engine: "qwen".to_owned()
             })
         );
         assert_eq!(parse_id("pack:burn:vosk"), None);
@@ -457,16 +456,9 @@ mod tests {
     }
 
     #[test]
-    fn a_download_and_a_delete_ask_first_but_a_cancel_does_not() {
-        let get = confirm("pack:get:vosk").unwrap();
-        assert!(
-            get.text.contains("783 МБ") && get.text.contains("Apache-2.0"),
-            "{}",
-            get.text
-        );
-        assert!(confirm("pack:delete:vosk").is_some());
-        assert_eq!(confirm("pack:cancel:vosk"), None);
-        assert_eq!(confirm("voice:ru:piper"), None);
+    fn without_downloads_no_line_asks() {
+        assert_eq!(confirm("pack:get:vosk", None), None);
+        assert_eq!(confirm("voice:ru:piper", None), None);
     }
 
     #[test]

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The App Sandbox: no network. The worker reads the downloaded model, and only the voices folder of the app, read-only. -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.temporary-exception.files.home-relative-path.read-only</key>
+	<array>
+		<string>/Library/Application Support/com.yburlabs.agent-communicator/voices/</string>
+		<string>/Library/Application Support/com.yburlabs.agent-communicator.dev/voices/</string>
+	</array>
+</dict>
+</plist>
