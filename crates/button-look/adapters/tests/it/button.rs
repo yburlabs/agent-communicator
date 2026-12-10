@@ -1,0 +1,292 @@
+//! The floating button: its panel, hover look, loops, clicks, drags and menu.
+
+use button_look_adapters::appkit::{FloatingButton, main_thread};
+use libtest_mimic::Trial;
+use objc2_app_kit::NSEvent;
+use objc2_foundation::NSPoint;
+
+use crate::looks::TestLooks;
+use crate::{check, trial};
+
+pub(crate) fn trials() -> Vec<Trial> {
+    vec![
+        trial("button::shows_a_floating_panel", shows_a_floating_panel),
+        trial("button::hits_only_the_circle", hits_only_the_circle),
+        trial(
+            "button::hover_runs_loops_and_rest_stops_them",
+            hover_runs_loops_and_rest_stops_them,
+        ),
+        trial("button::every_loop_kind_runs", every_loop_kind_runs),
+        trial(
+            "button::click_bursts_and_shows_the_next_look",
+            click_bursts_and_shows_the_next_look,
+        ),
+        trial(
+            "button::reduce_motion_only_crossfades",
+            reduce_motion_only_crossfades,
+        ),
+        trial(
+            "button::drag_moves_the_panel_and_is_no_click",
+            drag_moves_the_panel_and_is_no_click,
+        ),
+        trial(
+            "button::unknown_symbol_falls_back",
+            unknown_symbol_falls_back,
+        ),
+        trial("button::right_click_has_a_menu", right_click_has_a_menu),
+        trial(
+            "button::assistive_apps_see_a_button",
+            assistive_apps_see_a_button,
+        ),
+        trial(
+            "button::closing_the_menu_rechecks_the_hover",
+            closing_the_menu_rechecks_the_hover,
+        ),
+        trial(
+            "button::no_new_look_keeps_the_look",
+            no_new_look_keeps_the_look,
+        ),
+        trial(
+            "button::no_other_copy_to_bring_forward",
+            no_other_copy_to_bring_forward,
+        ),
+    ]
+}
+
+fn button() -> Result<FloatingButton, String> {
+    let mtm = main_thread()?;
+    objc2_app_kit::NSApplication::sharedApplication(mtm);
+    let button = FloatingButton::new(mtm, Box::new(TestLooks::default()));
+    button.set_reduce_motion(Some(false));
+    Ok(button)
+}
+
+/// Tells if two lengths in points are equal within a rounding error.
+fn same(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+fn shows_a_floating_panel() -> Result<(), String> {
+    let button = button()?;
+    check(!button.is_visible(), "the panel is hidden before show")?;
+    button.show();
+    check(button.is_visible(), "the panel is on screen after show")?;
+    let size = button.frame().size;
+    check(
+        same(size.width, 132.0) && same(size.height, 132.0),
+        "the panel is 132 by 132 points",
+    )
+}
+
+fn hits_only_the_circle() -> Result<(), String> {
+    let button = button()?;
+    check(
+        button.is_on_glass(NSPoint::new(66.0, 66.0)),
+        "the center is on the glass",
+    )?;
+    check(
+        !button.is_on_glass(NSPoint::new(4.0, 4.0)),
+        "a corner is clear and lets clicks through",
+    )
+}
+
+fn hover_runs_loops_and_rest_stops_them() -> Result<(), String> {
+    let button = button()?;
+    check(
+        !button.is_glass_regular() && button.running_loops() == 0,
+        "at rest: clear glass, no loops",
+    )?;
+    button.set_hovered(true);
+    check(
+        button.is_hovered() && button.is_glass_regular(),
+        "hover makes the glass regular",
+    )?;
+    check(
+        button.running_loops() >= 2,
+        "hover runs the primary and secondary loops",
+    )?;
+    button.set_hovered(true);
+    button.set_hovered(false);
+    check(
+        !button.is_glass_regular(),
+        "the glass is clear again after hover",
+    )?;
+    check(
+        button.running_loops() == 0,
+        "no loop runs at rest, so the idle CPU is 0",
+    )?;
+    check(
+        same(button.glass_alpha(), 0.6),
+        "the glass fades back to 60 percent",
+    )
+}
+
+fn every_loop_kind_runs() -> Result<(), String> {
+    let button = button()?;
+    for _ in 0..5 {
+        button.set_hovered(true);
+        check(
+            button.running_loops() >= 2,
+            "each loop kind adds its animation",
+        )?;
+        button.set_hovered(false);
+        button.press_at(NSPoint::ZERO);
+        button.release();
+    }
+    Ok(())
+}
+
+fn click_bursts_and_shows_the_next_look() -> Result<(), String> {
+    let button = button()?;
+    let first = button.look().serial;
+    button.set_hovered(true);
+    button.press_at(NSPoint::new(10.0, 10.0));
+    button.release();
+    check(
+        button.look().serial == first + 1,
+        "a click shows the next look",
+    )?;
+    check(
+        (20..=40).contains(&button.burst_particles()),
+        "a click fires 20 to 40 particles",
+    )?;
+    check(
+        button.running_loops() >= 2,
+        "the new look's loops run while hovered",
+    )
+}
+
+fn reduce_motion_only_crossfades() -> Result<(), String> {
+    let button = button()?;
+    button.set_reduce_motion(Some(true));
+    button.set_hovered(true);
+    check(button.is_glass_regular(), "the hover look still shows")?;
+    check(button.running_loops() == 0, "Reduce Motion runs no loops")?;
+    button.press_at(NSPoint::ZERO);
+    button.release();
+    check(
+        button.burst_particles() == 0,
+        "Reduce Motion fires no burst",
+    )?;
+    button.set_hovered(false);
+    check(!button.is_glass_regular(), "the rest look comes back")
+}
+
+fn drag_moves_the_panel_and_is_no_click() -> Result<(), String> {
+    let button = button()?;
+    button.show();
+    let before = button.frame().origin;
+    let serial = button.look().serial;
+    button.press_at(NSPoint::new(100.0, 100.0));
+    button.drag_to(NSPoint::new(80.0, 120.0));
+    button.release();
+    let after = button.frame().origin;
+    check(
+        same(after.x, before.x - 20.0) && same(after.y, before.y + 20.0),
+        "the panel follows the mouse",
+    )?;
+    check(button.look().serial == serial, "a drag is not a click")?;
+    button.drag_to(NSPoint::new(0.0, 0.0));
+    check(
+        button.frame().origin == after,
+        "a move with no press does nothing",
+    )
+}
+
+fn unknown_symbol_falls_back() -> Result<(), String> {
+    let button = button()?;
+    for _ in 0..7 {
+        button.press_at(NSPoint::ZERO);
+        button.release();
+    }
+    check(
+        button.look().glyph.symbol == "no.such.symbol",
+        "the test look names a missing symbol",
+    )?;
+    check(
+        button.has_symbol_image(),
+        "the button draws sparkles instead",
+    )
+}
+
+fn right_click_has_a_menu() -> Result<(), String> {
+    check(
+        button()?.has_context_menu(),
+        "a right-click opens a menu with Quit",
+    )
+}
+
+fn no_new_look_keeps_the_look() -> Result<(), String> {
+    let button = button()?;
+    for _ in 0..8 {
+        button.press_at(NSPoint::ZERO);
+        button.release();
+    }
+    check(button.look().serial == 8, "8 clicks show serial 8")?;
+    button.press_at(NSPoint::ZERO);
+    button.release();
+    check(
+        button.look().serial == 8,
+        "a click with no new look keeps the current look",
+    )
+}
+
+fn no_other_copy_to_bring_forward() -> Result<(), String> {
+    check(
+        !button_look_adapters::appkit::bring_forward("com.example.no-such-app"),
+        "an app that does not run is not found",
+    )
+}
+
+/// The menu tracks the mouse on its own, so the view can miss the exit.
+/// Closing it sets the hover from where the pointer is, and with no hover
+/// no loop runs.
+fn closing_the_menu_rechecks_the_hover() -> Result<(), String> {
+    let button = button()?;
+    button.set_reduce_motion(Some(false));
+    button.set_hovered(true);
+    check(button.running_loops() > 0, "loops run while hovered")?;
+    button.close_menu();
+    let mouse = NSEvent::mouseLocation();
+    let origin = button.frame().origin;
+    let on_glass = button.is_on_glass(NSPoint::new(mouse.x - origin.x, mouse.y - origin.y));
+    check(
+        button.is_hovered() == on_glass,
+        "the hover follows the pointer after the menu",
+    )?;
+    check(
+        button.is_hovered() || button.running_loops() == 0,
+        "no loop runs without a hover",
+    )
+}
+
+fn assistive_apps_see_a_button() -> Result<(), String> {
+    let button = button()?;
+    let (role, label, title) = button.accessibility();
+    check(
+        role == "AXButton",
+        &format!("the role is AXButton, not {role}"),
+    )?;
+    check(
+        label.starts_with("Magic button, ") && label.len() > "Magic button, ".len(),
+        &format!("the label names the button and its symbol: {label}"),
+    )?;
+    check(
+        title == "AgentCommunicator",
+        &format!("the panel title is {title}"),
+    )?;
+    let before = button.look().serial;
+    check(
+        button.accessibility_press(),
+        "an accessibility press is handled",
+    )?;
+    check(
+        button.look().serial != before,
+        "an accessibility press is a click",
+    )?;
+    let (_, after, _) = button.accessibility();
+    check(
+        after.starts_with("Magic button, "),
+        "the label follows the new look",
+    )
+}

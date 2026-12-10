@@ -3,9 +3,8 @@
 
 [workspace]
 resolver = "3"
-# Cargo rejects a glob that matches no crate: add the glob crates/*/* with
-# the first module. new:module looks for it here.
-members = ["apps/*"]
+# new:module looks for the glob crates/*/* here.
+members = ["apps/*", "crates/*/*"]
 
 [workspace.package]
 version = "0.0.0"
@@ -76,6 +75,7 @@ string_slice = "deny"
 tests_outside_test_module = "deny"
 todo = "deny"
 try_err = "deny"
+undocumented_unsafe_blocks = "deny"
 unimplemented = "deny"
 unneeded_field_pattern = "deny"
 unreachable = "deny"
@@ -100,7 +100,9 @@ trivial_casts = "deny"
 trivial_numeric_casts = "deny"
 unnameable_types = "deny"
 unreachable_pub = "deny"
-unsafe_code = "forbid"
+# Deny, not forbid: an adapters crate or app may #[expect] it on one module
+# for a binding with no safe API. Pure crates forbid it in their lib.rs.
+unsafe_code = "deny"
 unused_lifetimes = "deny"
 unused_qualifications = "deny"
 
@@ -114,3 +116,11 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# The shipped binary: one codegen unit and whole-program LTO make it small
+# and fast. A panic aborts, because unwinding cannot cross Objective-C frames.
+[profile.release]
+strip = true
+lto = "fat"
+panic = "abort"
+codegen-units = 1

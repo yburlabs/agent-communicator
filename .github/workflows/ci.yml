@@ -15,7 +15,10 @@ concurrency:
 jobs:
   check:
     name: check
-    runs-on: ubuntu-latest
+    # The app links AppKit, which exists only on macOS. A fixed macOS
+    # version, not macos-latest, so no new major macOS lands by surprise;
+    # GitHub still updates the image tools every week.
+    runs-on: macos-26
     permissions:
       contents: read
     env:

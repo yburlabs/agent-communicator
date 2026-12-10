@@ -1,17 +1,201 @@
 //! The composition root of the product.
 //!
-//! [`run`] builds the adapters, gives them to the use cases and runs them.
-//! `main.rs` only calls [`run`], so tests can run the whole product.
+//! [`run`] opens the look ledger, wires it to the macOS shell and runs it.
+//! `main.rs` only calls [`run`], so tests can run the whole product through
+//! [`run_with`].
 
-/// Builds the product and runs it until it finishes.
-pub const fn run() {}
+mod looks;
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use button_look::look_for;
+use button_look_adapters::FileLedger;
+use button_look_adapters::appkit;
+use button_look_contract::{LedgerError, LookKey};
+pub use looks::{LedgerLooks, PreviewLooks, fallback_look};
+
+/// The bundle id in `Info.plist`.
+const BUNDLE_ID: &str = "com.yburlabs.agent-communicator";
+
+/// The most serials that one snapshot run draws.
+const MAX_SNAPSHOT_SERIALS: u64 = 500;
+
+/// Where the product finds its look ledger.
+pub trait Ledgers {
+    /// Opens the ledger with its lock, for the live button.
+    ///
+    /// # Errors
+    ///
+    /// Gives `LedgerError::InUse` if another copy holds it, or another
+    /// error if it cannot open.
+    fn open(&self) -> Result<FileLedger, LedgerError>;
+
+    /// Reads the ledger key without the lock, for previews.
+    ///
+    /// # Errors
+    ///
+    /// Gives an error if the ledger cannot be read.
+    fn read_key(&self) -> Result<Option<LookKey>, LedgerError>;
+}
+
+/// The ledger in the user's Application Support folder.
+#[derive(Debug, Clone, Copy)]
+pub struct DefaultLedgers;
+
+impl Ledgers for DefaultLedgers {
+    fn open(&self) -> Result<FileLedger, LedgerError> {
+        FileLedger::open_default()
+    }
+
+    fn read_key(&self) -> Result<Option<LookKey>, LedgerError> {
+        FileLedger::read_default_key()
+    }
+}
+
+/// Runs the product with the command-line arguments and the default ledger.
+pub fn run() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    run_with(&args, &DefaultLedgers)
+}
+
+/// Runs the product with `args`, the arguments after the program name.
+/// Only the button modes open the ledger with its lock.
+///
+/// - No arguments: show the floating button, with a new look from the
+///   ledger at launch and on each click, until the user quits. If another
+///   copy holds the ledger, bring that copy forward and end at once.
+/// - `--trace`: the same, and print each hover, click and look serial to
+///   stderr.
+/// - `--self-test`: drive the real panel with synthetic mouse events and
+///   check each state, with a ledger in a new temporary folder. It fails if
+///   a check fails.
+/// - `--snapshot <dir>`: draw the rest, hover and after-click states.
+/// - `--snapshot <dir> --serials A..B`: draw the rest and hover states of
+///   serials A up to B, without B, with the ledger key. The ledger does not
+///   move.
+pub fn run_with(args: &[String], ledgers: &dyn Ledgers) -> ExitCode {
+    let result = match args {
+        [] => show_button(ledgers, false),
+        [flag] if flag == "--trace" => show_button(ledgers, true),
+        [flag] if flag == "--self-test" => self_test(),
+        [flag, dir] if flag == "--snapshot" => {
+            let key = looks::preview_key(ledgers.read_key());
+            appkit::snapshot(Box::new(PreviewLooks::new(key, 0)), Path::new(dir)).map(lines)
+        }
+        [flag, dir, serials_flag, range] if flag == "--snapshot" && serials_flag == "--serials" => {
+            parse_range(range).and_then(|(start, end)| {
+                let key = looks::preview_key(ledgers.read_key());
+                let previews: Vec<_> = (start..end).map(|serial| look_for(key, serial)).collect();
+                appkit::snapshot_looks(&previews, Path::new(dir)).map(lines)
+            })
+        }
+        _ => Err(
+            "usage: agent-communicator [--trace | --self-test | --snapshot <dir> [--serials A..B]]"
+                .to_owned(),
+        ),
+    };
+    report(result)
+}
+
+/// Shows the button until the user quits. If another copy holds the
+/// ledger, it brings that copy forward and ends at once, with no panel.
+fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String> {
+    let ledger = ledgers.open();
+    if matches!(ledger, Err(LedgerError::InUse)) {
+        // One copy shows the button and gives the serials: hand over to it.
+        let found = appkit::bring_forward(BUNDLE_ID);
+        looks::log(&format!(
+            "another copy runs, so this one ends (brought forward: {found})"
+        ));
+        return Ok(Vec::new());
+    }
+    appkit::run(Box::new(LedgerLooks::new(ledger)), trace).map(|()| Vec::new())
+}
+
+/// Gives one line for each written path.
+fn lines(paths: Vec<PathBuf>) -> Vec<String> {
+    paths
+        .into_iter()
+        .map(|path| path.display().to_string())
+        .collect()
+}
+
+/// Runs the self-test with a ledger in a new temporary folder, so the real
+/// ledger does not move. Gives the report lines, or all of them on a failure.
+fn self_test() -> Result<Vec<String>, String> {
+    let folder = std::env::temp_dir().join(format!(
+        "agent-communicator-self-test-{}",
+        std::process::id()
+    ));
+    let ledger = FileLedger::open(&folder).map_err(|error| error.to_string())?;
+    let outcome = appkit::self_test(Box::new(LedgerLooks::new(Ok(ledger))));
+    // A leftover temporary folder is harmless, so a failed removal is no error.
+    let _ignored: std::io::Result<()> = std::fs::remove_dir_all(&folder);
+    let report = outcome?;
+    let verdict = if report.passed {
+        "self-test passed"
+    } else {
+        "self-test FAILED"
+    };
+    let mut lines = report.lines;
+    lines.push(verdict.to_owned());
+    if report.passed {
+        Ok(lines)
+    } else {
+        Err(lines.join("\n"))
+    }
+}
+
+/// Parses `A..B` into its bounds. B must be above A, by no more than
+/// [`MAX_SNAPSHOT_SERIALS`].
+fn parse_range(range: &str) -> Result<(u64, u64), String> {
+    let invalid = || format!("--serials takes A..B with A < B, such as 0..6, not {range}");
+    let (start, end) = range.split_once("..").ok_or_else(invalid)?;
+    let start: u64 = start.parse().map_err(|_parse| invalid())?;
+    let end: u64 = end.parse().map_err(|_parse| invalid())?;
+    if start >= end {
+        return Err(invalid());
+    }
+    if end - start > MAX_SNAPSHOT_SERIALS {
+        return Err(format!(
+            "--serials draws at most {MAX_SNAPSHOT_SERIALS} serials"
+        ));
+    }
+    Ok((start, end))
+}
+
+/// Prints the written paths, or the error, and gives the exit code.
+fn report(result: Result<Vec<String>, String>) -> ExitCode {
+    match result {
+        Ok(lines) => {
+            let mut out = std::io::stdout().lock();
+            let written = lines.iter().all(|line| writeln!(out, "{line}").is_ok());
+            if written {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(error) => {
+            // The process ends next, so a failed write has nowhere to go.
+            let _ignored: std::io::Result<()> = writeln!(std::io::stderr(), "error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
-    use super::run;
+    use super::parse_range;
 
     #[test]
-    fn run_finishes() {
-        run();
+    fn ranges_parse_and_reject_bad_input() {
+        assert_eq!(parse_range("0..6"), Ok((0, 6)), "a plain range parses");
+        assert!(parse_range("6..6").is_err(), "an empty range fails");
+        assert!(parse_range("a..b").is_err(), "letters fail");
+        assert!(parse_range("7").is_err(), "a range needs ..");
+        assert!(parse_range("0..100000").is_err(), "a huge range fails");
     }
 }

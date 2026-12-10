@@ -7,9 +7,8 @@ require_group = true
 # Tests follow the same rules, so a test cannot make a dependency cycle.
 check_dev = true
 layer_dev = true
-# No module crate exists yet. Set it to false with the first module that has
-# an adapters crate, so a glob that matches nothing is an error.
-allow_unknown_names = true
+# A glob that matches no crate is an error.
+allow_unknown_names = false
 
 # ---------------------------------------------------------------- kinds
 # The folder sets the kind, not the crate name, so a business name such as

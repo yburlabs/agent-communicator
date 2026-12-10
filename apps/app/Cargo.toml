@@ -6,5 +6,25 @@ rust-version.workspace = true
 description = "The composition root: builds the adapters and runs the product"
 publish.workspace = true
 
+# The bundle runs this name: CFBundleExecutable in Info.plist.
+[[bin]]
+name = "agent-communicator"
+path = "src/main.rs"
+
+# AppKit runs only on the main thread, and libtest runs each test on its own
+# thread. libtest-mimic with one thread runs the tests on the main thread.
+[[test]]
+harness = false
+name = "it"
+path = "tests/it/main.rs"
+
+[dependencies]
+button-look = { path = "../../crates/button-look/core", version = "0.0.0" }
+button-look-adapters = { path = "../../crates/button-look/adapters", version = "0.0.0" }
+button-look-contract = { path = "../../crates/button-look/contract", version = "0.0.0" }
+
+[dev-dependencies]
+libtest-mimic = "0.8.2"
+
 [lints]
 workspace = true

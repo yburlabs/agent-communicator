@@ -55,6 +55,18 @@ A contract crate and a `<module>` crate are pure: they have no I/O.
   a copy of `apps/app/clippy.toml`.
 - Do not add a `build.rs`.
 
+## Unsafe code
+
+The workspace denies `unsafe_code`. A pure crate forbids it in its
+`lib.rs`, so no attribute can let it in.
+
+- Write unsafe code only in an adapters crate or an app, and only for a
+  binding with no safe API, such as an AppKit subclass.
+- Put `#![expect(unsafe_code, reason = "...")]` on each module that needs
+  it, not on the whole crate.
+- Start each `unsafe` block with a `// SAFETY:` comment. The
+  `undocumented_unsafe_blocks` lint finds a block without one.
+
 ## Add a module
 
 Create a module only with the `new-module` skill. It runs the
@@ -94,3 +106,5 @@ When you add a crate, check these rules yourself:
 - The crate name starts with the name of its module folder.
 - An adapters crate or app has its own `clippy.toml`.
 - An external I/O crate has a `deny.toml` entry.
+- A contract or `<module>` crate keeps `#![forbid(unsafe_code)]` in its
+  `lib.rs`.
