@@ -71,8 +71,7 @@ pub(crate) fn objects_of(bundle: &str) -> Vec<AudioObjectID> {
     playing_apps()
         .into_iter()
         .find(|app| app.bundle == bundle)
-        .map(|app| app.objects)
-        .unwrap_or_default()
+        .map_or_default(|app| app.objects)
 }
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -82,13 +81,12 @@ fn any<T: Message>(object: Retained<T>) -> Retained<AnyObject> {
     unsafe { Retained::cast_unchecked(object) }
 }
 
-fn dictionary(pairs: Vec<(&str, Retained<AnyObject>)>) -> Retained<NSDictionary<NSString, AnyObject>> {
+fn dictionary(
+    pairs: Vec<(&str, Retained<AnyObject>)>,
+) -> Retained<NSDictionary<NSString, AnyObject>> {
     let keys: Vec<Retained<NSString>> = pairs.iter().map(|(k, _)| NSString::from_str(k)).collect();
     let values: Vec<Retained<AnyObject>> = pairs.into_iter().map(|(_, v)| v).collect();
-    NSDictionary::from_retained_objects(
-        &keys.iter().map(|k| &**k).collect::<Vec<_>>(),
-        &values,
-    )
+    NSDictionary::from_retained_objects(&keys.iter().map(|k| &**k).collect::<Vec<_>>(), &values)
 }
 
 /// A tap on some processes, with its aggregate device. Dropping it destroys both.
@@ -96,14 +94,19 @@ fn dictionary(pairs: Vec<(&str, Retained<AnyObject>)>) -> Retained<NSDictionary<
 pub(crate) struct ProcessTap {
     tap: AudioObjectID,
     aggregate: AudioObjectID,
-    /// The uid of the aggregate device, which is also its `cpal` device id.
-    pub uid: String,
+    uid: String,
 }
 
 impl ProcessTap {
+    /// The uid of the aggregate device, which is also its `cpal` device id.
+    pub(crate) fn uid(&self) -> &str {
+        &self.uid
+    }
+
     /// Tap the sound of the process `objects`. The sound still plays.
     pub(crate) fn open(objects: &[AudioObjectID]) -> Result<Self, String> {
-        let numbers: Vec<Retained<NSNumber>> = objects.iter().map(|o| NSNumber::new_u32(*o)).collect();
+        let numbers: Vec<Retained<NSNumber>> =
+            objects.iter().map(|o| NSNumber::new_u32(*o)).collect();
         let processes = NSArray::from_retained_slice(&numbers);
         let instance = COUNTER.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
@@ -114,7 +117,9 @@ impl ProcessTap {
                 CATapDescription::alloc(),
                 &processes,
             );
-            description.setName(&NSString::from_str(&format!("agent-communicator tap {pid}.{instance}")));
+            description.setName(&NSString::from_str(&format!(
+                "agent-communicator tap {pid}.{instance}"
+            )));
             description.setPrivate(true);
             description.setMuteBehavior(CATapMuteBehavior::Unmuted);
             let mut tap: AudioObjectID = 0;
@@ -129,14 +134,32 @@ impl ProcessTap {
         let uid = format!("com.yburlabs.agent-communicator.tap.{pid}.{instance}");
         let sub_tap = dictionary(vec![
             (to_str(kAudioSubTapUIDKey), any(tap_uid)),
-            (to_str(kAudioSubTapDriftCompensationKey), any(NSNumber::new_bool(true))),
+            (
+                to_str(kAudioSubTapDriftCompensationKey),
+                any(NSNumber::new_bool(true)),
+            ),
         ]);
         let properties = dictionary(vec![
-            (to_str(kAudioAggregateDeviceNameKey), any(NSString::from_str("agent-communicator tap"))),
-            (to_str(kAudioAggregateDeviceUIDKey), any(NSString::from_str(&uid))),
-            (to_str(kAudioAggregateDeviceTapListKey), any(NSArray::from_retained_slice(&[sub_tap]))),
-            (to_str(kAudioAggregateDeviceTapAutoStartKey), any(NSNumber::new_bool(true))),
-            (to_str(kAudioAggregateDeviceIsPrivateKey), any(NSNumber::new_bool(true))),
+            (
+                to_str(kAudioAggregateDeviceNameKey),
+                any(NSString::from_str("agent-communicator tap")),
+            ),
+            (
+                to_str(kAudioAggregateDeviceUIDKey),
+                any(NSString::from_str(&uid)),
+            ),
+            (
+                to_str(kAudioAggregateDeviceTapListKey),
+                any(NSArray::from_retained_slice(&[sub_tap])),
+            ),
+            (
+                to_str(kAudioAggregateDeviceTapAutoStartKey),
+                any(NSNumber::new_bool(true)),
+            ),
+            (
+                to_str(kAudioAggregateDeviceIsPrivateKey),
+                any(NSNumber::new_bool(true)),
+            ),
         ]);
         let mut aggregate: AudioObjectID = 0;
         // SAFETY: an `NSDictionary` is toll-free bridged to `CFDictionary`, and
@@ -150,7 +173,11 @@ impl ProcessTap {
             unsafe { AudioHardwareDestroyProcessTap(tap) };
             return Err(format!("aggregate device failed with status {status}"));
         }
-        Ok(Self { tap, aggregate, uid })
+        Ok(Self {
+            tap,
+            aggregate,
+            uid,
+        })
     }
 }
 
@@ -175,6 +202,11 @@ mod tests {
     #[test]
     fn the_list_of_playing_apps_does_not_fail() {
         // CI plays nothing. The call must not crash, and a bundle is never empty.
-        assert!(playing_apps().iter().all(|a| !a.bundle.is_empty() && !a.objects.is_empty()), "apps");
+        assert!(
+            playing_apps()
+                .iter()
+                .all(|a| !a.bundle.is_empty() && !a.objects.is_empty()),
+            "apps"
+        );
     }
 }

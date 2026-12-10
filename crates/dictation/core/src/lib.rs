@@ -380,9 +380,11 @@ mod tests {
 
 use dictation_contract::{ChannelInfo, Transport};
 
-/// The app that owns an audio process. A browser or an Electron app plays
-/// sound from helper processes with ids such as `com.google.Chrome.helper.Renderer`.
-/// This gives the id of the app itself, so all its helpers share one channel.
+/// The app that owns an audio process.
+///
+/// A browser or an Electron app plays sound from helper processes with ids
+/// such as `com.google.Chrome.helper.Renderer`. This gives the id of the app
+/// itself, so all its helpers share one channel.
 #[must_use]
 pub fn app_of(bundle: &str) -> &str {
     bundle
@@ -414,8 +416,16 @@ mod wanted_tests {
 
     #[test]
     fn helpers_share_the_channel_of_their_app() {
-        assert_eq!(app_of("com.google.Chrome.helper.Renderer"), "com.google.Chrome", "chrome");
-        assert_eq!(app_of("com.tinyspeck.slackmacgap.helper"), "com.tinyspeck.slackmacgap", "slack");
+        assert_eq!(
+            app_of("com.google.Chrome.helper.Renderer"),
+            "com.google.Chrome",
+            "chrome"
+        );
+        assert_eq!(
+            app_of("com.tinyspeck.slackmacgap.helper"),
+            "com.tinyspeck.slackmacgap",
+            "slack"
+        );
         assert_eq!(app_of("com.apple.Music"), "com.apple.Music", "plain app");
         assert_eq!(app_of(".helper"), ".helper", "nothing before");
     }

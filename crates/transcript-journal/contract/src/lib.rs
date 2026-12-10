@@ -17,7 +17,7 @@ pub struct Utterance {
     pub seq: i64,
     /// The run of dictation that this utterance belongs to.
     pub session_id: String,
-    /// Where the sound came from: `input:<device uid>` or `output:system`.
+    /// Where the sound came from: `input:<device uid>` or `output:<bundle id>`.
     pub channel: String,
     /// When the utterance starts, in milliseconds since the Unix epoch.
     pub started_at_ms: i64,
@@ -36,7 +36,7 @@ pub struct Utterance {
 pub struct NewUtterance {
     /// The run of dictation that this utterance belongs to.
     pub session_id: String,
-    /// Where the sound came from: `input:<device uid>` or `output:system`.
+    /// Where the sound came from: `input:<device uid>` or `output:<bundle id>`.
     pub channel: String,
     /// When the utterance starts, in milliseconds since the Unix epoch.
     pub started_at_ms: i64,
