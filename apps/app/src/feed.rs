@@ -16,6 +16,8 @@ use voice_notes::ValidatedNotes;
 use voice_notes_adapters::SqliteNotes;
 use voice_notes_contract::Notes;
 
+use speech_out_contract::Speaker;
+
 use crate::looks;
 use crate::notes_agent::NoteAgent;
 
@@ -41,7 +43,12 @@ fn open_store(data_dir: &Path) -> Result<NotesFeed, String> {
 
 /// Builds the feed and connects it to `button`. Without the notes file the
 /// button still works, so a failure only logs.
-pub(crate) fn wire(button: &FloatingButton, data_dir: &Path, agent: Option<Rc<NoteAgent>>) {
+pub(crate) fn wire(
+    button: &FloatingButton,
+    data_dir: &Path,
+    agent: Option<Rc<NoteAgent>>,
+    speaker: Option<Arc<dyn Speaker>>,
+) {
     let store = match open_store(data_dir) {
         Ok(store) => store,
         Err(error) => {
@@ -66,8 +73,8 @@ pub(crate) fn wire(button: &FloatingButton, data_dir: &Path, agent: Option<Rc<No
                     .is_some_and(|agent| agent.status().1.enabled())
             }),
             remember_size: true,
-            // The offline voice comes in its own module; until then the feed shows no play button.
-            speaker: None,
+            // None outside a bundle with the voices: the feed shows no play button.
+            speaker,
         },
     ));
     panel.set_button(button.frame());

@@ -1,4 +1,17 @@
 //! The I/O of the `speech-out` module.
 //!
-//! This crate implements the traits of `speech-out` with real files,
-//! network, time and the environment.
+//! This crate implements the [`speech_out_contract::Speaker`] port. A speech
+//! worker process makes the sound, with no network and no files, and the
+//! speaker plays it. The bytes between them are in [`framing`] and do not
+//! name an engine, so a new engine is a new worker with no change here.
+
+mod catalog;
+pub mod framing;
+mod playback;
+mod resample;
+mod serve;
+mod speaker;
+
+pub use catalog::{VoiceSource, load_voices, parse_voices};
+pub use serve::{VoiceHost, serve};
+pub use speaker::{ProcessSpeaker, SpeakerConfig};

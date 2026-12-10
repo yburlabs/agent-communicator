@@ -122,7 +122,7 @@ impl Memo for TaskNotes {
 }
 
 /// The commands for the app `app_id`. Without them the button still works, so a failure only logs.
-pub(crate) fn for_app(app_id: &str) -> Option<Commands> {
+pub(crate) fn for_app(app_id: &str, speaker: Option<Arc<dyn Speaker>>) -> Option<Commands> {
     let built = crate::voice::Locations::bundle(app_id).and_then(|places| {
         let file = places.data_dir.join("transcripts.sqlite");
         std::fs::create_dir_all(&places.data_dir).map_err(|e| e.to_string())?;
@@ -130,7 +130,7 @@ pub(crate) fn for_app(app_id: &str) -> Option<Commands> {
             Arc::new(SqliteJournal::open(&file).map_err(|e| e.to_string())?);
         let store: Arc<dyn Notes> = Arc::new(SqliteNotes::open(&file).map_err(|e| e.to_string())?);
         let notes: Arc<dyn Notes> = Arc::new(ValidatedNotes::new(store, Arc::clone(&journal)));
-        open(&places.data_dir, notes, journal, None)
+        open(&places.data_dir, notes, journal, speaker)
     });
     match built {
         Ok(commands) => Some(commands),
@@ -141,7 +141,7 @@ pub(crate) fn for_app(app_id: &str) -> Option<Commands> {
     }
 }
 
-/// Builds the commands on the data folder. `speaker` is `None` until the speech engine lands.
+/// Builds the commands on the data folder. `speaker` is `None` without a voice: the commands then only show.
 ///
 /// # Errors
 ///

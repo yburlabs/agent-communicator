@@ -7,5 +7,16 @@ description = "The I/O of the speech-out module: trait implementations"
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+cpal = "0.18.2"
+rtrb = "0.4.1"
+serde = { version = "1.0.230", features = ["derive"] }
+speech-out = { path = "../core", version = "0.1.0" }
+speech-out-contract = { path = "../contract", version = "0.1.0" }
+toml = "1.2.3"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
 [lints]
 workspace = true

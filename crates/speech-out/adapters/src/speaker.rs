@@ -1,0 +1,472 @@
+//! The speaker: it runs the speech worker and plays what the worker makes.
+//!
+//! One supervisor thread owns all the state, so the methods of the
+//! [`Speaker`] only send it a message and return at once. The worker starts
+//! at the first speech and stops after it has been idle for a while, because
+//! the voices take a few hundred megabytes of memory.
+
+use std::collections::HashSet;
+use std::io::{BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use speech_out::{language_base, voice_for};
+use speech_out_contract::{Speaker, SpeechError, SpeechEvent, SpeechHandler};
+
+use crate::catalog::VoiceSource;
+use crate::framing::{Reply, Request, VoiceFiles, read_reply, write_request};
+use crate::playback::{Command as Play, Playback};
+
+/// How long the worker stays after the last speech.
+const IDLE: Duration = Duration::from_secs(60);
+
+/// What the speaker needs to start.
+#[derive(Clone, Debug)]
+pub struct SpeakerConfig {
+    /// The speech worker executable.
+    pub worker: PathBuf,
+    /// The ONNX Runtime library, which the worker loads.
+    pub runtime: PathBuf,
+    /// The voices, in the order of choice.
+    pub voices: Vec<VoiceSource>,
+}
+
+/// Gives events to the handler of one speech, until it closes.
+struct Gate {
+    handler: Mutex<Option<SpeechHandler>>,
+}
+
+impl Gate {
+    fn emit(&self, event: SpeechEvent) {
+        if let Some(handler) = self
+            .handler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            handler(event);
+        }
+    }
+
+    /// No call to the handler starts after this returns, and none runs.
+    fn close(&self) {
+        drop(
+            self.handler
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
+    }
+}
+
+enum Message {
+    Speak {
+        id: u64,
+        language: String,
+        text: String,
+        gate: Arc<Gate>,
+    },
+    Stop,
+    /// A reply of the worker with the number of the worker that wrote it.
+    Reply(u64, Reply),
+    /// The worker closed its output.
+    WorkerGone(u64),
+    /// The playback of a speech is over.
+    Played(u64),
+    Shutdown,
+}
+
+struct Worker {
+    number: u64,
+    /// The languages whose voice the worker holds.
+    loaded: HashSet<String>,
+    child: Child,
+    stdin: ChildStdin,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    fn stop(mut self) {
+        // Closing the pipe ends the worker; a kill covers a worker that hangs.
+        drop(self.stdin);
+        drop(self.child.kill());
+        drop(self.child.wait());
+        if let Some(reader) = self.reader.take() {
+            drop(reader.join());
+        }
+    }
+}
+
+struct Current {
+    id: u64,
+    gate: Arc<Gate>,
+    playback: Option<Playback>,
+}
+
+struct Supervisor {
+    config: SpeakerConfig,
+    inbox: mpsc::Sender<Message>,
+    worker: Option<Worker>,
+    workers: u64,
+    current: Option<Current>,
+    last_used: Instant,
+}
+
+impl Supervisor {
+    fn spawn_worker(&mut self) -> Result<(), SpeechError> {
+        let fail = |e: &dyn std::fmt::Display| SpeechError::Failed(e.to_string());
+        let mut child = Command::new(&self.config.worker)
+            .arg(&self.config.runtime)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| fail(&e))?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            drop(child.kill());
+            return Err(SpeechError::Failed("the worker has no pipes".to_owned()));
+        };
+        self.workers += 1;
+        let number = self.workers;
+        let inbox = self.inbox.clone();
+        let reader = thread::Builder::new()
+            .name("speech-worker-replies".to_owned())
+            .spawn(move || {
+                let mut stdout = BufReader::new(stdout);
+                while let Ok(reply) = read_reply(&mut stdout) {
+                    if inbox.send(Message::Reply(number, reply)).is_err() {
+                        return;
+                    }
+                }
+                // The supervisor may be gone already.
+                let sent: Result<(), _> = inbox.send(Message::WorkerGone(number));
+                drop(sent);
+            })
+            .map_err(|e| fail(&e))?;
+        self.worker = Some(Worker {
+            number,
+            loaded: HashSet::new(),
+            child,
+            stdin,
+            reader: Some(reader),
+        });
+        Ok(())
+    }
+
+    fn send_request(&mut self, request: &Request) -> Result<(), SpeechError> {
+        let worker = self
+            .worker
+            .as_mut()
+            .ok_or_else(|| SpeechError::Failed("no worker".to_owned()))?;
+        write_request(&mut worker.stdin, request)
+            .and_then(|()| worker.stdin.flush())
+            .map_err(|e| SpeechError::Failed(e.to_string()))
+    }
+
+    /// Send the voice for `language` to the worker, once. A voice that no
+    /// speech needs stays out of the memory of the worker.
+    fn ensure_voice(&mut self, language: &str) -> Result<(), SpeechError> {
+        let loaded = self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.loaded.contains(language));
+        if loaded {
+            return Ok(());
+        }
+        let source = self
+            .config
+            .voices
+            .iter()
+            .find(|source| source.voice.language == language)
+            .ok_or(SpeechError::NotAvailable)?;
+        let fail = |e: &dyn std::fmt::Display| SpeechError::Failed(e.to_string());
+        let voice = VoiceFiles {
+            language: language.to_owned(),
+            config: std::fs::read(&source.config).map_err(|e| fail(&e))?,
+            model: std::fs::read(&source.model).map_err(|e| fail(&e))?,
+        };
+        self.send_request(&Request::Load(voice))?;
+        if let Some(worker) = self.worker.as_mut() {
+            worker.loaded.insert(language.to_owned());
+        }
+        Ok(())
+    }
+
+    fn cancel(&mut self) {
+        if self.current.take().is_some() {
+            // A dead worker has nothing to cancel.
+            let sent: Result<(), SpeechError> = self.send_request(&Request::Cancel);
+            drop(sent);
+        }
+    }
+
+    fn fail_current(&mut self, reason: &str) {
+        if let Some(current) = self.current.take() {
+            current.gate.emit(SpeechEvent::Failed(reason.to_owned()));
+            current.gate.close();
+        }
+    }
+
+    fn speak(&mut self, id: u64, language: &str, text: &str, gate: &Arc<Gate>) {
+        self.cancel();
+        self.last_used = Instant::now();
+        let started = if self.worker.is_none() {
+            self.spawn_worker()
+        } else {
+            Ok(())
+        };
+        if let Err(error) = started.and_then(|()| self.ensure_voice(language)) {
+            gate.emit(SpeechEvent::Failed(error.to_string()));
+            return;
+        }
+        let inbox = self.inbox.clone();
+        let events = Arc::clone(gate);
+        let playback = Playback::start(
+            move |event| events.emit(event),
+            move || {
+                // The supervisor may be gone already.
+                let sent: Result<(), _> = inbox.send(Message::Played(id));
+                drop(sent);
+            },
+        );
+        match playback {
+            Ok(playback) => {
+                self.current = Some(Current {
+                    id,
+                    gate: Arc::clone(gate),
+                    playback: Some(playback),
+                });
+                let request = Request::Speak {
+                    id,
+                    language: language.to_owned(),
+                    text: text.to_owned(),
+                };
+                if let Err(error) = self.send_request(&request) {
+                    self.fail_current(&error.to_string());
+                    self.drop_worker();
+                }
+            }
+            Err(error) => gate.emit(SpeechEvent::Failed(error.to_string())),
+        }
+    }
+
+    fn reply(&mut self, number: u64, reply: Reply) {
+        if self.worker.as_ref().is_none_or(|w| w.number != number) {
+            return;
+        }
+        match reply {
+            Reply::Ready => {}
+            Reply::Failed(reason) => {
+                self.fail_current(&reason);
+                // A worker that failed to load has no voices, so it is no use.
+                self.drop_worker();
+            }
+            Reply::Sentence { id, index, count } => self.play(
+                id,
+                Play::Sentence {
+                    index: usize::try_from(index).unwrap_or(usize::MAX),
+                    count: usize::try_from(count).unwrap_or(usize::MAX),
+                },
+            ),
+            Reply::Audio { id, rate, samples } => self.play(id, Play::Audio { rate, samples }),
+            Reply::Done { id } => {
+                self.last_used = Instant::now();
+                self.play(id, Play::End);
+            }
+        }
+    }
+
+    fn play(&self, id: u64, command: Play) {
+        if let Some(current) = self.current.as_ref().filter(|c| c.id == id)
+            && let Some(playback) = current.playback.as_ref()
+        {
+            playback.send(command);
+        }
+    }
+
+    fn drop_worker(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            worker.stop();
+        }
+    }
+
+    fn handle(&mut self, message: Message) -> bool {
+        match message {
+            Message::Speak {
+                id,
+                language,
+                text,
+                gate,
+            } => self.speak(id, &language, &text, &gate),
+            Message::Stop => self.cancel(),
+            Message::Reply(number, reply) => self.reply(number, reply),
+            Message::WorkerGone(number) => {
+                if self.worker.as_ref().is_some_and(|w| w.number == number) {
+                    self.fail_current("the speech worker stopped");
+                    self.drop_worker();
+                }
+            }
+            Message::Played(id) => {
+                if self.current.as_ref().is_some_and(|c| c.id == id) {
+                    self.current = None;
+                    self.last_used = Instant::now();
+                }
+            }
+            Message::Shutdown => return false,
+        }
+        true
+    }
+}
+
+fn supervise(
+    config: SpeakerConfig,
+    inbox: mpsc::Sender<Message>,
+    messages: &mpsc::Receiver<Message>,
+) {
+    let mut supervisor = Supervisor {
+        config,
+        inbox,
+        worker: None,
+        workers: 0,
+        current: None,
+        last_used: Instant::now(),
+    };
+    loop {
+        match messages.recv_timeout(Duration::from_secs(5)) {
+            Ok(message) => {
+                if !supervisor.handle(message) {
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if supervisor.current.is_none() && supervisor.last_used.elapsed() > IDLE {
+                    supervisor.drop_worker();
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    supervisor.current = None;
+    supervisor.drop_worker();
+}
+
+/// A [`Speaker`] that runs the speech worker as a process and plays through
+/// the default sound output.
+pub struct ProcessSpeaker {
+    voices: Vec<speech_out::Voice>,
+    inbox: mpsc::Sender<Message>,
+    next_id: AtomicU64,
+    /// The gate of the speech that runs, so `stop` can close it at once.
+    gate: Mutex<Option<Arc<Gate>>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl std::fmt::Debug for ProcessSpeaker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProcessSpeaker")
+    }
+}
+
+impl ProcessSpeaker {
+    /// A speaker for `config`. Nothing runs until the first speech.
+    ///
+    /// # Errors
+    ///
+    /// Returns a text if the supervisor thread cannot start.
+    pub fn new(config: SpeakerConfig) -> Result<Self, String> {
+        let voices = config.voices.iter().map(|v| v.voice.clone()).collect();
+        let (inbox, messages) = mpsc::channel();
+        let own = inbox.clone();
+        let thread = thread::Builder::new()
+            .name("speech-supervisor".to_owned())
+            .spawn(move || supervise(config, own, &messages))
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            voices,
+            inbox,
+            next_id: AtomicU64::new(1),
+            gate: Mutex::new(None),
+            thread: Mutex::new(Some(thread)),
+        })
+    }
+
+    fn close_gate(&self) {
+        let gate = self
+            .gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(gate) = gate {
+            gate.close();
+        }
+    }
+}
+
+impl Speaker for ProcessSpeaker {
+    fn speak(&self, text: &str, language: &str, events: SpeechHandler) -> Result<(), SpeechError> {
+        let wanted = language_base(language);
+        if voice_for(&self.voices, &wanted).is_none() {
+            return Err(SpeechError::NotAvailable);
+        }
+        self.close_gate();
+        let gate = Arc::new(Gate {
+            handler: Mutex::new(Some(events)),
+        });
+        *self.gate.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&gate));
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.inbox
+            .send(Message::Speak {
+                id,
+                language: wanted,
+                text: text.to_owned(),
+                gate,
+            })
+            .map_err(|_e| SpeechError::Failed("the speaker is closed".to_owned()))
+    }
+
+    fn stop(&self) {
+        self.close_gate();
+        // A closed inbox means the speaker is gone, and nothing plays.
+        let sent: Result<(), _> = self.inbox.send(Message::Stop);
+        drop(sent);
+    }
+}
+
+impl Drop for ProcessSpeaker {
+    fn drop(&mut self) {
+        self.close_gate();
+        let sent: Result<(), _> = self.inbox.send(Message::Shutdown);
+        drop(sent);
+        let thread = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(thread) = thread {
+            // A panic in the supervisor is its own end.
+            drop(thread.join());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_language_with_no_voice_is_not_available() {
+        let speaker = ProcessSpeaker::new(SpeakerConfig {
+            worker: PathBuf::from("/nonexistent"),
+            runtime: PathBuf::from("/nonexistent"),
+            voices: Vec::new(),
+        })
+        .unwrap();
+        let result = speaker.speak("Привет.", "ru", Box::new(|_| {}));
+        assert_eq!(result, Err(SpeechError::NotAvailable));
+    }
+}

@@ -26,3 +26,67 @@ file = "models/silero_vad.onnx.gz"
 sha256 = "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
 size = 1936861
 license = "MIT"
+
+# The voices that read notes aloud (speech-out). An entry with `url` downloads
+# from that URL; the app reads the basename of `file`. A voice is a `voice`
+# entry and a `voice-config` entry with the same `voice`. The order is the
+# choice when two voices speak one language. The CC BY 4.0 attribution for
+# hifi_tts_92 is in Contents/Resources/CREDITS.md. A voice file has no license
+# of its own: `license` is that of the training data, walked along the
+# fine-tune chain as Piper's docs/LICENSING.md says. To swap a voice or its
+# engine, change these entries and the worker.
+
+[[model]]
+engine = "piper"
+role = "voice"
+voice = "ru_RU-dmitri-medium"
+language = "ru"
+url = "https://huggingface.co/rhasspy/piper-voices/resolve/3aa81dc90fa03bbac332095ba85e1f705d495d13/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx"
+file = "ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx"
+sha256 = "9ed9941bac7373f2ec1be36627e0e71a349a59ca5522d4363fd50701db05193a"
+size = 63221984
+license = "CC0-1.0 (data), base hifi_tts_92 CC-BY-4.0"
+
+[[model]]
+engine = "piper"
+role = "voice-config"
+voice = "ru_RU-dmitri-medium"
+url = "https://huggingface.co/rhasspy/piper-voices/resolve/3aa81dc90fa03bbac332095ba85e1f705d495d13/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx.json"
+file = "ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx.json"
+sha256 = "c3741c9c1558fc38e902fd80d39155c32a7d019d7d17e3a43eac66b7bd3fbe09"
+size = 6197
+license = "CC0-1.0 (data), base hifi_tts_92 CC-BY-4.0"
+
+[[model]]
+engine = "piper"
+role = "voice"
+voice = "en_US-joe-medium"
+language = "en"
+url = "https://huggingface.co/rhasspy/piper-voices/resolve/3aa81dc90fa03bbac332095ba85e1f705d495d13/en/en_US/joe/medium/en_US-joe-medium.onnx"
+file = "en/en_US/joe/medium/en_US-joe-medium.onnx"
+sha256 = "abf4b998e34045cbd00eaf050de2de620f81ded6eb8b85a24b022a1c2b3f08d2"
+size = 63221984
+license = "CC0-1.0 (data), base rdh CC0-1.0"
+
+[[model]]
+engine = "piper"
+role = "voice-config"
+voice = "en_US-joe-medium"
+url = "https://huggingface.co/rhasspy/piper-voices/resolve/3aa81dc90fa03bbac332095ba85e1f705d495d13/en/en_US/joe/medium/en_US-joe-medium.onnx.json"
+file = "en/en_US/joe/medium/en_US-joe-medium.onnx.json"
+sha256 = "9b91a652090ffa8a49e36569afa9acc8ead2b3a22a950e8e6ca11914f3e85d56"
+size = 6284
+license = "CC0-1.0 (data), base rdh CC0-1.0"
+
+# ONNX Runtime, the library that the speech worker loads (load-dynamic). It is
+# the Microsoft archive, pinned by sha256. models:fetch unpacks `member` to
+# target/runtime/. app:bundle copies it to Contents/Frameworks and signs it.
+[[model]]
+engine = "onnxruntime"
+role = "runtime"
+url = "https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-osx-arm64-1.32.0.tgz"
+file = "onnxruntime-osx-arm64-1.32.0.tgz"
+member = "onnxruntime-osx-arm64-1.32.0/lib/libonnxruntime.1.32.0.dylib"
+sha256 = "8ddca23f532b9d4fbb279ba9b08dab6c0ac94fdc9aec2eb44a1db7049216c043"
+size = 38721388
+license = "MIT"
