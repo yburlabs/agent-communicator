@@ -1,0 +1,247 @@
+//! Live audio from the Mac: an input device, or everything that the Mac plays.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{DeviceId, ErrorKind, SampleFormat, Stream, StreamConfig};
+use dictation_contract::{AudioSink, AudioSource, Channel, DictationError};
+use rtrb::RingBuffer;
+
+use crate::microphone;
+use crate::resample::{Downsampler, downmix};
+
+/// How much audio the ring buffer holds between the device callback and the worker thread.
+const BUFFER_SECONDS: u32 = 2;
+/// How long the worker thread sleeps when the ring buffer is empty.
+const IDLE_SLEEP: Duration = Duration::from_millis(5);
+
+/// The channels that exist now: every input device, and the system output.
+#[must_use]
+pub fn available_channels() -> Vec<Channel> {
+    let host = cpal::default_host();
+    let mut channels: Vec<Channel> = host
+        .input_devices()
+        .into_iter()
+        .flatten()
+        .filter_map(|device| device.id().ok())
+        .map(|id| Channel::Input {
+            device: id.to_string(),
+        })
+        .collect();
+    if host.default_output_device().is_some() {
+        channels.push(Channel::SystemOutput);
+    }
+    channels
+}
+
+fn find_device(channel: &Channel) -> Result<cpal::Device, DictationError> {
+    let host = cpal::default_host();
+    let found = match channel {
+        Channel::Input { device } => {
+            let id: DeviceId = device
+                .parse()
+                .map_err(|e| DictationError::Unavailable(format!("device id {device}: {e}")))?;
+            host.device_by_id(&id)
+        }
+        Channel::SystemOutput => host.default_output_device(),
+    };
+    found.ok_or_else(|| DictationError::Unavailable(format!("no device for {}", channel.id())))
+}
+
+fn map_error(error: &cpal::Error) -> DictationError {
+    if error.kind() == ErrorKind::PermissionDenied {
+        DictationError::PermissionDenied
+    } else {
+        DictationError::Unavailable(error.to_string())
+    }
+}
+
+/// A running capture. Dropping it stops the stream and the thread.
+struct Running {
+    stream: Stream,
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+/// An [`AudioSource`] for one [`Channel`].
+///
+/// For `Channel::SystemOutput` the stream is a loopback of the default output
+/// device (a Core Audio tap, macOS 14.6 and later), so the app needs the
+/// `NSAudioCaptureUsageDescription` permission.
+#[derive(Debug)]
+pub struct CpalAudioSource {
+    channel: Channel,
+    running: Option<RunningHandle>,
+}
+
+/// `Running` holds a `cpal::Stream`, which is not `Debug`.
+struct RunningHandle(Running);
+
+impl std::fmt::Debug for RunningHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Running")
+    }
+}
+
+impl CpalAudioSource {
+    /// A source for `channel`. Nothing runs until `start`.
+    #[must_use]
+    pub const fn new(channel: Channel) -> Self {
+        Self {
+            channel,
+            running: None,
+        }
+    }
+}
+
+/// The worker thread: it takes the audio from the ring buffer, converts it to
+/// 16 kHz and gives it to the sink, until `stopped` is set.
+fn run_capture(
+    rate: u32,
+    mut consumer: rtrb::Consumer<f32>,
+    stopped: &AtomicBool,
+    mut sink: AudioSink,
+    ready: &mpsc::Sender<Result<(), DictationError>>,
+) {
+    // The converter objects are not Send, so this thread makes and keeps them.
+    let mut downsampler = match Downsampler::new(rate) {
+        Ok(downsampler) => downsampler,
+        Err(error) => {
+            // The caller may be gone, and then nobody needs the error.
+            if ready.send(Err(error)).is_err() {
+                return;
+            }
+            return;
+        }
+    };
+    if ready.send(Ok(())).is_err() {
+        return;
+    }
+    let mut block = Vec::new();
+    while !stopped.load(Ordering::Acquire) {
+        block.clear();
+        while let Ok(sample) = consumer.pop() {
+            block.push(sample);
+        }
+        if block.is_empty() {
+            thread::sleep(IDLE_SLEEP);
+        } else if downsampler
+            .push(&block, &mut |frames| sink(frames))
+            .is_err()
+        {
+            break;
+        }
+    }
+}
+
+impl AudioSource for CpalAudioSource {
+    /// Start the stream. For an input device this asks for the microphone
+    /// permission first and blocks until the user answers.
+    fn start(&mut self, sink: AudioSink) -> Result<(), DictationError> {
+        self.stop();
+        // Find the device first: an unknown device must fail before the system asks the user.
+        let device = find_device(&self.channel)?;
+        if matches!(self.channel, Channel::Input { .. }) {
+            microphone::ensure_access()?;
+        }
+        let supported = match self.channel {
+            Channel::Input { .. } => device.default_input_config(),
+            Channel::SystemOutput => device.default_output_config(),
+        }
+        .map_err(|e| map_error(&e))?;
+        if supported.sample_format() != SampleFormat::F32 {
+            return Err(DictationError::Unavailable(format!(
+                "sample format {}",
+                supported.sample_format()
+            )));
+        }
+        let config: StreamConfig = supported.into();
+        let channels = config.channels;
+        let rate = config.sample_rate;
+        let capacity = usize::try_from(rate.saturating_mul(BUFFER_SECONDS))
+            .map_err(|e| DictationError::Failed(e.to_string()))?;
+        let (mut producer, consumer) = RingBuffer::<f32>::new(capacity);
+        let mut mono = Vec::new();
+        let stream = device
+            .build_input_stream(
+                config,
+                move |data: &[f32], _| {
+                    downmix(data, channels, &mut mono);
+                    // A full buffer means the worker is behind: drop the newest audio.
+                    for sample in &mono {
+                        if producer.push(*sample).is_err() {
+                            break;
+                        }
+                    }
+                },
+                |_| {},
+                None,
+            )
+            .map_err(|e| map_error(&e))?;
+
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let thread = thread::Builder::new()
+            .name("dictation-capture".to_owned())
+            .spawn(move || run_capture(rate, consumer, &stopped, sink, &ready_tx))
+            .map_err(|e| DictationError::Failed(e.to_string()))?;
+        ready_rx
+            .recv()
+            .map_err(|e| DictationError::Failed(e.to_string()))
+            .and_then(|started| started)
+            .inspect_err(|_| stop.store(true, Ordering::Release))?;
+        stream.play().map_err(|e| map_error(&e))?;
+        self.running = Some(RunningHandle(Running {
+            stream,
+            stop,
+            thread,
+        }));
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        if let Some(RunningHandle(running)) = self.running.take() {
+            drop(running.stream);
+            running.stop.store(true, Ordering::Release);
+            // The thread ends after its current block, so a panic in it is its own end.
+            drop(running.thread.join());
+        }
+    }
+}
+
+impl Drop for CpalAudioSource {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_device_is_unavailable() {
+        let mut source = CpalAudioSource::new(Channel::Input {
+            device: "not-a-device".to_owned(),
+        });
+        // The lookup fails before the microphone check, so the test never asks for permission.
+        assert!(source.start(Box::new(|_| {})).is_err(), "no such device");
+        source.stop();
+    }
+
+    #[test]
+    fn the_list_of_channels_does_not_fail_without_devices() {
+        // CI has no sound card, so the list may be empty. It must not panic.
+        let channels = available_channels();
+        assert!(
+            channels
+                .iter()
+                .all(|c| Channel::parse(&c.id()).as_ref() == Some(c)),
+            "ids parse"
+        );
+    }
+}

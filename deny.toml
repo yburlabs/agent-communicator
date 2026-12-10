@@ -1,6 +1,11 @@
 # cargo-deny policy for every crate in this repository.
 # check:deny runs with -D warnings, so a warning also fails.
 
+[graph]
+# The product runs on macOS only. cpal also pulls Android and Windows crates,
+# and those add second versions of jni-sys, syn and thiserror that no build uses.
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+
 [advisories]
 # Fail on a vulnerable, unmaintained or yanked crate (RustSec database).
 unmaintained = "all"
@@ -37,8 +42,10 @@ allow-wildcard-paths = true
 # button-look adapters may use them. The framework bindings also wrap each
 # other: AppKit uses Core Animation and Core Graphics.
 deny = [
-  { crate = "objc2", wrappers = ["block2", "button-look-adapters", "objc2-app-kit", "objc2-core-foundation", "objc2-core-graphics", "objc2-foundation", "objc2-quartz-core", "objc2-symbols"] },
-  { crate = "objc2-foundation", wrappers = ["button-look-adapters", "objc2-app-kit", "objc2-quartz-core", "objc2-symbols"] },
+  # The audio bindings (cpal, AVFoundation) are used only by the dictation adapters.
+  { crate = "objc2", wrappers = ["block2", "button-look-adapters", "cpal", "dictation-adapters", "dispatch2", "objc2-app-kit", "objc2-audio-toolbox", "objc2-av-foundation", "objc2-avf-audio", "objc2-core-audio", "objc2-core-audio-types", "objc2-core-foundation", "objc2-core-graphics", "objc2-foundation", "objc2-quartz-core", "objc2-symbols"] },
+  { crate = "objc2-foundation", wrappers = ["button-look-adapters", "cpal", "objc2-app-kit", "objc2-audio-toolbox", "objc2-av-foundation", "objc2-avf-audio", "objc2-core-audio", "objc2-quartz-core", "objc2-symbols"] },
+  { crate = "cpal", wrappers = ["dictation-adapters"] },
   { crate = "objc2-app-kit", wrappers = ["button-look-adapters"] },
   { crate = "objc2-core-graphics", wrappers = ["button-look-adapters", "objc2-app-kit", "objc2-quartz-core"] },
   { crate = "objc2-quartz-core", wrappers = ["button-look-adapters", "objc2-app-kit"] },
