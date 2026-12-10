@@ -19,19 +19,61 @@ use sha2::{Digest, Sha256};
 /// The file that marks a folder as unpacked in full.
 const READY: &str = ".ready";
 
-/// A pinned ZIP file of voice files.
+/// Where the files of a pack come from. Each address is pinned by a SHA-256.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// One ZIP file. It holds the folder `inner`, which becomes the pack.
+    Zip {
+        /// The address of the ZIP file.
+        url: String,
+        /// The SHA-256 of the ZIP file, in lower case hex.
+        sha256: String,
+        /// The folder inside the ZIP file that holds the files.
+        inner: String,
+    },
+    /// Single files, each in its place in the folder of the pack.
+    Files(Vec<RemoteFile>),
+}
+
+/// What to do with a downloaded file once its checksum is right.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unpack {
+    /// Keep the file as it is.
+    Keep,
+    /// Unpack a `.tar.gz` into a folder of the pack, and delete the archive.
+    Tar(String),
+    /// Unpack a ZIP file (such as a Python wheel) into a folder of the pack,
+    /// and delete the archive.
+    Zip(String),
+}
+
+/// One file of a pack that comes as single files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteFile {
+    /// What to do with the file after the download.
+    pub unpack: Unpack,
+    /// The path inside the folder of the pack, such as `speech_tokenizer/config.json`.
+    pub path: String,
+    /// The address.
+    pub url: String,
+    /// The SHA-256, in lower case hex.
+    pub sha256: String,
+    /// The size in bytes.
+    pub size: u64,
+}
+
+/// Voice files that the app downloads on request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pack {
     /// A short name for the folder, such as `vosk-ru-0.9`.
     pub id: String,
-    /// The address of the ZIP file.
-    pub url: String,
-    /// The SHA-256 of the ZIP file, in lower case hex.
-    pub sha256: String,
-    /// The size of the ZIP file in bytes.
+    /// The size of all the downloads in bytes.
     pub size: u64,
-    /// The folder inside the ZIP file that holds the files.
-    pub inner: String,
+    /// A command that runs after all files are in place, with `@folder@` for the
+    /// folder of the pack. The program is the first item. It is empty if none.
+    pub finish: Vec<String>,
+    /// Where the files come from.
+    pub source: Source,
 }
 
 /// Where a pack is.
@@ -98,8 +140,12 @@ impl Packs {
         self.root.join(&pack.id)
     }
 
+    /// Where the download writes until the files are checked.
     fn part_of(&self, pack: &Pack) -> PathBuf {
-        self.root.join(format!("{}.zip.part", pack.id))
+        match pack.source {
+            Source::Zip { .. } => self.root.join(format!("{}.zip.part", pack.id)),
+            Source::Files(_) => self.root.join(format!("{}.files", pack.id)),
+        }
     }
 
     /// The folder of the files, if the pack is ready.
@@ -117,7 +163,7 @@ impl Packs {
             .map(|job| lock(&job.phase).clone());
         match phase {
             Some(Phase::Downloading) => PackState::Downloading {
-                done: fs::metadata(self.part_of(pack)).map_or(0, |m| m.len()),
+                done: size_of(&self.part_of(pack)),
                 total: pack.size,
             },
             Some(Phase::Unpacking) => PackState::Unpacking,
@@ -174,7 +220,9 @@ impl Packs {
                 drop(running.kill());
             }
         }
-        drop(fs::remove_file(self.part_of(pack)));
+        let part = self.part_of(pack);
+        drop(fs::remove_file(&part));
+        drop(fs::remove_dir_all(&part));
     }
 
     /// Remove the files of the pack and any partial file.
@@ -198,6 +246,22 @@ struct Run {
     phase: Arc<Mutex<Phase>>,
     child: Arc<Mutex<Option<Child>>>,
     cancel: Arc<AtomicBool>,
+}
+
+/// The bytes in a file, or in all the files under a folder.
+fn size_of(path: &Path) -> u64 {
+    let Ok(meta) = fs::metadata(path) else {
+        return 0;
+    };
+    if meta.is_file() {
+        return meta.len();
+    }
+    fs::read_dir(path).map_or(0, |entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| size_of(&entry.path()))
+            .sum()
+    })
 }
 
 fn sha256_of(path: &Path) -> Result<String, String> {
@@ -227,9 +291,11 @@ impl Run {
         }
     }
 
-    fn go(&self) -> Result<(), String> {
-        let part = self.root.join(format!("{}.zip.part", self.pack.id));
-        // `-C -` goes on from a partial file that an earlier try left.
+    /// Download `url` to `part`. A partial file of an earlier try goes on.
+    fn fetch(&self, url: &str, part: &Path) -> Result<(), String> {
+        if let Some(parent) = part.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
         let curl = Command::new("/usr/bin/curl")
             .args([
                 "--fail",
@@ -240,8 +306,8 @@ impl Run {
                 "-",
                 "--output",
             ])
-            .arg(&part)
-            .arg(&self.pack.url)
+            .arg(part)
+            .arg(url)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -260,44 +326,151 @@ impl Run {
             }
         };
         self.cancelled()?;
-        if !download.success() {
-            let mut why = String::new();
-            if let Some(running) = lock(&self.child).as_mut()
-                && let Some(mut stderr) = running.stderr.take()
-            {
-                drop(stderr.read_to_string(&mut why));
-            }
-            // A partial file of a failed try stays, so the next try resumes.
-            return Err(format!("the download failed: {}", why.trim()));
+        if download.success() {
+            return Ok(());
         }
-        *lock(&self.phase) = Phase::Unpacking;
-        let found = sha256_of(&part)?;
+        let mut why = String::new();
+        if let Some(running) = lock(&self.child).as_mut()
+            && let Some(mut stderr) = running.stderr.take()
+        {
+            drop(stderr.read_to_string(&mut why));
+        }
+        // A partial file of a failed try stays, so the next try resumes.
+        Err(format!("the download failed: {}", why.trim()))
+    }
+
+    /// Check the file against its pin. A file that does not match goes away.
+    fn verify(&self, file: &Path, sha256: &str) -> Result<(), String> {
+        let found = sha256_of(file)?;
         self.cancelled()?;
-        if found != self.pack.sha256 {
-            drop(fs::remove_file(&part));
-            return Err("the file does not match its checksum".to_owned());
+        if found == sha256 {
+            return Ok(());
         }
-        let unpacked = self.root.join(format!("{}.unpacking", self.pack.id));
-        drop(fs::remove_dir_all(&unpacked));
-        let unzip = Command::new("/usr/bin/unzip")
-            .args(["-q", "-o"])
-            .arg(&part)
-            .arg("-d")
-            .arg(&unpacked)
+        drop(fs::remove_file(file));
+        Err("the file does not match its checksum".to_owned())
+    }
+
+    /// Get one file of a `Files` pack: skip it if it is whole, else download it.
+    fn get_file(&self, dir: &Path, file: &RemoteFile) -> Result<(), String> {
+        let target = dir.join(&file.path);
+        let unpacked = dir.join(format!("{}.unpacked", file.path));
+        if !unpacked.is_file() {
+            if !(target.is_file() && self.verify(&target, &file.sha256).is_ok()) {
+                let part = dir.join(format!("{}.part", file.path));
+                self.fetch(&file.url, &part)?;
+                self.verify(&part, &file.sha256)?;
+                fs::rename(&part, &target).map_err(|e| e.to_string())?;
+            }
+            if file.unpack != Unpack::Keep {
+                self.unpack(dir, &target, &file.unpack)?;
+                fs::write(&unpacked, "").map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Run the `finish` command of the pack on its folder.
+    fn finish(&self, dir: &Path) -> Result<(), String> {
+        let folder = dir.to_string_lossy();
+        let mut words = self
+            .pack
+            .finish
+            .iter()
+            .map(|word| word.replace("@folder@", &folder));
+        let Some(program) = words.next() else {
+            return Ok(());
+        };
+        let status = Command::new(&program)
+            .args(words)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("{program}: {e}"))?;
+        if status.success() {
+            self.cancelled()
+        } else {
+            Err("the last step of the install failed".to_owned())
+        }
+    }
+
+    /// Unpack one archive with the tools of macOS, then delete it.
+    fn unpack(&self, dir: &Path, archive: &Path, how: &Unpack) -> Result<(), String> {
+        *lock(&self.phase) = Phase::Unpacking;
+        let (tool, args, into) = match how {
+            Unpack::Keep => return Ok(()),
+            Unpack::Tar(into) => ("/usr/bin/tar", vec!["-xzf"], into),
+            Unpack::Zip(into) => ("/usr/bin/unzip", vec!["-q", "-o"], into),
+        };
+        let target = dir.join(into);
+        fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+        let mut command = Command::new(tool);
+        command.args(args).arg(archive);
+        command.arg(if matches!(how, Unpack::Tar(_)) {
+            "-C"
+        } else {
+            "-d"
+        });
+        let status = command
+            .arg(&target)
             .stdin(Stdio::null())
             .status()
-            .map_err(|e| format!("unzip: {e}"))?;
-        if !unzip.success() {
-            drop(fs::remove_dir_all(&unpacked));
+            .map_err(|e| format!("{tool}: {e}"))?;
+        if !status.success() {
             return Err("the file does not unpack".to_owned());
         }
-        self.cancelled()?;
+        drop(fs::remove_file(archive));
+        self.cancelled()
+    }
+
+    fn go(&self) -> Result<(), String> {
         let folder = self.root.join(&self.pack.id);
-        drop(fs::remove_dir_all(&folder));
-        fs::rename(unpacked.join(&self.pack.inner), &folder).map_err(|e| e.to_string())?;
-        fs::write(folder.join(READY), &self.pack.sha256).map_err(|e| e.to_string())?;
-        drop(fs::remove_dir_all(&unpacked));
-        drop(fs::remove_file(&part));
+        match &self.pack.source {
+            Source::Zip { url, sha256, inner } => {
+                let part = self.root.join(format!("{}.zip.part", self.pack.id));
+                self.fetch(url, &part)?;
+                *lock(&self.phase) = Phase::Unpacking;
+                self.verify(&part, sha256)?;
+                let unpacked = self.root.join(format!("{}.unpacking", self.pack.id));
+                drop(fs::remove_dir_all(&unpacked));
+                let unzip = Command::new("/usr/bin/unzip")
+                    .args(["-q", "-o"])
+                    .arg(&part)
+                    .arg("-d")
+                    .arg(&unpacked)
+                    .stdin(Stdio::null())
+                    .status()
+                    .map_err(|e| format!("unzip: {e}"))?;
+                if !unzip.success() {
+                    drop(fs::remove_dir_all(&unpacked));
+                    return Err("the file does not unpack".to_owned());
+                }
+                self.cancelled()?;
+                drop(fs::remove_dir_all(&folder));
+                fs::rename(unpacked.join(inner), &folder).map_err(|e| e.to_string())?;
+                drop(fs::remove_dir_all(&unpacked));
+                drop(fs::remove_file(&part));
+                fs::write(folder.join(READY), sha256).map_err(|e| e.to_string())?;
+            }
+            Source::Files(files) => {
+                // Each file is checked when it is whole, so a restart skips it.
+                let dir = self.root.join(format!("{}.files", self.pack.id));
+                let mut seal = Sha256::new();
+                for file in files {
+                    seal.update(file.sha256.as_bytes());
+                    self.get_file(&dir, file)?;
+                }
+                *lock(&self.phase) = Phase::Unpacking;
+                self.finish(&dir)?;
+                drop(fs::remove_dir_all(&folder));
+                fs::rename(&dir, &folder).map_err(|e| e.to_string())?;
+                let mut hex = String::new();
+                for byte in seal.finalize() {
+                    write!(hex, "{byte:02x}").map_err(|e| e.to_string())?;
+                }
+                fs::write(folder.join(READY), hex).map_err(|e| e.to_string())?;
+            }
+        }
         // The job is over: the folder says the pack is ready.
         Ok(())
     }
@@ -328,11 +501,14 @@ mod tests {
 
     fn pack(zip: &Path, sha: &str) -> Pack {
         Pack {
+            finish: Vec::new(),
             id: "test-voice".to_owned(),
-            url: format!("file://{}", zip.display()),
-            sha256: sha.to_owned(),
             size: fs::metadata(zip).map_or(0, |m| m.len()),
-            inner: "voice".to_owned(),
+            source: Source::Zip {
+                url: format!("file://{}", zip.display()),
+                sha256: sha.to_owned(),
+                inner: "voice".to_owned(),
+            },
         }
     }
 
@@ -405,5 +581,91 @@ mod tests {
         packs.remove(&pack).unwrap();
         assert_eq!(packs.state(&pack), PackState::Missing);
         assert!(!dir.path().join("voices/test-voice").exists());
+    }
+
+    #[test]
+    fn single_files_download_into_their_places_and_a_bad_one_stops_the_pack() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), b"alpha").unwrap();
+        fs::write(dir.path().join("b.txt"), b"beta").unwrap();
+        let remote = |name: &str, path: &str, sha: String| RemoteFile {
+            unpack: Unpack::Keep,
+            path: path.to_owned(),
+            url: format!("file://{}", dir.path().join(name).display()),
+            sha256: sha,
+            size: 0,
+        };
+        let sha_a = sha256_of(&dir.path().join("a.txt")).unwrap();
+        let sha_b = sha256_of(&dir.path().join("b.txt")).unwrap();
+        let good = Pack {
+            finish: Vec::new(),
+            id: "files".to_owned(),
+            size: 9,
+            source: Source::Files(vec![
+                remote("a.txt", "a.txt", sha_a),
+                remote("b.txt", "sub/b.txt", sha_b),
+            ]),
+        };
+        let packs = Packs::new(dir.path().join("voices"));
+        packs.start(&good).unwrap();
+        wait_until(&packs, &good, |s| *s == PackState::Ready);
+        let folder = packs.folder(&good).unwrap();
+        assert_eq!(fs::read(folder.join("a.txt")).unwrap(), b"alpha");
+        assert_eq!(fs::read(folder.join("sub/b.txt")).unwrap(), b"beta");
+
+        let bad = Pack {
+            finish: Vec::new(),
+            id: "bad".to_owned(),
+            size: 5,
+            source: Source::Files(vec![remote("a.txt", "a.txt", "0".repeat(64))]),
+        };
+        packs.start(&bad).unwrap();
+        wait_until(&packs, &bad, |s| matches!(s, PackState::Failed(_)));
+        assert!(packs.folder(&bad).is_none());
+    }
+
+    #[test]
+    fn archives_unpack_into_their_folders_and_the_finish_command_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        fs::create_dir_all(src.join("tree/inner")).unwrap();
+        fs::write(src.join("tree/inner/t.txt"), "tar").unwrap();
+        fs::write(src.join("z.txt"), "zip").unwrap();
+        let run = |program: &str, args: &[&str], cwd: &Path| {
+            assert!(
+                Command::new(program)
+                    .args(args)
+                    .current_dir(cwd)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        run("/usr/bin/tar", &["-czf", "../a.tar.gz", "tree"], &src);
+        run("/usr/bin/zip", &["-q", "../b.zip", "z.txt"], &src);
+        let remote = |name: &str, unpack: Unpack| RemoteFile {
+            unpack,
+            path: name.to_owned(),
+            url: format!("file://{}", dir.path().join(name).display()),
+            sha256: sha256_of(&dir.path().join(name)).unwrap(),
+            size: 0,
+        };
+        let pack = Pack {
+            finish: vec!["/usr/bin/touch".to_owned(), "@folder@/finished".to_owned()],
+            id: "archives".to_owned(),
+            size: 0,
+            source: Source::Files(vec![
+                remote("a.tar.gz", Unpack::Tar(String::new())),
+                remote("b.zip", Unpack::Zip("lib/site".to_owned())),
+            ]),
+        };
+        let packs = Packs::new(dir.path().join("voices"));
+        packs.start(&pack).unwrap();
+        wait_until(&packs, &pack, |s| *s == PackState::Ready);
+        let folder = packs.folder(&pack).unwrap();
+        assert_eq!(fs::read(folder.join("tree/inner/t.txt")).unwrap(), b"tar");
+        assert_eq!(fs::read(folder.join("lib/site/z.txt")).unwrap(), b"zip");
+        assert!(folder.join("finished").is_file());
+        assert!(!folder.join("a.tar.gz").exists());
     }
 }

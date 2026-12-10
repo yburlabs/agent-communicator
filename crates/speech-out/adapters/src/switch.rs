@@ -170,6 +170,32 @@ impl EngineSwitch {
         )
     }
 
+    /// Start the worker of the chosen downloaded voice, so the first speech does
+    /// not wait for the model. It warms one engine, the first that a language
+    /// (`ru`, then `en`) picks. An engine that the choice does not name stays cold.
+    pub fn warm(&self) {
+        let prefs = self.store.load();
+        for code in ["ru", "en"] {
+            let planned = decide(
+                &prefs,
+                code,
+                &self.system_voices(),
+                &[],
+                &self.extra_voices(),
+            );
+            if let Some(Plan {
+                language,
+                engine: Engine::Extra { engine, voice },
+            }) = planned
+            {
+                if let Some(extra) = self.extras.iter().find(|e| e.engine() == engine) {
+                    extra.warm(&voice, &language);
+                }
+                return;
+            }
+        }
+    }
+
     fn set_active(&self, engine: Option<Engine>) {
         *self.active.lock().unwrap_or_else(PoisonError::into_inner) = engine;
     }
@@ -369,5 +395,68 @@ mod tests {
         switch.speak("Два.", "ru", Box::new(|_| {})).unwrap();
         assert_eq!(piper.stopped.load(Ordering::SeqCst), 1);
         assert_eq!(piper.spoken.load(Ordering::SeqCst), 2);
+    }
+
+    #[derive(Default)]
+    struct Fake {
+        warmed: Mutex<Vec<(String, String)>>,
+    }
+
+    impl ExtraSpeaker for Fake {
+        fn engine(&self) -> &'static str {
+            "fake"
+        }
+
+        fn voices(&self) -> Vec<ExtraVoice> {
+            ["ru", "en"]
+                .iter()
+                .map(|language| ExtraVoice {
+                    engine: "fake".to_owned(),
+                    voice: "v".to_owned(),
+                    language: (*language).to_owned(),
+                })
+                .collect()
+        }
+
+        fn speak(&self, _: &str, _: &str, _: &str, _: SpeechHandler) -> Result<(), SpeechError> {
+            Ok(())
+        }
+
+        fn warm(&self, voice: &str, language: &str) {
+            self.warmed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((voice.to_owned(), language.to_owned()));
+        }
+
+        fn stop(&self) {}
+
+        fn release(&self) {}
+    }
+
+    #[test]
+    fn warm_loads_only_the_downloaded_voice_that_the_choice_names() {
+        let fake = Arc::new(Fake::default());
+        let extras: Vec<Arc<dyn ExtraSpeaker>> = vec![Arc::<Fake>::clone(&fake)];
+        let chosen = Preferences {
+            ru: Choice::Extra {
+                engine: "fake".to_owned(),
+                voice: "v".to_owned(),
+            },
+            ..Preferences::default()
+        };
+        let piper = Arc::new(Counting::default());
+        switch(chosen, &piper).with_extras(extras.clone()).warm();
+        assert_eq!(
+            *fake.warmed.lock().unwrap(),
+            vec![("v".to_owned(), "ru".to_owned())]
+        );
+        // Auto picks no downloaded voice, so nothing loads.
+        let idle = Arc::new(Fake::default());
+        let none: Vec<Arc<dyn ExtraSpeaker>> = vec![Arc::<Fake>::clone(&idle)];
+        switch(Preferences::default(), &piper)
+            .with_extras(none)
+            .warm();
+        assert!(idle.warmed.lock().unwrap().is_empty());
     }
 }

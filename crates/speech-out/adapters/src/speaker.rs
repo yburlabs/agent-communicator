@@ -20,7 +20,9 @@ use speech_out::{language_base, voice_for};
 use speech_out_contract::{Speaker, SpeechError, SpeechEvent, SpeechHandler};
 
 use crate::catalog::VoiceSource;
-use crate::framing::{Reply, Request, read_reply, write_load_from_files, write_request};
+use crate::framing::{
+    Reply, Request, VoiceFiles, read_reply, write_load_from_files, write_request,
+};
 use crate::playback::{Command as Play, Playback};
 
 /// How long the worker stays after the last speech.
@@ -80,6 +82,11 @@ enum Message {
         voice: String,
         text: String,
         gate: Arc<Gate>,
+    },
+    /// Start the worker and load the voice, so the next speech starts at once.
+    Warm {
+        language: String,
+        voice: String,
     },
     Stop,
     /// A reply of the worker with the number of the worker that wrote it.
@@ -200,14 +207,28 @@ impl Supervisor {
             .worker
             .as_mut()
             .ok_or_else(|| SpeechError::Failed("no worker".to_owned()))?;
-        write_load_from_files(
-            &mut worker.stdin,
-            language,
-            voice,
-            &source.config,
-            &source.model,
-            &source.extra,
-        )
+        if source.by_path {
+            let folder = source.config.parent().unwrap_or(&source.config);
+            write_request(
+                &mut worker.stdin,
+                &Request::Load(VoiceFiles {
+                    language: language.to_owned(),
+                    config: folder.to_string_lossy().into_owned().into_bytes(),
+                    model: Vec::new(),
+                    voice: voice.to_owned(),
+                    extra: Vec::new(),
+                }),
+            )
+        } else {
+            write_load_from_files(
+                &mut worker.stdin,
+                language,
+                voice,
+                &source.config,
+                &source.model,
+                &source.extra,
+            )
+        }
         .and_then(|()| worker.stdin.flush())
         .map_err(|e| SpeechError::Failed(e.to_string()))?;
         worker.loaded.insert(language.to_owned(), voice.to_owned());
@@ -226,6 +247,25 @@ impl Supervisor {
         if let Some(current) = self.current.take() {
             current.gate.emit(SpeechEvent::Failed(reason.to_owned()));
             current.gate.close();
+        }
+    }
+
+    /// A failure here is not told: the next speech tries again and says why.
+    fn warm(&mut self, language: &str, voice: &str) {
+        if self.current.is_some() {
+            return;
+        }
+        self.last_used = Instant::now();
+        let started = if self.worker.is_none() {
+            self.spawn_worker()
+        } else {
+            Ok(())
+        };
+        if started
+            .and_then(|()| self.ensure_voice(language, voice))
+            .is_err()
+        {
+            self.drop_worker();
         }
     }
 
@@ -321,6 +361,7 @@ impl Supervisor {
                 text,
                 gate,
             } => self.speak(id, &language, &voice, &text, &gate),
+            Message::Warm { language, voice } => self.warm(&language, &voice),
             Message::Stop => self.cancel(),
             Message::Reply(number, reply) => self.reply(number, reply),
             Message::WorkerGone(number) => {
@@ -453,6 +494,20 @@ impl ProcessSpeaker {
                 gate,
             })
             .map_err(|_e| SpeechError::Failed("the speaker is closed".to_owned()))
+    }
+
+    /// Start the worker and load `voice` for `language` now, without a speech.
+    /// The worker still ends after the idle time.
+    pub fn warm(&self, voice: &str, language: &str) {
+        let wanted = language_base(language);
+        if voice_for(&self.voices, &wanted).is_some() {
+            // A closed inbox means the speaker is gone, and there is nothing to warm.
+            let sent: Result<(), _> = self.inbox.send(Message::Warm {
+                language: wanted,
+                voice: voice.to_owned(),
+            });
+            drop(sent);
+        }
     }
 }
 

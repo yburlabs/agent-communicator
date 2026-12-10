@@ -27,6 +27,10 @@ Each license below is the license of the training data.
 - Its prosody model is ruBert-base, from the same file. License: Apache-2.0.
   The text front end of the app is a port of the `vosk-tts` Python package
   (Apache-2.0).
+- Qwen3-TTS-12Hz-1.7B-CustomVoice, by the Qwen team at Alibaba Cloud,
+  <https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice>. License:
+  Apache-2.0. The app downloads the bf16 conversion for MLX by `mlx-community`
+  after the user agrees. It does not ship it.
 
 ## Libraries
 
@@ -37,3 +41,14 @@ Each license below is the license of the training data.
   Corporation, <https://github.com/microsoft/onnxruntime>. The app signs its
   own copy of the library.
 - The `ort` crate binds ONNX Runtime. License: MIT or Apache-2.0.
+- `mlx-audio-swift` (MIT) and MLX (MIT, Apple) run Qwen3-TTS in the Swift
+  speech worker.
+
+## Silero voices (downloaded on request)
+
+- Silero v5 Russian, by Silero Team (<https://github.com/snakers4/silero-models>),
+  license CC BY-NC-SA 4.0: non-commercial use only. The app does not
+  distribute the model. It downloads `v5_ru.pt` from Silero when the user asks.
+- CPython (PSF license) from `python-build-standalone` (MPL-2.0), and PyTorch
+  (BSD-3-Clause), NumPy (BSD-3-Clause) and SciPy (BSD-3-Clause), downloaded
+  with the model.

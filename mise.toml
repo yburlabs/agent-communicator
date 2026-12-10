@@ -89,6 +89,23 @@ run = "cargo fmt --all --check"
 description = "Lint Rust code (clippy and rustc lints)"
 run = "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings"
 
+# Builds the Swift worker, so the compiler checks its types. SwiftPM compiles the
+# Metal shaders of MLX itself and no option skips that step, so a type check alone
+# is not possible. Where Xcode has no Metal Toolchain, such as the CI runner, the
+# task skips with a note. It shares the build folder and the release build of
+# app:bundle, so a warm run takes seconds.
+[tasks."check:swift"]
+description = "Build the Swift worker (SwiftPM); skips without the Metal Toolchain"
+run = '''
+set -eu
+if ! xcrun --find metal >/dev/null 2>&1; then
+  echo "skipped: Xcode has no Metal Toolchain (xcodebuild -downloadComponent MetalToolchain)"
+  exit 0
+fi
+swift build --package-path swift/qwen-worker -c release \
+  --scratch-path "${XDG_CACHE_HOME:-$HOME/.cache}/agent-communicator/qwen-worker"
+'''
+
 [tasks."check:doc"]
 description = "Check Rust docs and their links (rustdoc)"
 env = { RUSTDOCFLAGS = "-D warnings" }
@@ -262,6 +279,15 @@ cargo rustc --release --locked -p asr-worker --bin asr-worker -- \
   -C link-arg=-sectcreate -C link-arg=__TEXT -C link-arg=__info_plist -C link-arg=apps/asr-worker/Info.plist
 cargo rustc --release --locked -p tts-worker --bin tts-worker -- \
   -C link-arg=-sectcreate -C link-arg=__TEXT -C link-arg=__info_plist -C link-arg=apps/tts-worker/Info.plist
+# The Qwen worker is Swift, because MLX has no Rust binding for Qwen3-TTS (see
+# swift/qwen-worker/Package.swift). Only this task builds it: `check` never does,
+# so the CI runner needs no Swift toolchain. The Metal shaders of MLX need
+# Xcode's Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`).
+# SwiftPM builds outside the repo: its checkouts hold git clones with test keys,
+# which `check:secrets` would flag.
+qwen_build="${XDG_CACHE_HOME:-$HOME/.cache}/agent-communicator/qwen-worker"
+swift build --package-path swift/qwen-worker --scratch-path "$qwen_build" -c release \
+  -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$PWD/swift/qwen-worker/Info.plist"
 rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Frameworks" "$bundle/Contents/Resources"
 plist="$bundle/Contents/Info.plist"
@@ -286,6 +312,15 @@ xcrun actool apps/app/AppIcon.icon --compile "$bundle/Contents/Resources" \
 cp target/release/agent-communicator "$bundle/Contents/MacOS/agent-communicator"
 cp target/release/asr-worker "$bundle/Contents/MacOS/asr-worker"
 cp target/release/tts-worker "$bundle/Contents/MacOS/tts-worker"
+cp "$qwen_build/release/qwen-worker" "$bundle/Contents/MacOS/qwen-worker"
+# MLX looks for mlx.metallib next to the executable.
+cp "$qwen_build/release/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib" "$bundle/Contents/MacOS/mlx.metallib"
+# The Silero worker is a script, run by a Python that the app downloads on request.
+# launch.sh puts it in a sandbox (profile.sb). The scripts are resources, so the
+# bundle seal covers them and codesign needs no signature of their own: the
+# signature of a script in Contents/MacOS would live in an xattr, which a zip drops.
+mkdir -p "$bundle/Contents/Resources/silero"
+cp apps/app/silero/launch.sh apps/app/silero/worker.py apps/app/silero/profile.sb "$bundle/Contents/Resources/silero/"
 mkdir -p "$bundle/Contents/Resources/models"
 cp target/models/* "$bundle/Contents/Resources/models/"
 # The app reads the voice table from models.toml next to the models.
@@ -341,6 +376,8 @@ sign "$sparkle"
 sign "$bundle"/Contents/Frameworks/libonnxruntime.*.dylib
 sign --entitlements apps/asr-worker/worker.entitlements "$bundle/Contents/MacOS/asr-worker"
 sign --entitlements apps/tts-worker/worker.entitlements "$bundle/Contents/MacOS/tts-worker"
+sign "$bundle/Contents/MacOS/mlx.metallib"
+sign --entitlements swift/qwen-worker/worker.entitlements "$bundle/Contents/MacOS/qwen-worker"
 sign --entitlements apps/app/app.entitlements "$bundle"
 codesign --verify --deep --strict "$bundle"
 echo "$bundle $version"
