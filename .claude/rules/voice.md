@@ -6,24 +6,27 @@ stops. The app keeps only text, never audio.
 ## Channels
 
 - A channel is an input device (`input:<device uid>`) or an app that plays
-  sound now (`output:<bundle id>`, such as `output:com.google.Chrome`).
-  Old journal rows can have `output:system`, which was all sound together.
+  sound now (`output:<bundle id>`, such as `output:com.google.Chrome`). Old
+  rows can have `output:system`.
 - An app channel is a Core Audio process tap on the processes of the app.
-  The helper processes of a browser share the channel of the browser. The
-  tap has no input device, so it never opens a microphone. The sound still
-  plays. The app never taps its own process.
+  The helper processes of a browser share its channel. The tap has no input
+  device, so it never opens a microphone. The sound still plays. The app
+  never taps its own process.
 - The app never recognizes music. For a music app (the list is `MUSIC_APPS`
   in `dictation` core) it opens no source and no `asr-worker`. When the music
   stops, or the user stops listening, it writes one journal row with the
-  engine `event:music`: the app in `channel`, the start and the end. A spell
-  shorter than 30 seconds is not recorded.
-- Each channel has its own audio source and its own `asr-worker` process.
-- A turn ends at the end-of-turn event. It also ends at a commit once its
-  final words span 25 seconds or 120 words, and after 2.5 seconds of audio
-  with no event. The audio is the clock (`TurnAssembler::tick`).
+  engine `event:music`: the app, the start and the end. A spell under 30 s
+  is not recorded.
+- Each channel has its own audio source and `asr-worker` process.
+- A turn ends at the end-of-turn event, at a commit once its words span 25 s
+  or 120 words, and after 2.5 s of audio with no event (`TurnAssembler::tick`).
 - Every 2 seconds the app reads the list of channels. A new device or a
   new app that plays sound opens its channel. A removed device or an app that
-  stops playing closes its channel. The others keep running.
+  stops playing closes its channel.
+- The scan skips the aggregate of our own tap (uid prefix
+  `com.yburlabs.agent-communicator.tap`) and hidden devices: they hear
+  nothing, and their channel made the app rebuild Chrome's tap again.
+- Only a microphone closes for silence: a paused video is no failure.
 - Each journal row has the `channel` column. Use it to tell the user from the
   other side of a call.
 
@@ -32,8 +35,8 @@ stops. The app keeps only text, never audio.
 - The app does not open the microphone of a Bluetooth device. Opening it
   makes macOS switch the headset to the call profile: mono sound, lower
   quality, own volume. An app channel still hears what the headset plays.
-- The menu item "Микрофон Bluetooth-наушников" turns Bluetooth microphones
-  on. It is off by default. The file `bluetooth-input` holds the choice.
+- The menu item "Микрофон Bluetooth-наушников" turns them on (off by
+  default). The file `bluetooth-input` holds the choice.
 
 ## Files
 
@@ -45,10 +48,9 @@ stops. The app keeps only text, never audio.
 
 ## Try it
 
-1. Run `mise run app:install`.
-2. Click the button. Allow the microphone and the system audio.
-3. Speak, or play a video. Click the button again.
-4. Show the last 10 turns with the commands below.
+1. Run `mise run app:install`, and click the button. Allow the microphone
+   and the system audio.
+2. Speak, or play a video. Click the button again. Show the last 10 turns:
 
 ```sh
 dir=~/Library/Application\ Support/com.yburlabs.agent-communicator.dev
@@ -56,14 +58,14 @@ sqlite3 -readonly "$dir"/transcripts.sqlite \
   "select seq, channel, text from utterances order by seq desc limit 10"
 ```
 
-To ask for the permissions again, run `tccutil reset Microphone` and
-`tccutil reset AudioCapture` with `com.yburlabs.agent-communicator.dev`.
+To ask for the permissions again, run `tccutil reset Microphone` or
+`tccutil reset AudioCapture` with the dev bundle id.
 
 ## Agents
 
 The app is also an MCP server: `agent-communicator mcp` serves the journal
 and the notes. The `voice-notes` skill tells agents how to use the tools.
-To register the dev app in Claude Code, run this command:
+To register the dev app in Claude Code, run:
 
 ```sh
 app="$HOME/Applications/AgentCommunicator Dev.app/Contents/MacOS"
@@ -72,15 +74,14 @@ claude mcp add agent-communicator-dev -- "$app/agent-communicator" mcp
 
 ## Voice commands
 
-The app runs exactly 2 commands, and nothing else. The module is
-`voice-commands`.
+The app runs exactly 2 commands. The module is `voice-commands`.
 
 - «Покажи погоду» («какая погода в Казани», "what's the weather in London"):
   the app opens Chrome on a fixed Google weather address, gets the forecast
-  from Open-Meteo, and speaks one sentence in the language of the request.
+  from Open-Meteo, and speaks one sentence in the request's language.
 - «Стоп» («остановись», «хватит», «не делай этого», "stop"): the app cancels
   the running and waiting actions and silences the speaker. It reacts to
-  partial words, so it needs about 1 second. A second stop within 2 s is ignored.
+  partial words in about 1 s. A second stop within 2 s is ignored.
 - A command comes only from an `input:*` channel. A video or a call never
   starts or stops anything. The app decides this, not a model.
 - The place is the spoken one, else the city of the menu item «Город для
@@ -91,8 +92,7 @@ The app runs exactly 2 commands, and nothing else. The module is
   a cue word, or at most 3 words. The weather waits for the final turn.
   A forecast word needs a cue, and a past word («была», "was") rejects.
   A stop holds only a stop phrase and filler words («ну всё, хватит»).
-  No line of `tests/it/corpus.txt` (core crate) may start a command: add a
-  line when a real false accept appears.
+  No line of `tests/it/corpus.txt` may start a command: add each false accept.
 - The list of actions is the constant `ACTIONS` in the core crate, and a test
   fails when it changes. A new action needs a review of what it can reach.
   The browser adapter opens only `https://` addresses.

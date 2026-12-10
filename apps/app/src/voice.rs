@@ -488,6 +488,7 @@ impl Voice {
         let journal = SqliteJournal::open(places.data_dir.join("transcripts.sqlite"))
             .map_err(|e| e.to_string())?;
         crate::voice_log::install(&places.data_dir);
+        dictation_adapters::set_tap_log(crate::voice_log::trace);
         let dev_mic = crate::dev_mic::folder(&places.data_dir);
         let data_dir = places.data_dir.clone();
         let places = places.clone();
@@ -647,7 +648,13 @@ fn close_sick(
             let why = if open.source.failed() {
                 Some("the device stopped the stream".to_owned())
             } else {
-                open.stats.sick(watch.silent_after)
+                // A quiet app, such as a paused video, is no failure: only a
+                // microphone must keep sending frames. A tap that fails says so.
+                let silent_after = match channel {
+                    Channel::App { .. } => None,
+                    Channel::Input { .. } | Channel::SystemOutput => watch.silent_after,
+                };
+                open.stats.sick(silent_after)
             };
             why.map(|why| (channel.clone(), why))
         })
@@ -1151,6 +1158,40 @@ mod tests {
         );
         assert!(all.len() >= 3, "each reopening commits again: {all:?}");
         assert!(starts.load(Ordering::SeqCst) >= 3, "the source reopened");
+    }
+
+    #[test]
+    fn an_app_channel_that_goes_quiet_stays_open() {
+        // A paused video is no failure: reopening it would rebuild the tap and
+        // disturb the sound of the app.
+        let starts = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&starts);
+        let journal: Arc<dyn Journal> = Arc::new(SqliteJournal::open_in_memory().unwrap());
+        let voice = Voice::new(Ports {
+            recognizer: Box::new(|| Box::new(Scripted)),
+            source: Box::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Box::new(Stalls)
+            }),
+            channels: Box::new(|| {
+                vec![Channel::App {
+                    bundle: "com.google.Chrome".to_owned(),
+                }]
+            }),
+            journal,
+            now_ms: Box::new(|| 0),
+            poll: Duration::from_millis(10),
+            listener: None,
+            watch: Watch {
+                silent_after: Some(Duration::from_millis(100)),
+                retry_after: Duration::ZERO,
+            },
+            speaking: None,
+        });
+        voice.start();
+        thread::sleep(Duration::from_millis(600));
+        voice.shutdown();
+        assert_eq!(starts.load(Ordering::SeqCst), 1, "opened once");
     }
 
     /// Fails to start the first time, with an error that is not a denied permission.

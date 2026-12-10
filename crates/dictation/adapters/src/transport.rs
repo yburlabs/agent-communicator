@@ -13,10 +13,10 @@ use std::ptr::NonNull;
 
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
-    AudioObjectPropertyAddress, kAudioDevicePropertyDeviceUID, kAudioDevicePropertyTransportType,
-    kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE,
-    kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
+    AudioObjectPropertyAddress, kAudioDevicePropertyDeviceUID, kAudioDevicePropertyIsHidden,
+    kAudioDevicePropertyTransportType, kAudioDeviceTransportTypeBluetooth,
+    kAudioDeviceTransportTypeBluetoothLE, kAudioHardwarePropertyDevices,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
 };
 use objc2_core_foundation::{CFRetained, CFString};
 
@@ -121,6 +121,20 @@ pub(crate) fn bluetooth_uids() -> HashSet<String> {
             let kind: Option<u32> = unsafe { read(*device, kAudioDevicePropertyTransportType) };
             kind == Some(kAudioDeviceTransportTypeBluetooth)
                 || kind == Some(kAudioDeviceTransportTypeBluetoothLE)
+        })
+        .filter_map(uid)
+        .collect()
+}
+
+/// The uids of the devices that Core Audio hides from the user, such as a
+/// private aggregate device. They are no microphones.
+pub(crate) fn hidden_uids() -> HashSet<String> {
+    device_ids()
+        .into_iter()
+        .filter(|device| {
+            // SAFETY: the hidden flag is a u32.
+            let hidden: Option<u32> = unsafe { read(*device, kAudioDevicePropertyIsHidden) };
+            hidden == Some(1)
         })
         .filter_map(uid)
         .collect()
