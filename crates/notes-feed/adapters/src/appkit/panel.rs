@@ -187,6 +187,9 @@ pub(crate) struct Feed {
     reduce_motion: Cell<Option<bool>>,
     /// The visible screen area that tests fix, in place of the real screens.
     screen: Cell<Option<Rect>>,
+    /// The frame that the full feed last asked for. A session with no
+    /// screen keeps the window where it was, so tests read this.
+    placed: Cell<NSRect>,
     invisible: Cell<bool>,
     morphing: Cell<bool>,
     now: Cell<Option<i64>>,
@@ -378,6 +381,7 @@ impl Feed {
                 speech_timer: RefCell::new(None),
                 reduce_motion: Cell::new(None),
                 screen: Cell::new(None),
+                placed: Cell::new(NSRect::ZERO),
                 invisible: Cell::new(false),
                 morphing: Cell::new(false),
                 now: Cell::new(None),
@@ -747,6 +751,7 @@ impl Feed {
         self.unwatch();
         let size = self.full_size();
         let frame = self.frame_for(size);
+        self.placed.set(frame);
         self.full
             .view
             .setFrame(NSRect::new(NSPoint::ZERO, frame.size));
@@ -832,6 +837,7 @@ impl Feed {
         }
         if self.stage() == Stage::Full && !self.morphing.get() {
             let frame = self.frame_for(self.window.frame().size);
+            self.placed.set(frame);
             self.window.setFrame_display(frame, true);
         }
     }
@@ -1767,6 +1773,13 @@ impl FeedPanel {
     #[must_use]
     pub fn frame(&self) -> NSRect {
         self.feed.window.frame()
+    }
+
+    /// The frame that the full feed last asked for beside the button. It
+    /// needs no window server, so tests in a session with no screen read it.
+    #[must_use]
+    pub fn placed_frame(&self) -> NSRect {
+        self.feed.placed.get()
     }
 
     /// The pointer came onto the satellite (`true`) or left it.

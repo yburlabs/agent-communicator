@@ -292,10 +292,14 @@ fn the_satellite_follows_a_moving_button() -> Result<(), String> {
 fn the_full_feed_follows_a_moving_button() -> Result<(), String> {
     let panel = panel(false)?;
     panel.open();
-    let before = panel.frame();
+    let before = panel.placed_frame();
+    check(
+        before.origin.x > 0.0 && before.origin.y > 0.0,
+        &format!("the panel opens on the fixed screen: {before:?}"),
+    )?;
     let moved = NSRect::new(NSPoint::new(1100.0, 250.0), button().size);
     panel.button_moved(moved);
-    let after = panel.frame();
+    let after = panel.placed_frame();
     check(
         // The panel stays inside the screen, so only its side follows here.
         (after.origin.x - before.origin.x + 100.0).abs() < 0.5,
