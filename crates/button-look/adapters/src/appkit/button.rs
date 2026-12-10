@@ -47,6 +47,7 @@ use objc2_quartz_core::{CAGradientLayer, CALayer, CATransform3D};
 use super::LookSource;
 use super::action_menu::{self, ActionMenu, ActionTarget};
 use super::aurora::{AuroraLayers, Mode, Placement};
+use super::command_menu::{self, CommandItem, CommandTarget};
 use super::figure::FigureLayers;
 use super::geometry::{
     GLASS_INSET, GLASS_SIDE, PANEL_SIDE, dragged_origin, is_drag, resting_origin,
@@ -78,6 +79,20 @@ const REDUCED_FADE_SECONDS: f64 = 0.2;
 /// The code that hears when listening starts (`true`) or ends (`false`).
 #[derive(Default)]
 struct ListenHook(RefCell<Option<Listener>>);
+
+/// Tells another module when the pointer comes onto the button or leaves
+/// it, with the frame of the button's panel on the screen.
+#[derive(Default)]
+struct HoverHook(RefCell<Option<Hovered>>);
+
+/// The code that a [`HoverHook`] calls.
+type Hovered = Box<dyn Fn(bool, NSRect)>;
+
+impl core::fmt::Debug for HoverHook {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("HoverHook")
+    }
+}
 
 /// The code that a [`ListenHook`] calls.
 type Listener = Box<dyn Fn(bool)>;
@@ -151,6 +166,9 @@ struct Ivars {
     listening: Cell<bool>,
     /// Tells another module when listening starts or ends.
     on_listening: ListenHook,
+    /// Tells another module when the pointer comes and goes, even while the
+    /// button listens.
+    on_hover: HoverHook,
     /// Gives the sound level while the button listens. It is read about 30 times a second.
     level_source: LevelHook,
     /// The timer that reads `level_source`. It runs only while the button listens.
@@ -162,6 +180,8 @@ struct Ivars {
     toggle_targets: RefCell<Vec<Retained<ToggleTarget>>>,
     /// The targets of the submenus of actions. The items hold them weakly.
     action_targets: RefCell<Vec<Retained<ActionTarget>>>,
+    /// The targets of the command items in the menu. The items hold them weakly.
+    command_targets: RefCell<Vec<Retained<CommandTarget>>>,
     /// The target of the notes items in the menu. The items hold it weakly.
     notes_target: RefCell<Option<Retained<NotesTarget>>>,
     press: Cell<Option<Press>>,
@@ -374,11 +394,13 @@ impl ButtonView {
             hovered: Cell::new(false),
             listening: Cell::new(false),
             on_listening: ListenHook::default(),
+            on_hover: HoverHook::default(),
             level_source: LevelHook::default(),
             level_timer: RefCell::new(None),
             wander_timer: RefCell::new(None),
             toggle_targets: RefCell::new(Vec::new()),
             action_targets: RefCell::new(Vec::new()),
+            command_targets: RefCell::new(Vec::new()),
             notes_target: RefCell::new(None),
             press: Cell::new(None),
             reduce_motion: Cell::new(None),
@@ -576,6 +598,9 @@ impl ButtonView {
         let serial = ivars.look.get().serial;
         let state = if hovered { "hover in" } else { "hover out" };
         trace::detail(&format!("{state}, serial {serial}"), ivars.trace.get());
+        if let (Some(hook), Some(window)) = (ivars.on_hover.0.borrow().as_ref(), self.window()) {
+            hook(hovered, window.frame());
+        }
         // While the button listens, the pointer does not change its look.
         if ivars.listening.get() {
             return;
@@ -1075,6 +1100,13 @@ impl FloatingButton {
         self.view.ivars().on_listening.0.replace(Some(hook));
     }
 
+    /// Calls `hook` when the pointer comes onto the button (`true`) or
+    /// leaves it, with the frame of the button's panel on the screen. The
+    /// figure still melts on hover; the hook runs as well.
+    pub fn set_on_hover(&self, hook: Box<dyn Fn(bool, NSRect)>) {
+        self.view.ivars().on_hover.0.replace(Some(hook));
+    }
+
     /// Reads the sound level from `source`, about 30 times a second, while
     /// the button listens: an RMS from 0 to 1. It replaces any earlier source.
     pub fn set_level_source(&self, source: Box<dyn Fn() -> f32>) {
@@ -1276,6 +1308,16 @@ impl FloatingButton {
             add_item(mtm, &menu, &target);
         }
         self.view.ivars().toggle_targets.borrow_mut().push(target);
+    }
+
+    /// Puts an item that runs a command at the top of the right-click menu.
+    pub fn add_command_menu(&self, command: CommandItem) {
+        let mtm = self.view.mtm();
+        let target = command_menu::target(mtm, command);
+        if let Some(menu) = self.view.menu() {
+            command_menu::add_item(mtm, &menu, &target);
+        }
+        self.view.ivars().command_targets.borrow_mut().push(target);
     }
 
     /// Puts the notes switch, its status line and a separator at the top of
