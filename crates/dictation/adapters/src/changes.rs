@@ -121,24 +121,29 @@ impl AudioChanges {
     /// since the last call, or a change was lately and the burst goes on.
     pub fn take(&self) -> bool {
         let now = Instant::now();
-        let mut burst = self.burst.lock().unwrap_or_else(PoisonError::into_inner);
-        if CHANGED.swap(false, Ordering::AcqRel) {
+        let (changed, again) = {
+            let mut burst = self.burst.lock().unwrap_or_else(PoisonError::into_inner);
+            let changed = CHANGED.swap(false, Ordering::AcqRel);
+            if changed {
+                burst.changed_at = Some(now);
+            }
+            let lately = burst
+                .changed_at
+                .is_some_and(|at| now.duration_since(at) < BURST);
+            let due = burst
+                .read_at
+                .is_none_or(|at| now.duration_since(at) >= BURST_STEP);
+            let again = changed || (lately && due);
+            if again {
+                burst.read_at = Some(now);
+            }
+            drop(burst);
+            (changed, again)
+        };
+        if changed {
             self.follow_processes();
-            burst.changed_at = Some(now);
-            burst.read_at = Some(now);
-            return true;
         }
-        let lately = burst
-            .changed_at
-            .is_some_and(|at| now.duration_since(at) < BURST);
-        let due = burst
-            .read_at
-            .is_none_or(|at| now.duration_since(at) >= BURST_STEP);
-        if lately && due {
-            burst.read_at = Some(now);
-            return true;
-        }
-        false
+        again
     }
 
     /// Listen to the output flag of each process that Core Audio lists now,
