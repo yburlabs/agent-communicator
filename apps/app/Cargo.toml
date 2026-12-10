@@ -34,6 +34,8 @@ dictation-contract = { path = "../../crates/dictation/contract", version = "0.1.
 note-taker = { path = "../../crates/note-taker/core", version = "0.1.0" }
 note-taker-adapters = { path = "../../crates/note-taker/adapters", version = "0.1.0" }
 note-taker-contract = { path = "../../crates/note-taker/contract", version = "0.1.0" }
+notes-feed = { path = "../../crates/notes-feed/core", version = "0.1.0" }
+notes-feed-adapters = { path = "../../crates/notes-feed/adapters", version = "0.1.0" }
 transcript-journal = { path = "../../crates/transcript-journal/core", version = "0.1.0" }
 transcript-journal-adapters = { path = "../../crates/transcript-journal/adapters", version = "0.1.0" }
 transcript-journal-contract = { path = "../../crates/transcript-journal/contract", version = "0.1.0" }

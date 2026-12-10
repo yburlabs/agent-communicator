@@ -5,6 +5,7 @@
 //! [`run_with`].
 
 mod connect;
+mod feed;
 mod looks;
 mod mcp;
 mod notes_agent;
@@ -109,7 +110,12 @@ pub fn run_with(args: &[String], ledgers: &dyn Ledgers) -> ExitCode {
         [flag, mode] if flag == "--self-test" && mode == "--invisible" => self_test(false),
         [flag, dir] if flag == "--snapshot" => {
             let key = looks::preview_key(ledgers.read_key());
-            appkit::snapshot(Box::new(PreviewLooks::new(key, 0)), Path::new(dir)).map(lines)
+            appkit::snapshot(Box::new(PreviewLooks::new(key, 0)), Path::new(dir))
+                .and_then(|mut paths| {
+                    paths.extend(notes_feed_adapters::appkit::snapshot_feed(Path::new(dir))?);
+                    Ok(paths)
+                })
+                .map(lines)
         }
         [flag, dir, serials_flag, range] if flag == "--snapshot" && serials_flag == "--serials" => {
             parse_range(range).and_then(|(start, end)| {
@@ -141,6 +147,7 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
     let app_id = ledgers.app_id();
     let voice = open_voice(&app_id);
     let notes = open_notes(&app_id);
+    let data_dir = Locations::bundle(&app_id).map(|places| places.data_dir);
     let setup: Box<dyn FnOnce(&appkit::FloatingButton)> = Box::new(move |button| {
         // Each item goes to the top of the menu, so the last one added is first.
         if let Some(connect) = connect::menu(&app_id) {
@@ -149,8 +156,12 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         if let Some(voice) = voice {
             wire_voice(button, voice);
         }
-        if let Some(notes) = notes {
-            button.add_notes_menu(notes_agent::menu(&notes));
+        if let Some(notes) = &notes {
+            button.add_notes_menu(notes_agent::menu(notes));
+        }
+        // Added last, so «Лента заметок» is the first item of the menu.
+        if let Ok(data_dir) = &data_dir {
+            feed::wire(button, data_dir, notes);
         }
     });
     appkit::run_with_setup(Box::new(LedgerLooks::new(ledger)), trace, setup).map(|()| Vec::new())

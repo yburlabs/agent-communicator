@@ -125,6 +125,8 @@ dependencies = [
  "note-taker",
  "note-taker-adapters",
  "note-taker-contract",
+ "notes-feed",
+ "notes-feed-adapters",
  "tempfile",
  "transcript-journal",
  "transcript-journal-adapters",
@@ -978,6 +980,34 @@ dependencies = [
 
 [[package]]
 name = "note-taker-contract"
+version = "0.1.0"
+
+[[package]]
+name = "notes-feed"
+version = "0.1.0"
+dependencies = [
+ "notes-feed-contract",
+ "transcript-journal-contract",
+ "voice-notes-contract",
+]
+
+[[package]]
+name = "notes-feed-adapters"
+version = "0.1.0"
+dependencies = [
+ "block2",
+ "libtest-mimic",
+ "notes-feed",
+ "notes-feed-contract",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-graphics",
+ "objc2-foundation",
+ "objc2-quartz-core",
+]
+
+[[package]]
+name = "notes-feed-contract"
 version = "0.1.0"
 
 [[package]]

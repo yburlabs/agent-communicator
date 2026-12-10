@@ -1,0 +1,16 @@
+[package]
+name = "notes-feed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The domain and use cases of the notes-feed module"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+notes-feed-contract = { path = "../contract", version = "0.1.0" }
+transcript-journal-contract = { path = "../../transcript-journal/contract", version = "0.1.0" }
+voice-notes-contract = { path = "../../voice-notes/contract", version = "0.1.0" }
+
+[lints]
+workspace = true
