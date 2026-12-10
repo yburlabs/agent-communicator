@@ -185,6 +185,8 @@ pub(crate) struct Feed {
     /// Reads the speech events. It runs only while a note plays.
     speech_timer: RefCell<Option<Retained<NSTimer>>>,
     reduce_motion: Cell<Option<bool>>,
+    /// The visible screen area that tests fix, in place of the real screens.
+    screen: Cell<Option<Rect>>,
     invisible: Cell<bool>,
     morphing: Cell<bool>,
     now: Cell<Option<i64>>,
@@ -375,6 +377,7 @@ impl Feed {
                 speech_queue: Arc::new(Mutex::new(Vec::new())),
                 speech_timer: RefCell::new(None),
                 reduce_motion: Cell::new(None),
+                screen: Cell::new(None),
                 invisible: Cell::new(false),
                 morphing: Cell::new(false),
                 now: Cell::new(None),
@@ -543,6 +546,9 @@ impl Feed {
     /// The screen is the one under the button's middle, so a button that
     /// moves to another screen takes the feed with it.
     fn visible(&self) -> Rect {
+        if let Some(screen) = self.screen.get() {
+            return screen;
+        }
         let button = self.state.borrow().button;
         let middle = NSPoint::new(
             button.width.mul_add(0.5, button.x),
@@ -1918,6 +1924,12 @@ impl FeedPanel {
         self.feed.invisible.set(true);
         self.feed.window.setAlphaValue(0.0);
         self.feed.satellite.window().setAlphaValue(0.0);
+    }
+
+    /// Fixes the visible area of the screen, for tests: a session with no
+    /// screen, such as the CI runner, has no real one to place by.
+    pub fn set_screen(&self, visible: NSRect) {
+        self.feed.screen.set(Some(core_rect(visible)));
     }
 
     /// Overrides the system Reduce Motion setting, for tests.
