@@ -127,6 +127,7 @@ dependencies = [
  "note-taker-contract",
  "notes-feed",
  "notes-feed-adapters",
+ "speech-out",
  "speech-out-adapters",
  "speech-out-contract",
  "tempfile",
@@ -1697,7 +1698,11 @@ version = "0.1.0"
 name = "speech-out-adapters"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "cpal",
+ "objc2",
+ "objc2-avf-audio",
+ "objc2-foundation",
  "rtrb",
  "serde",
  "speech-out",

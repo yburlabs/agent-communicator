@@ -47,6 +47,7 @@ use objc2_quartz_core::{CAGradientLayer, CALayer, CATransform3D};
 use super::LookSource;
 use super::action_menu::{self, ActionMenu, ActionTarget};
 use super::aurora::{AuroraLayers, Mode, Placement};
+use super::choice_menu::{self, ChoiceMenu, ChoiceTarget};
 use super::command_menu::{self, CommandItem, CommandTarget};
 use super::figure::FigureLayers;
 use super::geometry::{
@@ -181,6 +182,7 @@ struct Ivars {
     toggle_targets: RefCell<Vec<Retained<ToggleTarget>>>,
     /// The targets of the submenus of actions. The items hold them weakly.
     action_targets: RefCell<Vec<Retained<ActionTarget>>>,
+    choice_targets: RefCell<Vec<Retained<ChoiceTarget>>>,
     /// The targets of the command items in the menu. The items hold them weakly.
     command_targets: RefCell<Vec<Retained<CommandTarget>>>,
     /// The targets of the text items. The items hold them weakly.
@@ -403,6 +405,7 @@ impl ButtonView {
             wander_timer: RefCell::new(None),
             toggle_targets: RefCell::new(Vec::new()),
             action_targets: RefCell::new(Vec::new()),
+            choice_targets: RefCell::new(Vec::new()),
             command_targets: RefCell::new(Vec::new()),
             text_targets: RefCell::new(Vec::new()),
             notes_target: RefCell::new(None),
@@ -1346,6 +1349,17 @@ impl FloatingButton {
         self.view.ivars().action_targets.borrow_mut().push(target);
     }
 
+    /// Puts a submenu of choices at the top of the right-click menu. The lines
+    /// are made again each time the menu opens.
+    pub fn add_choice_menu(&self, choices: ChoiceMenu) {
+        let mtm = self.view.mtm();
+        let target = choice_menu::target(mtm, choices);
+        if let Some(menu) = self.view.menu() {
+            choice_menu::add_submenu(mtm, &menu, &target);
+        }
+        self.view.ivars().choice_targets.borrow_mut().push(target);
+    }
+
     /// Puts an item at the top of the right-click menu that asks for one line of text.
     pub fn add_text_menu(&self, item: TextMenu) {
         let mtm = self.view.mtm();
@@ -1369,6 +1383,33 @@ impl FloatingButton {
                     .map(|item| item.title().to_string())
                     .collect()
             })
+    }
+
+    /// Gives whether each item of the submenu at `index` has a check mark.
+    #[must_use]
+    pub fn submenu_checks(&self, index: isize) -> Vec<bool> {
+        self.view
+            .menu()
+            .and_then(|menu| menu.itemAtIndex(index))
+            .and_then(|item| item.submenu())
+            .map_or_else(Vec::new, |sub| {
+                sub.itemArray()
+                    .iter()
+                    .map(|item| item.state() == NSControlStateValueOn)
+                    .collect()
+            })
+    }
+
+    /// Chooses the item `line` of the submenu at `index`, as a click on it does.
+    pub fn choose_submenu_item(&self, index: isize, line: isize) {
+        if let Some(sub) = self
+            .view
+            .menu()
+            .and_then(|menu| menu.itemAtIndex(index))
+            .and_then(|item| item.submenu())
+        {
+            sub.performActionForItemAtIndex(line);
+        }
     }
 
     /// Gives the titles of the right-click menu items, top to bottom. Menu

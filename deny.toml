@@ -49,9 +49,10 @@ skip = [
 # button-look adapters may use them. The framework bindings also wrap each
 # other: AppKit uses Core Animation and Core Graphics.
 deny = [
-  # The audio bindings (cpal, AVFoundation) are used only by the dictation adapters.
-  { crate = "objc2", wrappers = ["block2", "button-look-adapters", "cpal", "dictation-adapters", "dispatch2", "notes-feed-adapters", "objc2-app-kit", "objc2-audio-toolbox", "objc2-av-foundation", "objc2-avf-audio", "objc2-core-audio", "objc2-core-audio-types", "objc2-core-foundation", "objc2-core-graphics", "objc2-foundation", "objc2-quartz-core"] },
-  { crate = "objc2-foundation", wrappers = ["button-look-adapters", "cpal", "dictation-adapters", "notes-feed-adapters", "objc2-app-kit", "objc2-audio-toolbox", "objc2-av-foundation", "objc2-avf-audio", "objc2-core-audio", "objc2-quartz-core"] },
+  # The audio bindings (cpal, AVFoundation) are used only by the dictation adapters
+  # and the speech-out adapters (the voices of macOS).
+  { crate = "objc2", wrappers = ["block2", "button-look-adapters", "cpal", "dictation-adapters", "dispatch2", "notes-feed-adapters", "objc2-app-kit", "objc2-audio-toolbox", "objc2-av-foundation", "objc2-avf-audio", "objc2-core-audio", "objc2-core-audio-types", "objc2-core-foundation", "objc2-core-graphics", "objc2-foundation", "objc2-quartz-core", "speech-out-adapters"] },
+  { crate = "objc2-foundation", wrappers = ["button-look-adapters", "cpal", "dictation-adapters", "notes-feed-adapters", "objc2-app-kit", "objc2-audio-toolbox", "objc2-av-foundation", "objc2-avf-audio", "objc2-core-audio", "objc2-quartz-core", "speech-out-adapters"] },
   { crate = "cpal", wrappers = ["dictation-adapters", "speech-out-adapters"] },
   # The notes feed panel is AppKit too.
   { crate = "objc2-app-kit", wrappers = ["button-look-adapters", "notes-feed-adapters"] },

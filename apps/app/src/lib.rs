@@ -15,6 +15,7 @@ mod notes_agent;
 mod speech;
 mod voice;
 mod voice_log;
+mod voice_menu;
 
 use agent_gateway_adapters::Mode;
 use std::io::Write as _;
@@ -152,7 +153,13 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
     let app_id = ledgers.app_id();
     // The microphone hears the speaker, so the voice input must know when it plays.
     let echo = echo::Echo::new();
-    let speaker = speech::bundle_speaker().map(|real| echo::EchoSpeaker::wrap(real, &echo));
+    let data_dir = Locations::bundle(&app_id).map(|places| places.data_dir);
+    let switch = data_dir.as_ref().ok().map(|dir| speech::engine_switch(dir));
+    let speaker = switch.as_ref().map(|switch| {
+        let engine: Arc<dyn speech_out_contract::Speaker> =
+            Arc::<speech_out_adapters::EngineSwitch>::clone(switch);
+        echo::EchoSpeaker::wrap(engine, &echo)
+    });
     let commands = commands::for_app(&app_id, speaker.clone());
     let voice = open_voice(
         &app_id,
@@ -160,7 +167,13 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         &echo,
     );
     let notes = open_notes(&app_id);
-    let data_dir = Locations::bundle(&app_id).map(|places| places.data_dir);
+    let voice_choice = switch.zip(speaker.clone()).map(|(switch, speaker)| {
+        let speaker = match &data_dir {
+            Ok(dir) if voice_log::is_dev(dir) => commands::logged(speaker),
+            _ => speaker,
+        };
+        voice_menu::menu(switch, speaker)
+    });
     let setup: Box<dyn FnOnce(&appkit::FloatingButton)> = Box::new(move |button| {
         // Each item goes to the top of the menu, so the last one added is first.
         if let Some(connect) = connect::menu(&app_id) {
@@ -168,6 +181,9 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         }
         if let Some(commands) = commands {
             button.add_text_menu(commands.city_menu);
+        }
+        if let Some(choice) = voice_choice {
+            button.add_choice_menu(choice);
         }
         if let Some(voice) = voice {
             wire_voice(button, voice);

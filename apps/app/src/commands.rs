@@ -140,6 +140,11 @@ impl Browser for DevBrowser {
 /// The speaker of the dev app: it logs what it says and each stop, in `voice.log`.
 struct LoggedSpeaker(Arc<dyn Speaker>);
 
+/// The speaker with its log, for the dev app.
+pub(crate) fn logged(real: Arc<dyn Speaker>) -> Arc<dyn Speaker> {
+    Arc::new(LoggedSpeaker(real))
+}
+
 impl Speaker for LoggedSpeaker {
     fn speak(&self, text: &str, language: &str, events: SpeechHandler) -> Result<(), SpeechError> {
         crate::voice_log::trace(&format!("speaker says ({language}): {text}"));

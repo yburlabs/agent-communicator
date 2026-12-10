@@ -6,6 +6,13 @@
 // A pure crate never needs unsafe code, so no #[expect] can let it in.
 #![forbid(unsafe_code)]
 
+mod choice;
+
+pub use choice::{
+    Choice, Engine, Plan, Preferences, Quality, ReadLanguage, SystemVoice, best_system, decide,
+    is_reading_voice, pick_engine,
+};
+
 /// The longest piece that goes to the engine at once, in characters. A longer
 /// sentence breaks at a comma or a space, so that sound starts early.
 const LONGEST: usize = 220;
