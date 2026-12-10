@@ -227,7 +227,7 @@ fn parse(text: &str) -> Option<(LookKey, u64)> {
 #[cfg(test)]
 mod tests {
     use super::{FILE_NAME, FileLedger, LOCK_NAME, default_folder, folder_for, parse, render};
-    use crate::identity::RELEASE_APP_ID;
+    use crate::identity::{DEV_APP_ID, RELEASE_APP_ID};
     use button_look_contract::{LedgerError, LookKey, LookLedger};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -369,8 +369,8 @@ mod tests {
     fn the_default_folder_is_in_application_support() {
         let folder = default_folder().unwrap();
         assert!(
-            folder.ends_with(Path::new("Library/Application Support").join(RELEASE_APP_ID)),
-            "with no bundle, the folder is the release folder, not {}",
+            folder.ends_with(Path::new("Library/Application Support").join(DEV_APP_ID)),
+            "with no bundle, the folder is the dev folder, not {}",
             folder.display()
         );
     }
