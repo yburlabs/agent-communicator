@@ -86,6 +86,7 @@ mod tests {
         };
         Entry {
             id: "piper".to_owned(),
+            python: None,
             engine: "piper".to_owned(),
             kind: Kind::Tts,
             title: "Piper".to_owned(),

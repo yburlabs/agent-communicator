@@ -6,6 +6,7 @@
 //! it ready. Cancel stops the download and removes what it wrote.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::Read;
@@ -15,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-use model_registry_contract::{Entry, InstallState, RemoteFile, Source, Unpack};
+use model_registry_contract::{Entry, InstallState, PythonEnv, RemoteFile, Source, Unpack};
 use sha2::{Digest, Sha256};
 
 /// The file that marks a folder as unpacked in full.
@@ -38,6 +39,7 @@ struct Job {
 /// The downloads into one folder of the data folder.
 pub(crate) struct Downloader {
     root: PathBuf,
+    tools: Option<Tools>,
     jobs: Mutex<HashMap<String, Job>>,
 }
 
@@ -54,9 +56,10 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl Downloader {
     /// Downloads that go to `root`. Nothing is made until a download starts.
     #[must_use]
-    pub(crate) fn new(root: PathBuf) -> Self {
+    pub(crate) fn new(root: PathBuf, tools: Option<Tools>) -> Self {
         Self {
             root,
+            tools,
             jobs: Mutex::new(HashMap::new()),
         }
     }
@@ -119,6 +122,7 @@ impl Downloader {
         let run = Run {
             pack: pack.clone(),
             root: self.root.clone(),
+            tools: self.tools.clone(),
             phase: Arc::clone(&job.phase),
             child: Arc::clone(&job.child),
             cancel: Arc::clone(&job.cancel),
@@ -168,9 +172,22 @@ impl Downloader {
 struct Run {
     pack: Entry,
     root: PathBuf,
+    tools: Option<Tools>,
     phase: Arc<Mutex<Phase>>,
     child: Arc<Mutex<Option<Child>>>,
     cancel: Arc<AtomicBool>,
+}
+
+/// The tools that a `Python` entry needs. Python and the cache of wheels are
+/// shared by all the entries, so two models never download `CPython` twice.
+#[derive(Clone, Debug)]
+pub struct Tools {
+    /// The bundled `uv`.
+    pub uv: PathBuf,
+    /// Where `uv python install` puts `CPython`.
+    pub python_dir: PathBuf,
+    /// The cache of `uv`.
+    pub cache_dir: PathBuf,
 }
 
 /// The bytes in a file, or in all the files under a folder.
@@ -294,6 +311,101 @@ impl Run {
         Ok(())
     }
 
+    /// Run `uv` with the shared folders, and wait. A cancel kills it.
+    fn uv(&self, tools: &Tools, args: &[&OsStr]) -> Result<(), String> {
+        let child = Command::new(&tools.uv)
+            .args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &tools.cache_dir)
+            .env("UV_PYTHON_INSTALL_DIR", &tools.python_dir)
+            .env("UV_CACHE_DIR", &tools.cache_dir)
+            // No links in ~/.local/bin, no config file, and only the Python that we install.
+            .env("UV_PYTHON_INSTALL_BIN", "0")
+            .env("UV_NO_CONFIG", "1")
+            .env("UV_PYTHON_PREFERENCE", "only-managed")
+            .env("UV_NO_PROGRESS", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("uv: {e}"))?;
+        *lock(&self.child) = Some(child);
+        let status = loop {
+            self.cancelled()?;
+            let done = lock(&self.child)
+                .as_mut()
+                .and_then(|running| running.try_wait().transpose());
+            match done {
+                Some(Ok(finished)) => break finished,
+                Some(Err(e)) => return Err(e.to_string()),
+                None => thread::sleep(std::time::Duration::from_millis(100)),
+            }
+        };
+        self.cancelled()?;
+        if status.success() {
+            return Ok(());
+        }
+        let mut why = String::new();
+        if let Some(running) = lock(&self.child).as_mut()
+            && let Some(mut stderr) = running.stderr.take()
+        {
+            drop(stderr.read_to_string(&mut why));
+        }
+        let last = why.lines().rfind(|line| !line.trim().is_empty());
+        Err(format!("python: {}", last.unwrap_or("uv failed").trim()))
+    }
+
+    /// Build the environment of a `Python` entry in `dir`: `CPython` from `uv`,
+    /// then the pinned wheels. `--require-hashes` refuses a wheel whose SHA-256
+    /// is not in the list, and `--only-binary :all:` runs no build script.
+    fn python(&self, dir: &Path, env: &PythonEnv) -> Result<(), String> {
+        let tools = self
+            .tools
+            .as_ref()
+            .ok_or_else(|| "this app has no uv".to_owned())?;
+        *lock(&self.phase) = Phase::Unpacking;
+        fs::create_dir_all(&tools.python_dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&tools.cache_dir).map_err(|e| e.to_string())?;
+        let venv = dir.join("venv");
+        let requirements = dir.join("requirements.txt");
+        drop(fs::remove_dir_all(&venv));
+        fs::write(&requirements, &env.requirements).map_err(|e| e.to_string())?;
+        let version = OsStr::new(&env.version);
+        self.uv(
+            tools,
+            &[OsStr::new("python"), OsStr::new("install"), version],
+        )?;
+        self.uv(
+            tools,
+            &[
+                OsStr::new("venv"),
+                venv.as_os_str(),
+                OsStr::new("--python"),
+                version,
+                OsStr::new("--relocatable"),
+            ],
+        )?;
+        let interpreter = venv.join("bin/python");
+        self.uv(
+            tools,
+            &[
+                OsStr::new("pip"),
+                OsStr::new("install"),
+                OsStr::new("--python"),
+                interpreter.as_os_str(),
+                OsStr::new("--require-hashes"),
+                OsStr::new("--only-binary"),
+                OsStr::new(":all:"),
+                OsStr::new("--no-deps"),
+                // The worker runs in a read-only sandbox, so it cannot write .pyc files.
+                OsStr::new("--compile-bytecode"),
+                OsStr::new("-r"),
+                requirements.as_os_str(),
+            ],
+        )
+    }
+
     /// Run the `finish` command of the pack on its folder.
     fn finish(&self, dir: &Path) -> Result<(), String> {
         let folder = dir.to_string_lossy();
@@ -388,6 +500,11 @@ impl Run {
                     seal.update(file.sha256.as_bytes());
                     self.get_file(&dir, file)?;
                 }
+                if let Some(env) = &self.pack.python {
+                    seal.update(env.version.as_bytes());
+                    seal.update(env.requirements.as_bytes());
+                    self.python(&dir, env)?;
+                }
                 *lock(&self.phase) = Phase::Unpacking;
                 self.finish(&dir)?;
                 drop(fs::remove_dir_all(&folder));
@@ -422,6 +539,7 @@ mod tests {
             license: "MIT".to_owned(),
             notice: String::new(),
             default: false,
+            python: None,
             backend: Backend::Download,
             source,
             finish,
@@ -480,7 +598,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (zip, sha) = zip_of(dir.path());
         let pack = pack(&zip, &sha);
-        let packs = Downloader::new(dir.path().join("voices"));
+        let packs = Downloader::new(dir.path().join("voices"), None);
         assert_eq!(packs.state(&pack), InstallState::Absent);
         packs.start(&pack).unwrap();
         wait_until(&packs, &pack, |s| *s == InstallState::Ready);
@@ -492,7 +610,7 @@ mod tests {
         );
         // A new object sees the folder too: the state is on the disk.
         assert_eq!(
-            Downloader::new(dir.path().join("voices")).state(&pack),
+            Downloader::new(dir.path().join("voices"), None).state(&pack),
             InstallState::Ready
         );
     }
@@ -502,7 +620,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (zip, _) = zip_of(dir.path());
         let pack = pack(&zip, &"0".repeat(64));
-        let packs = Downloader::new(dir.path().join("voices"));
+        let packs = Downloader::new(dir.path().join("voices"), None);
         packs.start(&pack).unwrap();
         let state = wait_until(&packs, &pack, |s| matches!(s, InstallState::Failed(_)));
         assert!(matches!(state, InstallState::Failed(why) if why.contains("checksum")));
@@ -514,7 +632,7 @@ mod tests {
     fn a_missing_file_fails_and_remove_leaves_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let pack = pack(&dir.path().join("nothing.zip"), &"0".repeat(64));
-        let packs = Downloader::new(dir.path().join("voices"));
+        let packs = Downloader::new(dir.path().join("voices"), None);
         packs.start(&pack).unwrap();
         wait_until(&packs, &pack, |s| matches!(s, InstallState::Failed(_)));
         packs.remove(&pack).unwrap();
@@ -526,7 +644,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (zip, sha) = zip_of(dir.path());
         let pack = pack(&zip, &sha);
-        let packs = Downloader::new(dir.path().join("voices"));
+        let packs = Downloader::new(dir.path().join("voices"), None);
         packs.start(&pack).unwrap();
         wait_until(&packs, &pack, |s| *s == InstallState::Ready);
         packs.remove(&pack).unwrap();
@@ -558,7 +676,7 @@ mod tests {
             ]),
             Vec::new(),
         );
-        let packs = Downloader::new(dir.path().join("voices"));
+        let packs = Downloader::new(dir.path().join("voices"), None);
         packs.start(&good).unwrap();
         wait_until(&packs, &good, |s| *s == InstallState::Ready);
         let folder = packs.folder(&good).unwrap();
@@ -611,7 +729,7 @@ mod tests {
             ]),
             vec!["/usr/bin/touch".to_owned(), "@folder@/finished".to_owned()],
         );
-        let packs = Downloader::new(dir.path().join("voices"));
+        let packs = Downloader::new(dir.path().join("voices"), None);
         packs.start(&pack).unwrap();
         wait_until(&packs, &pack, |s| *s == InstallState::Ready);
         let folder = packs.folder(&pack).unwrap();

@@ -106,13 +106,11 @@ trait in `speech-out-contract`.
   the author and the size. The menu line says «только некоммерческое
   использование».
 - Silero has no Rust runtime, and the model is a `torch.package` with Python
-  code. The pack also holds a pinned `python-build-standalone` (CPython 3.12)
-  and pinned wheels (torch, numpy, scipy and their needs). It is 0.4 GB to
-  download and 1.1 GB on disk. Every file has a SHA-256 in `models.toml`. Delete
-  removes all of it.
-- `unpack` of a file unpacks an archive after its checksum is right.
-  `finish` of an entry byte-compiles the libraries, because the sandbox is
-  read-only.
+  code. The entry has the backend `python`: the bundled `uv` installs the
+  pinned CPython 3.12 into `python/` of the data folder, then the pinned
+  wheels into `voices/silero-v5-ru/venv`. It is 0.4 GB to download and
+  about 1.1 GB on disk. Delete removes the venv, not the shared Python.
+- `finish` of an entry can still run a last step on the pack folder.
 - The worker is `apps/app/silero/worker.py`. `/bin/sh` runs
   `Resources/silero/launch.sh`, a resource that the bundle seal covers.
   It speaks the same bytes as `tts-worker`. It runs under

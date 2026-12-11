@@ -10,6 +10,14 @@ catalog is `models.toml`, and the app builds it in.
 - The backend is `system` (macOS has it, no files), `bundled`
   (`models:fetch` downloads it and `app:bundle` copies it) or `download` (the
   app downloads it after the user agrees, from an `https` address).
+- The backend `python` is `download` plus a Python environment. The entry
+  has `[model.python]`: a CPython version and a `requirements` text with one
+  `name==version` line and a `--hash=sha256:` for each wheel. The bundled
+  `uv` (`Contents/MacOS/uv`) runs `python install`, `venv` and `pip install
+  --require-hashes --only-binary :all: --no-deps` with its own environment.
+  A wheel with another hash fails the install. CPython (`python/`) and the
+  wheel cache (`uv-cache/`) are shared by all python entries. `uv` runs only
+  during an install, outside the sandbox of the workers.
 - `ModelStore` in `model-registry-contract` is the API for other modules:
   `entries`, `state`, `install`, `cancel`, `remove` and `folder`. A module
   that needs a model asks the store, and never downloads by itself.

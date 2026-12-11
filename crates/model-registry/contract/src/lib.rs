@@ -41,6 +41,9 @@ pub enum Backend {
     Bundled,
     /// The app downloads the files after the user agrees.
     Download,
+    /// As `Download`, and the app also builds a Python environment for the files
+    /// with the bundled `uv`, from pinned wheels (`Entry::python`).
+    Python,
 }
 
 /// What to do with a downloaded file once its checksum is right.
@@ -94,6 +97,16 @@ pub enum Source {
     None,
 }
 
+/// The Python environment of a `Python` entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PythonEnv {
+    /// The version of `CPython` that `uv` installs, such as `3.12.16`.
+    pub version: String,
+    /// The pinned wheels, in the format of a `requirements.txt` file: one
+    /// `name==version` and one or more `--hash=sha256:<hex>` for each wheel.
+    pub requirements: String,
+}
+
 /// A voice or a model of one entry that the user picks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Variant {
@@ -128,6 +141,8 @@ pub struct Entry {
     pub default: bool,
     /// How the model gets onto this Mac.
     pub backend: Backend,
+    /// The Python environment, for the `Python` backend.
+    pub python: Option<PythonEnv>,
     /// Where the files come from.
     pub source: Source,
     /// A command that runs after all files are in place, with `@folder@` for

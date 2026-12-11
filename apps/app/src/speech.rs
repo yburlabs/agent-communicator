@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use model_registry::Catalog;
-use model_registry_adapters::Registry;
+use model_registry_adapters::{Registry, Tools};
 use model_registry_contract::{Backend, Entry, Kind, ModelStore};
 use speech_out::{Choice, Preferences};
 use speech_out_adapters::{AppleSpeaker, EngineSwitch, ExtraSpeaker, PackSpeaker, PackSpec};
@@ -59,10 +59,21 @@ pub(crate) fn model_store(data_dir: &Path) -> Option<Arc<dyn ModelStore>> {
     let bundled = std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/models")));
+    // uv is in the bundle. Python and the cache are shared by all `python` models.
+    let tools = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("uv")))
+        .filter(|uv| uv.is_file())
+        .map(|uv| Tools {
+            uv,
+            python_dir: data_dir.join("python"),
+            cache_dir: data_dir.join("uv-cache"),
+        });
     Some(Arc::new(Registry::new(
         catalog()?.clone(),
         data_dir.join("voices"),
         bundled,
+        tools,
     )))
 }
 
@@ -191,7 +202,8 @@ pub(crate) fn downloads(data_dir: &Path) -> Option<Downloads> {
     let store = model_store(data_dir)?;
     let mut engines = Vec::new();
     for entry in store.entries() {
-        if entry.kind != Kind::Tts || entry.backend != Backend::Download {
+        if entry.kind != Kind::Tts || !matches!(entry.backend, Backend::Download | Backend::Python)
+        {
             continue;
         }
         let Some(runner) = RUNNERS.iter().find(|r| r.engine == entry.engine) else {
@@ -292,7 +304,7 @@ mod tests {
                 .of_kind(Kind::Tts)
                 .find(|e| e.engine == runner.engine)
                 .unwrap();
-            assert_eq!(entry.backend, Backend::Download);
+            assert!(matches!(entry.backend, Backend::Download | Backend::Python));
         }
         assert_eq!(
             catalog.default_of(Kind::Tts).unwrap().backend,
