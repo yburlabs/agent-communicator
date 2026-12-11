@@ -11,4 +11,5 @@ mod download;
 mod registry;
 
 pub use catalog::parse;
+pub use download::Tools;
 pub use registry::Registry;

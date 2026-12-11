@@ -1,11 +1,14 @@
 //! Read the catalog: the file `models.toml`.
 //!
 //! One `[[model]]` table is one entry. A model has `[[model.file]]` tables
-//! (single files) or one `[model.zip]` table. `[[model.voice]]` tables name
+//! (single files) or one `[model.zip]` table. A `python` entry has a
+//! `[model.python]` table: the version of `CPython` and the pinned wheels. `[[model.voice]]` tables name
 //! what the user picks. `unpack` is `tar:<folder>` or `zip:<folder>`.
 
 use model_registry::Catalog;
-use model_registry_contract::{Backend, Entry, Kind, RemoteFile, Source, Unpack, Variant};
+use model_registry_contract::{
+    Backend, Entry, Kind, PythonEnv, RemoteFile, Source, Unpack, Variant,
+};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -35,8 +38,16 @@ struct Model {
     #[serde(default)]
     voice: Vec<Voice>,
     zip: Option<Zip>,
+    python: Option<Python>,
     #[serde(default)]
     file: Vec<Item>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Python {
+    version: String,
+    requirements: String,
 }
 
 #[derive(Deserialize)]
@@ -90,6 +101,7 @@ fn backend(text: &str) -> Result<Backend, String> {
         "system" => Ok(Backend::System),
         "bundled" => Ok(Backend::Bundled),
         "download" => Ok(Backend::Download),
+        "python" => Ok(Backend::Python),
         other => Err(format!("unknown backend {other}")),
     }
 }
@@ -142,6 +154,10 @@ fn entry(model: Model) -> Result<Entry, String> {
         notice: model.notice,
         default: model.default,
         source,
+        python: model.python.map(|python| PythonEnv {
+            version: python.version,
+            requirements: python.requirements,
+        }),
         finish: model.finish,
         variants: model
             .voice

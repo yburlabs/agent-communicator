@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use model_registry::Catalog;
 use model_registry_contract::{Backend, Entry, InstallState, ModelStore};
 
-use crate::download::Downloader;
+use crate::download::{Downloader, Tools};
 
 /// The models of the catalog. A `Download` entry lives in `root/<id>`. A
 /// `Bundled` entry lives in `bundled/<id>`'s place: the app gives the folder
@@ -26,10 +26,15 @@ impl Registry {
     /// A registry whose downloads go to `root`. `bundled` is the folder of the
     /// files that the app ships, if it has one.
     #[must_use]
-    pub fn new(catalog: Catalog, root: PathBuf, bundled: Option<PathBuf>) -> Self {
+    pub fn new(
+        catalog: Catalog,
+        root: PathBuf,
+        bundled: Option<PathBuf>,
+        tools: Option<Tools>,
+    ) -> Self {
         Self {
             catalog,
-            downloads: Downloader::new(root),
+            downloads: Downloader::new(root, tools),
             bundled,
         }
     }
@@ -53,21 +58,21 @@ impl ModelStore for Registry {
                 Backend::System => InstallState::Ready,
                 Backend::Bundled if self.folder(id).is_some() => InstallState::Ready,
                 Backend::Bundled => InstallState::Absent,
-                Backend::Download => self.downloads.state(entry),
+                Backend::Download | Backend::Python => self.downloads.state(entry),
             })
     }
 
     fn install(&self, id: &str) -> Result<(), String> {
         let entry = self.known(id)?;
         match entry.backend {
-            Backend::Download => self.downloads.start(entry),
+            Backend::Download | Backend::Python => self.downloads.start(entry),
             Backend::System | Backend::Bundled => Ok(()),
         }
     }
 
     fn cancel(&self, id: &str) {
         if let Some(entry) = self.catalog.get(id)
-            && entry.backend == Backend::Download
+            && matches!(entry.backend, Backend::Download | Backend::Python)
         {
             self.downloads.cancel(entry);
         }
@@ -76,7 +81,7 @@ impl ModelStore for Registry {
     fn remove(&self, id: &str) -> Result<(), String> {
         let entry = self.known(id)?;
         match entry.backend {
-            Backend::Download => self.downloads.remove(entry),
+            Backend::Download | Backend::Python => self.downloads.remove(entry),
             Backend::System | Backend::Bundled => Err(format!("{id}: this model is not removable")),
         }
     }
@@ -86,7 +91,7 @@ impl ModelStore for Registry {
         match entry.backend {
             Backend::System => None,
             Backend::Bundled => self.bundled.clone().filter(|folder| folder.is_dir()),
-            Backend::Download => self.downloads.folder(entry),
+            Backend::Download | Backend::Python => self.downloads.folder(entry),
         }
     }
 }
@@ -139,7 +144,7 @@ sha256 = "{SHA}"
 size = 1
 "#
         );
-        Registry::new(parse(&text).unwrap(), root, bundled)
+        Registry::new(parse(&text).unwrap(), root, bundled, None)
     }
 
     #[test]
