@@ -215,6 +215,8 @@ pub(crate) fn open(
         settings: Arc::new(settings.clone()),
         audit: Arc::new(audit),
         memo: Arc::new(TaskNotes { notes, journal }),
+        // No screen helper yet: the page stays as the browser shows it.
+        pilot: None,
     }));
     let worker = Worker::start(Arc::clone(&commander));
     let listener: Arc<dyn Listener> = Arc::new(Ears::new(

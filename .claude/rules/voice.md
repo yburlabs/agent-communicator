@@ -41,15 +41,14 @@ stops. The app keeps only text, never audio.
 ## Files
 
 - The journal is `transcripts.sqlite` in
-  `~/Library/Application Support/<bundle id>/`. The dev app and the release
-  app have their own.
+  `~/Library/Application Support/<bundle id>/`, one for each app.
 - The models are in `Contents/Resources/models/`. `mise run models:fetch`
   downloads them and checks their sha256 from `models.toml`.
 
 ## Try it
 
-1. Run `mise run app:install`, and click the button. Allow the microphone
-   and the system audio.
+1. Run `mise run app:install`, click the button, and allow the microphone
+   and system audio.
 2. Speak, or play a video. Click the button again. Show the last 10 turns:
 
 ```sh
@@ -58,8 +57,7 @@ sqlite3 -readonly "$dir"/transcripts.sqlite \
   "select seq, channel, text from utterances order by seq desc limit 10"
 ```
 
-To ask for the permissions again, run `tccutil reset Microphone` or
-`tccutil reset AudioCapture` with the dev bundle id.
+To ask again, run `tccutil reset Microphone` or `AudioCapture`.
 
 ## Agents
 
@@ -96,9 +94,12 @@ The app runs exactly 2 commands. The module is `voice-commands`.
 - The list of actions is the constant `ACTIONS` in the core crate, and a test
   fails when it changes. A new action needs a review of what it can reach.
   The browser adapter opens only `https://` addresses.
-- Each command is a row in the table `command_audit` of the journal file. A
-  weather request is also a note of kind `task`: `done` if the app spoke,
-  else `archived`.
+- Each command is a row in `command_audit` of the journal file. A weather
+  request is also a note of kind `task`: `done` if the app spoke, else `archived`.
+- After the forecast, the app can walk the page (`screen.rs`). The model
+  only clicks. The app scrolls, because the model scrolled 0 of 5 times.
+  A point outside the window that the app opened is refused. A run has 30
+  actions and 2 minutes at most. `stop` ends it. Each action is an audit row.
 - The requests use `/usr/bin/curl` with fixed arguments, and a stop kills it.
   The speaker is `Speaker` from `speech-out-contract`.
 
@@ -119,8 +120,7 @@ config of another app. The module is `connector`.
   `{"command": "<binary>", "args": ["mcp"]}` and the `claude mcp add` line.
 - The server names are `agent-communicator` (release) and
   `agent-communicator-dev`, so they never replace each other.
-- To check a bundle offline, run `npx -y @anthropic-ai/mcpb validate
-  manifest.json` on an unpacked copy, in a scratch folder.
+- Check a bundle: `npx -y @anthropic-ai/mcpb validate manifest.json`.
 
 ## Note taker
 
