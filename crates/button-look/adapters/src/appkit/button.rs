@@ -19,7 +19,7 @@
 use core::cell::{Cell, OnceCell, RefCell};
 
 use block2::RcBlock;
-use button_look_contract::ButtonLook;
+use button_look_contract::{ButtonLook, Throb};
 use objc2::Message as _;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -987,6 +987,13 @@ impl ButtonView {
 
     /// Swells the aurora and the figure with the sound `level`, 0 to 1,
     /// while the button listens. Reduce Motion keeps both still.
+    fn throb(&self, throb: Throb) {
+        if self.reduce_motion() && throb != Throb::Stop {
+            return;
+        }
+        self.ivars().figure.throb(throb);
+    }
+
     fn set_level(&self, level: f32) {
         if self.ivars().listening.get() && !self.reduce_motion() {
             self.ivars().aurora.swell(level, true);
@@ -1253,6 +1260,20 @@ impl FloatingButton {
     /// listening, or with Reduce Motion, it does nothing.
     pub fn set_level(&self, level: f32) {
         self.view.set_level(level);
+    }
+
+    /// Gives a hook that makes the figure throb, for a satellite that
+    /// sheds its pulses from the figure. Under Reduce Motion it does
+    /// nothing.
+    pub fn throb_hook(&self) -> Box<dyn Fn(Throb)> {
+        let view = self.view.clone();
+        Box::new(move |throb| view.throb(throb))
+    }
+
+    /// Counts the figure's throbs that play or repeat now.
+    #[must_use]
+    pub fn figure_throbs(&self) -> usize {
+        self.view.ivars().figure.throbs()
     }
 
     /// Gives the scale that the aurora swells to now.

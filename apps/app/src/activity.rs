@@ -10,9 +10,9 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use button_look_contract::ButtonLook;
+use button_look_contract::{ButtonLook, Throb};
 use notes_feed::Coalescer;
-use notes_feed_contract::{ActivitySink, Happening, SatelliteLook};
+use notes_feed_contract::{ActivitySink, Happening, SatelliteLook, Shed};
 
 /// The most happenings that the relay keeps before the feed exists.
 const EARLY_KEPT: usize = 8;
@@ -129,6 +129,38 @@ pub(crate) fn satellite_look(look: &ButtonLook) -> SatelliteLook {
         loop_seconds: satellite.loop_seconds,
         planet: satellite.planet,
         planet_line_width: satellite.planet_line_width,
+        figure_reach: satellite.figure_reach,
+    }
+}
+
+/// The button's throb for a `shed` that the satellite asks for.
+pub(crate) const fn throb(shed: Shed) -> Throb {
+    match shed {
+        Shed::Beat {
+            begin,
+            every,
+            rise,
+            fall,
+            strength,
+        } => Throb::Repeat {
+            begin,
+            every,
+            rise,
+            fall,
+            strength,
+        },
+        Shed::Once {
+            begin,
+            rise,
+            fall,
+            strength,
+        } => Throb::Once {
+            begin,
+            rise,
+            fall,
+            strength,
+        },
+        Shed::Stop => Throb::Stop,
     }
 }
 

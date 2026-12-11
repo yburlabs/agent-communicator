@@ -70,7 +70,9 @@ impl Satellite {
         window.setBackgroundColor(Some(&NSColor::clearColor()));
         // A window shadow would follow the moving orb on every frame.
         window.setHasShadow(false);
-        window.setLevel(NSFloatingWindowLevel);
+        // One level above the button, so a pulse shows over the button's
+        // glass as it leaves the figure.
+        window.setLevel(NSFloatingWindowLevel + 1);
         window.setIgnoresMouseEvents(true);
         window.setAcceptsMouseMovedEvents(true);
         window.setCollectionBehavior(

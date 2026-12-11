@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use objc2::MainThreadMarker;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
-use notes_feed::kind_style;
+use notes_feed::{Emit, kind_style};
 use notes_feed_contract::{Happening, SatelliteLook};
 
 use super::art::Pose;
@@ -134,13 +134,14 @@ fn act(feed: &FeedPanel, happening: &Happening) -> Result<(), String> {
 /// light and dark mode, with the colors and the tempo of `look`.
 ///
 /// The motions are frame sequences:
-/// - `satellite-pulse-1` to `-4`: a pulse of the beat on its way from the
-///   button's figure to the orb, turning from the button's color to the
-///   satellite's.
-/// - `satellite-land-1` to `-3`: the pulse lands: a ring opens around the
-///   mark and the glass glows.
-/// - `satellite-heard-1` and `-2`: a faint pulse for new words.
-/// - `satellite-bloom-1` to `-3`: notes landed, in the color of an idea.
+/// - `satellite-cycle-01` to `-12`: one pulse of the beat, from the shed to
+///   the landing. The figure throbs and a packet peels off its line, runs
+///   out through the glass, flashes on its edge, flies to the orb and
+///   enters it: a ring opens around the mark and the glass glows.
+/// - `satellite-turn-1` to `-4`: the big pulse of a turn.
+/// - `satellite-heard-1` to `-3`: a small pulse for new words.
+/// - `satellite-note-1` to `-4`: a pulse in the color of an idea, which
+///   blooms.
 ///
 /// The states are `satellite-rest`, `satellite-busy`, `satellite-settle`,
 /// `satellite-trouble` and `satellite-still`, under Reduce Motion.
@@ -164,28 +165,30 @@ pub fn snapshot_satellite(dir: &Path, look: &SatelliteLook) -> Result<Vec<PathBu
         };
         act(&feed, &Happening::ListeningStarted)?;
         shot("rest")?;
-        let beat = [0.1, 0.25, 0.4, 0.52, 0.62, 0.74, 0.88];
-        for (step, p) in beat.into_iter().enumerate() {
-            feed.pose(&Pose::Beat(p));
-            if step < 4 {
-                shot(&format!("pulse-{}", step + 1))?;
-            } else {
-                shot(&format!("land-{}", step - 3))?;
-            }
+        let cycle = [
+            0.03, 0.07, 0.12, 0.17, 0.22, 0.27, 0.33, 0.4, 0.47, 0.53, 0.64, 0.8,
+        ];
+        for (step, p) in cycle.into_iter().enumerate() {
+            feed.pose(&Pose::Shed(Emit::Beat, p, None));
+            shot(&format!("cycle-{:02}", step + 1))?;
         }
-        for (step, p) in [0.3, 0.6].into_iter().enumerate() {
-            feed.pose(&Pose::Heard(p));
+        for (step, p) in [0.12, 0.28, 0.42, 0.68].into_iter().enumerate() {
+            feed.pose(&Pose::Shed(Emit::Turn, p, None));
+            shot(&format!("turn-{}", step + 1))?;
+        }
+        for (step, p) in [0.12, 0.3, 0.45].into_iter().enumerate() {
+            feed.pose(&Pose::Shed(Emit::Heard, p, None));
             shot(&format!("heard-{}", step + 1))?;
         }
         feed.clear_poses();
         act(&feed, &Happening::BatchSent)?;
-        feed.pose(&Pose::Beat(0.3));
+        feed.pose(&Pose::Shed(Emit::Beat, 0.4, None));
         shot("busy")?;
         act(&feed, &Happening::BatchWrote { notes: Vec::new() })?;
         let idea = tint_color(kind_style("idea").tint);
-        for (step, p) in [0.15, 0.4, 0.75].into_iter().enumerate() {
-            feed.pose(&Pose::Bloom(p, idea.clone()));
-            shot(&format!("bloom-{}", step + 1))?;
+        for (step, p) in [0.12, 0.4, 0.66, 0.85].into_iter().enumerate() {
+            feed.pose(&Pose::Shed(Emit::Note, p, Some(idea.clone())));
+            shot(&format!("note-{}", step + 1))?;
         }
         feed.pose(&Pose::Settle(0.4));
         shot("settle")?;

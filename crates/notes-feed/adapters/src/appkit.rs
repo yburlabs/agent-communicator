@@ -4,7 +4,9 @@
 
 mod art;
 mod card;
+mod draw;
 mod hotkey;
+mod packet;
 mod panel;
 mod ring;
 mod satellite;

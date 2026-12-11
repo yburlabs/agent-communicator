@@ -1,19 +1,21 @@
 //! What the satellite shows of the app's own work, with no text.
 //!
-//! The satellite speaks one language: pulses. A pulse is a short line of
-//! light that leaves the button's figure, flows along an arc to the
-//! satellite and lands in it: a ring opens around the mark and the glass
-//! glows for a moment.
+//! The satellite speaks one language: pulses that the button's figure
+//! sheds. The figure throbs, and a glowing packet peels off its line, in
+//! the glow of the figure. The packet runs out to the edge of the glass,
+//! flashes as it crosses it, and flies free to the satellite, swelling and
+//! dimming, with a short fading tail. No path stays on screen. It enters
+//! the satellite: a ring opens around the mark and the glass glows.
 //!
-//! 1. The beat: while the satellite shows, a pulse leaves the button at the
+//! 1. The beat: while the satellite shows, the figure sheds a pulse at the
 //!    tempo of the button's own loop, and the satellite's tint breathes
 //!    with it. While the agent works the beat is twice as fast.
-//! 2. Recognition: a burst of new words sends a faint pulse that fades on
-//!    the way. A turn that goes to the journal sends a bright pulse that
-//!    lands.
-//! 3. The agent finished: notes bloom in the color of the first note's
-//!    kind, nothing to keep grays the mark for a moment, and a dim amber
-//!    dot stays after a failure or a limit pause until a batch succeeds.
+//! 2. Recognition: new words shed small, frequent pulses. A turn that goes
+//!    to the journal sheds one big pulse, with a strong throb.
+//! 3. The agent finished: notes shed a pulse in the color of the first
+//!    note's kind, which blooms in the satellite. Nothing to keep grays the
+//!    mark for a moment, and a dim amber dot stays after a failure or a
+//!    limit pause until a batch succeeds.
 //!
 //! [`Activity`] turns each [`Happening`] into the standing [`Scene`] and
 //! the one-shot [`Cue`]s. The curves below give every motion as a function
@@ -27,12 +29,23 @@ use notes_feed_contract::Happening;
 /// The shortest gap between two faint pulses, in milliseconds: at most 10
 /// a second.
 pub const HEARD_GAP_MS: i64 = 100;
-/// The seconds of a faint pulse: it fades before it reaches the satellite.
-pub const HEARD_SECONDS: f64 = 0.6;
-/// The seconds of a bright pulse: its flight and its landing.
-pub const PULSE_SECONDS: f64 = 0.9;
-/// The share of a pulse that its flight takes; the landing takes the rest.
+/// The share of a pulse at which the figure's throb peaks and the packet
+/// has peeled off its line.
+pub const SHED_SHARE: f64 = 0.12;
+/// The share of a pulse at which the packet crosses the edge of the glass.
+pub const CROSS_SHARE: f64 = 0.26;
+/// The share of a pulse at which the throb has settled again.
+pub const THROB_END_SHARE: f64 = 0.34;
+/// The share of a pulse at which the packet enters the satellite; the
+/// landing takes the rest.
 pub const TRAVEL_SHARE: f64 = 0.55;
+/// The seconds of an edge flash, as a share of a pulse.
+const FLASH_SHARE: f64 = 0.14;
+/// The lag of each dot of the tail behind the one before, as a share of a
+/// pulse.
+pub const TAIL_LAG: f64 = 0.022;
+/// The dots of a packet's tail.
+pub const TAIL_DOTS: usize = 3;
 /// The seconds of a bloom.
 pub const BLOOM_SECONDS: f64 = 0.9;
 /// The seconds in which the mark settles.
@@ -71,14 +84,81 @@ pub struct Scene {
     pub trouble: bool,
 }
 
+/// One kind of pulse that the figure sheds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Emit {
+    /// New words: a small, quick pulse with a light throb.
+    Heard,
+    /// The beat of the satellite.
+    Beat,
+    /// A turn: one big pulse with a strong throb.
+    Turn,
+    /// Notes landed: a pulse in the note's color that blooms.
+    Note,
+}
+
+impl Emit {
+    /// The seconds from the shed to the end of the landing. A beat takes
+    /// the beat's length.
+    #[must_use]
+    pub const fn seconds(self, beat: f64) -> f64 {
+        match self {
+            Self::Heard => 0.7,
+            Self::Beat => beat,
+            Self::Turn => 1.0,
+            Self::Note => 1.3,
+        }
+    }
+
+    /// The diameter of the packet, in points.
+    #[must_use]
+    pub const fn size_pt(self) -> f64 {
+        match self {
+            Self::Heard => 4.0,
+            Self::Beat => 6.0,
+            Self::Turn => 8.5,
+            Self::Note => 7.5,
+        }
+    }
+
+    /// The brightness of the packet, 0 to 1.
+    #[must_use]
+    pub const fn brightness(self) -> f64 {
+        match self {
+            Self::Heard => 0.7,
+            Self::Beat => 0.9,
+            Self::Turn | Self::Note => 1.0,
+        }
+    }
+
+    /// How hard the figure throbs as it sheds the packet, 0 to 1.
+    #[must_use]
+    pub const fn throb(self) -> f64 {
+        match self {
+            Self::Heard => 0.25,
+            Self::Beat => 0.5,
+            Self::Turn => 1.0,
+            Self::Note => 0.8,
+        }
+    }
+
+    /// Tells if the packet opens a ring in the satellite as it enters. A
+    /// small pulse only makes the glass glow a little.
+    #[must_use]
+    pub const fn rings(self) -> bool {
+        !matches!(self, Self::Heard)
+    }
+}
+
 /// A motion that plays once.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cue {
-    /// New words: a faint pulse leaves the button and fades on the way.
+    /// New words: the figure sheds a small pulse.
     Ripple,
-    /// A turn: a bright pulse flies to the satellite and lands in it.
+    /// A turn: the figure throbs and sheds one big pulse.
     Spark,
-    /// Notes landed: the satellite blooms in the color of the first note.
+    /// Notes landed: the figure sheds a pulse in the color of the first
+    /// note, and it blooms in the satellite.
     Bloom {
         /// The ids of the notes that landed.
         notes: Vec<String>,
@@ -216,22 +296,109 @@ pub fn beat_seconds(loop_seconds: f64, mood: Mood) -> f64 {
     beat.max(MIN_BEAT_SECONDS)
 }
 
-/// The lit part of a pulse's path at progress `p` of the pulse, 0 to 1: its
-/// tail and its head, as shares of the path. The line leaves the button,
-/// stretches, and is drawn into the satellite at [`TRAVEL_SHARE`].
+/// The throb of the figure at progress `p` of a pulse, 0 to 1: it swells
+/// fast to [`SHED_SHARE`] as the packet peels off, and settles by
+/// [`THROB_END_SHARE`].
 #[must_use]
-pub fn travel(p: f64) -> (f64, f64) {
-    let flight = (p / TRAVEL_SHARE).clamp(0.0, 1.0);
-    let head = ease_in_out(flight / 0.6);
-    let tail = ease_in_out((flight - 0.4) / 0.6);
-    (tail, head)
+pub fn throb(p: f64) -> f64 {
+    if p <= SHED_SHARE {
+        ease_out(p / SHED_SHARE)
+    } else {
+        1.0 - ease_in_out((p - SHED_SHARE) / (THROB_END_SHARE - SHED_SHARE))
+    }
 }
 
-/// The color of a pulse at progress `p`: 0 is the button's color, 1 the
-/// satellite's. It turns on the way.
+/// Where a packet is and how it shows, at one moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Packet {
+    /// The way it has come: 0 is the edge of the figure, 1 the edge of the
+    /// glass, 2 the edge of the satellite's mark.
+    pub reach: f64,
+    /// Its size, as a share of the packet's diameter.
+    pub size: f64,
+    /// Its opacity, 0 to 1.
+    pub alpha: f64,
+}
+
+/// The packet at progress `p` of a pulse.
+///
+/// It grows out of the figure's line, runs out to the glass faster and
+/// faster, then flies free and pulses twice on the way: it swells and
+/// dims. It shrinks into the satellite at [`TRAVEL_SHARE`], and is gone
+/// after it.
 #[must_use]
-pub fn hue_shift(p: f64) -> f64 {
-    ease_in_out(p / TRAVEL_SHARE)
+pub fn packet(p: f64) -> Packet {
+    if p <= 0.0 || p >= TRAVEL_SHARE {
+        return Packet {
+            reach: if p <= 0.0 { 0.0 } else { 2.0 },
+            size: 0.0,
+            alpha: 0.0,
+        };
+    }
+    if p <= SHED_SHARE {
+        let grow = ease_out(p / SHED_SHARE);
+        return Packet {
+            reach: 0.0,
+            size: 0.7f64.mul_add(grow, 0.3),
+            alpha: grow,
+        };
+    }
+    if p <= CROSS_SHARE {
+        let out = (p - SHED_SHARE) / (CROSS_SHARE - SHED_SHARE);
+        return Packet {
+            reach: out * out,
+            size: 1.0,
+            alpha: 1.0,
+        };
+    }
+    let flight = (p - CROSS_SHARE) / (TRAVEL_SHARE - CROSS_SHARE);
+    // Leave the glass at the speed of the run out, then ease into the orb.
+    let reach = 1.0 + flight.mul_add(2.0 - flight, 0.0).clamp(0.0, 1.0);
+    let wave = (2.0 * PI * 2.0 * flight).sin();
+    let absorb = ((flight - 0.8) / 0.2).clamp(0.0, 1.0);
+    Packet {
+        reach,
+        size: 0.22f64.mul_add(wave, 1.0) * 0.65f64.mul_add(-absorb, 1.0),
+        alpha: 0.2f64.mul_add(wave, 0.8) * (1.0 - absorb),
+    }
+}
+
+/// The dot `index` of a packet's tail at progress `p`, 0 the nearest. It
+/// follows the packet a little later, smaller and fainter, and shows only
+/// once the packet runs.
+#[must_use]
+pub fn tail(p: f64, index: usize) -> Packet {
+    let behind = f64::from(u32::try_from(index + 1).unwrap_or(1));
+    let dot = packet(TAIL_LAG.mul_add(-behind, p));
+    let fade = 0.55f64.powf(behind);
+    let runs = if dot.reach > 0.0 { 1.0 } else { 0.0 };
+    Packet {
+        reach: dot.reach,
+        size: dot.size * 0.8f64.powf(behind),
+        alpha: dot.alpha * fade * runs,
+    }
+}
+
+/// The flash on the edge of the glass at progress `p` of a pulse, as the
+/// packet crosses it: the radius of its ring as a share of its widest, and
+/// its opacity.
+#[must_use]
+pub fn edge_flash(p: f64) -> (f64, f64) {
+    let at = (p - CROSS_SHARE) / FLASH_SHARE;
+    if !(0.0..=1.0).contains(&at) {
+        return (0.0, 0.0);
+    }
+    (
+        0.8f64.mul_add(ease_out(at), 0.2),
+        0.9 * (1.0 - at).powf(1.5),
+    )
+}
+
+/// The color of a packet that has come `reach`: 0 is the button's color, 1
+/// the satellite's. It turns on the free flight.
+#[must_use]
+pub fn hue_shift(reach: f64) -> f64 {
+    ease_in_out(reach - 1.0)
 }
 
 /// The landing of a pulse at progress `p` of the pulse, 0 to 1: the radius
@@ -259,16 +426,6 @@ pub fn breath(p: f64) -> f64 {
     1.2f64.mul_add(landing(p).2 / 0.7, 0.8)
 }
 
-/// A faint pulse at progress `p`: the lit part of its path and its opacity.
-/// It fades before it reaches the satellite.
-#[must_use]
-pub fn murmur(p: f64) -> (f64, f64, f64) {
-    let p = p.clamp(0.0, 1.0);
-    let head = 0.75 * ease_out(p);
-    let tail = 0.75 * ease_out((p - 0.25).max(0.0) / 0.75);
-    (tail, head, 0.5 * (PI * p).sin())
-}
-
 /// A bloom at progress `p`, 0 to 1: the radius of its ring as a share of
 /// the orb's radius, the ring's opacity, and the opacity of the note's
 /// color in the glass and on the mark.
@@ -281,6 +438,17 @@ pub fn bloom(p: f64) -> (f64, f64, f64) {
         0.9 * (1.0 - p).powf(1.2),
         0.85 * wave,
     )
+}
+
+/// A note's pulse at progress `p`, 0 to 1: nothing before the packet
+/// enters the satellite, then the [`bloom`].
+#[must_use]
+pub fn bloom_pulse(p: f64) -> (f64, f64, f64) {
+    if p <= TRAVEL_SHARE {
+        (MARK_SHARE, 0.0, 0.0)
+    } else {
+        bloom((p - TRAVEL_SHARE) / (1.0 - TRAVEL_SHARE))
+    }
 }
 
 /// A settle at progress `p`, 0 to 1: the opacity of the gray tint.
@@ -393,16 +561,66 @@ mod tests {
     }
 
     #[test]
-    fn a_pulse_leaves_the_button_and_lands_in_the_satellite() {
-        assert_eq!(travel(0.0), (0.0, 0.0), "it starts at the button");
-        let (tail, head) = travel(TRAVEL_SHARE / 2.0);
-        assert!(head > tail && head < 1.0, "it is a line on the way");
-        let arrived = travel(TRAVEL_SHARE);
+    fn the_figure_throbs_as_it_sheds() {
+        assert!(throb(0.0).abs() < 1e-9, "it starts at rest");
         assert!(
-            (arrived.0 - 1.0).abs() < 1e-9 && (arrived.1 - 1.0).abs() < 1e-9,
-            "the satellite draws it in"
+            (throb(SHED_SHARE) - 1.0).abs() < 1e-9,
+            "it peaks at the shed"
         );
-        assert!(hue_shift(0.0).abs() < 1e-9 && (hue_shift(TRAVEL_SHARE) - 1.0).abs() < 1e-9);
+        assert!(throb(THROB_END_SHARE).abs() < 1e-9 && throb(0.8).abs() < 1e-9);
+        let peel = packet(SHED_SHARE / 2.0);
+        assert!(
+            peel.reach.abs() < 1e-9 && peel.size > 0.3 && peel.alpha > 0.5,
+            "the packet grows on the figure's line"
+        );
+    }
+
+    #[test]
+    fn a_packet_crosses_the_glass_and_enters_the_satellite() {
+        let reaches: Vec<f64> = samples(64, |p| packet(p * TRAVEL_SHARE * 0.999).reach);
+        assert!(
+            reaches.windows(2).all(|pair| pair[1] >= pair[0] - 1e-9),
+            "it never goes back"
+        );
+        assert!(
+            (packet(CROSS_SHARE).reach - 1.0).abs() < 1e-9,
+            "the glass edge"
+        );
+        let before = packet(TRAVEL_SHARE - 0.01);
+        assert!(before.reach > 1.95 && before.alpha < 0.3, "it shrinks in");
+        assert!(packet(TRAVEL_SHARE).alpha.abs() < 1e-9, "and is gone");
+        let flight: Vec<f64> = samples(32, |f| {
+            packet((TRAVEL_SHARE - CROSS_SHARE).mul_add(f * 0.75, CROSS_SHARE)).size
+        });
+        let (low, high) = flight
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(lo, hi), &s| (lo.min(s), hi.max(s)));
+        assert!(high - low > 0.3, "it swells and dims on the way");
+        assert!(
+            edge_flash(CROSS_SHARE - 0.01).1.abs() < 1e-9,
+            "no flash inside"
+        );
+        assert!(
+            edge_flash(CROSS_SHARE + 0.02).1 > 0.5,
+            "a flash at the edge"
+        );
+        assert!(hue_shift(1.0).abs() < 1e-9 && (hue_shift(2.0) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_tail_follows_smaller_and_fainter() {
+        let p = 0.4;
+        let (head, near, far) = (packet(p), tail(p, 0), tail(p, TAIL_DOTS - 1));
+        assert!(near.reach < head.reach && far.reach < near.reach);
+        assert!(near.alpha < head.alpha && far.alpha < near.alpha);
+        assert!(
+            tail(SHED_SHARE / 2.0, 0).alpha.abs() < 1e-9,
+            "no tail on the line"
+        );
+    }
+
+    #[test]
+    fn a_pulse_lands_and_the_tint_breathes() {
         assert_eq!(
             landing(0.3),
             (MARK_SHARE, 0.0, 0.0),
@@ -416,13 +634,16 @@ mod tests {
             "and fades at the edge"
         );
         assert!((breath(0.0) - 0.8).abs() < 1e-9 && breath(0.775) > 1.9);
+        assert!(bloom_pulse(0.3).2.abs() < 1e-9 && bloom_pulse(0.8).2 > 0.3);
     }
 
     #[test]
-    fn a_faint_pulse_fades_on_the_way() {
-        let (_, head, alpha) = murmur(1.0);
-        assert!(head < 1.0 && alpha.abs() < 1e-9);
-        assert!(murmur(0.5).2 > 0.4);
+    fn each_kind_sheds_its_own_pulse() {
+        assert!(Emit::Heard.size_pt() < Emit::Beat.size_pt());
+        assert!(Emit::Beat.size_pt() < Emit::Turn.size_pt());
+        assert!(Emit::Heard.throb() < Emit::Beat.throb() && Emit::Turn.throb() >= 1.0);
+        assert!(!Emit::Heard.rings() && Emit::Turn.rings());
+        assert!((Emit::Beat.seconds(1.8) - 1.8).abs() < 1e-9);
     }
 
     #[test]

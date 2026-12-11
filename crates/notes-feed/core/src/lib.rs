@@ -19,9 +19,10 @@ mod reveal;
 mod store;
 
 pub use activity::{
-    Activity, BLOOM_SECONDS, Change, Coalescer, Cue, HEARD_GAP_MS, HEARD_SECONDS, LINGER_SECONDS,
-    MARK_SHARE, MAX_BEAT_SECONDS, MIN_BEAT_SECONDS, Mood, PULSE_SECONDS, SETTLE_SECONDS, Scene,
-    TRAVEL_SHARE, beat_seconds, bloom, breath, hue_shift, landing, murmur, samples, settle, travel,
+    Activity, BLOOM_SECONDS, CROSS_SHARE, Change, Coalescer, Cue, Emit, HEARD_GAP_MS,
+    LINGER_SECONDS, MARK_SHARE, MAX_BEAT_SECONDS, MIN_BEAT_SECONDS, Mood, Packet, SETTLE_SECONDS,
+    SHED_SHARE, Scene, TAIL_DOTS, TAIL_LAG, THROB_END_SHARE, TRAVEL_SHARE, beat_seconds, bloom,
+    bloom_pulse, breath, edge_flash, hue_shift, landing, packet, samples, settle, tail, throb,
 };
 pub use mark::{FEED_MARK, Mark};
 pub use orbit::{ORBIT_SECONDS, Orbit, badge, on_orb};

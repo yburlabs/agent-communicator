@@ -125,6 +125,9 @@ fn attach(button: &FloatingButton, panel: &Rc<FeedPanel>) {
     }));
     let moved = Rc::clone(panel);
     button.set_on_move(Box::new(move |frame| moved.button_moved(frame)));
+    // The figure throbs as it sheds each pulse of the satellite.
+    let throb = button.throb_hook();
+    panel.set_on_shed(Box::new(move |shed| throb(activity::throb(shed))));
 }
 
 /// The orb's middle, from the middle of the glass circle of `button`.
