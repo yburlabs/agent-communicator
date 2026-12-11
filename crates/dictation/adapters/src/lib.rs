@@ -6,6 +6,7 @@
 //! messages are in [`wire`].
 
 mod capture;
+mod changes;
 mod file_source;
 pub mod framing;
 mod microphone;
@@ -17,6 +18,7 @@ pub mod wire;
 mod worker;
 
 pub use capture::{CpalAudioSource, available_channels};
+pub use changes::AudioChanges;
 pub use file_source::FileAudioSource;
 pub use process::ProcessRecognizer;
 pub use process_tap::set_log as set_tap_log;

@@ -29,7 +29,9 @@ use transcript_journal_contract::Journal;
 use voice_commands_contract::Listener;
 
 /// How often the product reads the list of channels.
-const POLL: Duration = Duration::from_secs(2);
+/// The slow poll of the channels. Core Audio tells of a change at once; the
+/// poll finds what it missed.
+const POLL: Duration = Duration::from_secs(10);
 /// A microphone that gives no audio for this long has stalled. A working one gives frames even in silence.
 const SILENT_AFTER: Duration = Duration::from_secs(3);
 /// How long a channel waits after a failure before the next try.
@@ -60,8 +62,11 @@ pub struct Ports {
     pub journal: Arc<dyn Journal>,
     /// The time now, in milliseconds since the Unix epoch.
     pub now_ms: Box<dyn Fn() -> i64 + Send + Sync>,
-    /// How often to read the list of channels.
+    /// How often to read the list of channels, if nothing tells of a change.
     pub poll: Duration,
+    /// Tells at once, and only once, that the list of channels may have
+    /// changed. The controller reads the list then, not only at each poll.
+    pub changed: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// Hears the words as they come. The voice commands use it.
     pub listener: Option<Arc<dyn Listener>>,
     /// When to give up on a channel that went quiet or failed.
@@ -655,6 +660,10 @@ impl Voice {
         let data_dir = places.data_dir.clone();
         let places = places.clone();
         let logged: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
+        // Core Audio tells when an app starts to play or a device comes, so
+        // the channel of a new video opens at once, not at the next poll.
+        let audio = Arc::new(dictation_adapters::AudioChanges::new());
+        let changed: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || audio.take());
         Ok(Self::new(Ports {
             recognizer: Box::new(move || {
                 let info = EngineInfo {
@@ -699,6 +708,7 @@ impl Voice {
             journal: Arc::new(journal),
             now_ms: Box::new(clock_ms),
             poll: POLL,
+            changed: Some(changed),
             listener,
             watch: Watch {
                 silent_after: Some(SILENT_AFTER),
@@ -915,6 +925,14 @@ fn control(shared: &Arc<Shared>, stopped: &AtomicBool) {
             thread::sleep(STOP_STEP);
             slept += STOP_STEP;
             release_held(shared, false);
+            if shared
+                .ports
+                .changed
+                .as_ref()
+                .is_some_and(|changed| changed())
+            {
+                break;
+            }
         }
     }
     for (channel, open) in channels {
@@ -1096,6 +1114,7 @@ mod tests {
             journal,
             now_ms: Box::new(|| 1_000_000),
             poll: Duration::from_millis(10),
+            changed: None,
             listener,
             watch: idle(),
             speaking: None,
@@ -1318,6 +1337,7 @@ mod tests {
                 i64::try_from(clock.load(Ordering::Relaxed)).unwrap_or(0) * 1_200_000
             }),
             poll: Duration::from_millis(10),
+            changed: None,
             listener: None,
             watch: idle(),
             speaking: None,
@@ -1372,6 +1392,7 @@ mod tests {
             journal: Arc::clone(&journal),
             now_ms: Box::new(|| 0),
             poll: Duration::from_millis(10),
+            changed: None,
             listener: None,
             watch: idle(),
             speaking: None,
@@ -1437,6 +1458,7 @@ mod tests {
             journal: Arc::clone(&journal),
             now_ms: Box::new(|| 0),
             poll: Duration::from_millis(10),
+            changed: None,
             listener,
             watch,
             speaking: None,
@@ -1502,6 +1524,7 @@ mod tests {
             journal,
             now_ms: Box::new(|| 0),
             poll: Duration::from_millis(10),
+            changed: None,
             listener: None,
             watch: Watch {
                 silent_after: Some(Duration::from_millis(100)),
@@ -1854,6 +1877,7 @@ mod tests {
             journal: Arc::clone(&journal),
             now_ms: Box::new(|| 0),
             poll: Duration::from_millis(10),
+            changed: None,
             listener: Some(listener),
             watch: idle(),
             speaking: Some(speaking),
