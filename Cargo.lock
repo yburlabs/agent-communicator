@@ -1565,6 +1565,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "screen-helper"
+version = "0.1.0"
+dependencies = [
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+]
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
