@@ -13,6 +13,7 @@ use speech_out::{ExtraVoice, Voice};
 use speech_out_contract::{SpeechError, SpeechHandler};
 
 use crate::catalog::{VoiceSource, voices_of};
+use crate::speaker::{Done, WarmState};
 use crate::speaker::{ProcessSpeaker, SpeakerConfig};
 
 /// An engine whose voices can be missing from this Mac.
@@ -38,7 +39,17 @@ pub trait ExtraSpeaker: Send + Sync {
 
     /// Start the worker and load `voice` now, so the next speech starts at once.
     /// It does nothing if the files are not there.
-    fn warm(&self, voice: &str, language: &str);
+    fn warm(&self, voice: &str, language: &str) {
+        self.warm_then(voice, language, None);
+    }
+
+    /// As [`Self::warm`], and `done` runs on another thread when the worker
+    /// holds the voice (`true`) or cannot load it (`false`).
+    fn warm_then(&self, voice: &str, language: &str, done: Option<Done>);
+
+    /// How ready the worker is to speak `voice`. It is `Cold` until the worker
+    /// starts, and again after it ends.
+    fn warm_state(&self, voice: &str, language: &str) -> WarmState;
 
     /// Stop the speech now.
     fn stop(&self);
@@ -199,10 +210,26 @@ impl ExtraSpeaker for PackSpeaker {
         self.speaker()?.speak_as(voice, text, language, events)
     }
 
-    fn warm(&self, voice: &str, language: &str) {
-        if let Ok(speaker) = self.speaker() {
-            speaker.warm(voice, language);
+    fn warm_then(&self, voice: &str, language: &str, done: Option<Done>) {
+        match self.speaker() {
+            Ok(speaker) => speaker.warm_then(voice, language, done),
+            Err(_) => {
+                if let Some(done) = done {
+                    done(false);
+                }
+            }
         }
+    }
+
+    fn warm_state(&self, voice: &str, language: &str) -> WarmState {
+        // No worker is built until the first warm-up: that is cold.
+        self.speaker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map_or(WarmState::Cold, |speaker| {
+                speaker.warm_state(voice, language)
+            })
     }
 
     fn stop(&self) {

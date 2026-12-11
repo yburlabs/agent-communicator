@@ -20,5 +20,5 @@ pub use apple::AppleSpeaker;
 pub use catalog::{VoiceSource, voices_of};
 pub use extra::{ExtraSpeaker, Files, PackSpeaker, PackSpec};
 pub use serve::{VoiceHost, serve};
-pub use speaker::{ProcessSpeaker, SpeakerConfig};
+pub use speaker::{Done, ProcessSpeaker, SpeakerConfig, WarmState};
 pub use switch::{ChoiceStore, EngineSwitch};
