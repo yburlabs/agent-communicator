@@ -115,13 +115,13 @@ pub(crate) fn wire(
     }
 }
 
-/// Gives `panel` the button's place, its moves and its figure.
+/// Gives `panel` the button's place, its moves and its look.
 fn attach(button: &FloatingButton, panel: &Rc<FeedPanel>) {
     panel.set_button(button.glass_frame());
-    // The moon in the satellite follows the figure of the button.
-    let moon = Rc::clone(panel);
+    // The satellite takes the colors and the tempo of the button.
+    let satellite = Rc::clone(panel);
     button.set_on_look(Box::new(move |look| {
-        moon.set_moon(activity::moon_figure(&look));
+        satellite.set_satellite_look(activity::satellite_look(&look));
     }));
     let moved = Rc::clone(panel);
     button.set_on_move(Box::new(move |frame| moved.button_moved(frame)));

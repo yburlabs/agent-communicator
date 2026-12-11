@@ -1,10 +1,11 @@
-//! The satellite: a small glass orb with today's count, which circles the
-//! button while the pointer is on it.
+//! The satellite: a small glass orb with the feed's mark, which circles the
+//! button and takes its pulses.
 //!
 //! The orbit is one Core Animation keyframe animation on the orb's layer, so
-//! the render server moves it and the app's thread stays idle. The window
-//! holds the whole path and lets every click through, except while the
-//! pointer rests on the orb.
+//! the render server moves it and the app's thread stays idle. The arm of
+//! the pulses turns with it, in the same transaction. The window holds the
+//! whole path and lets every click through, except while the pointer rests
+//! on the orb.
 #![expect(
     unsafe_code,
     reason = "CGPath building, the presentation layer and CA keys are bound as unsafe"
@@ -24,11 +25,11 @@ use objc2_app_kit::{
 };
 use objc2_core_graphics::CGMutablePath;
 use objc2_foundation::{NSPoint, NSRect, NSSize, ns_string};
-use objc2_quartz_core::{CAKeyframeAnimation, CAMediaTiming, kCAAnimationPaced};
+use objc2_quartz_core::{CAKeyframeAnimation, CAMediaTiming, CATransaction, kCAAnimationPaced};
 
 use notes_feed::{ORBIT_SECONDS, Orbit, Rect};
 
-use super::moon::MoonArt;
+use super::art::SatelliteArt;
 use super::widgets::ns;
 
 /// The key of the orbit animation on the orb's layer.
@@ -49,8 +50,8 @@ pub(crate) struct Satellite {
     orbit: Cell<Orbit>,
     angle: Cell<f64>,
     orbiting: Cell<bool>,
-    /// The moon figure in the orb, and the motions around the button.
-    art: MoonArt,
+    /// The mark in the orb, and the pulses around the button.
+    art: SatelliteArt,
 }
 
 impl Satellite {
@@ -111,7 +112,7 @@ impl Satellite {
             layer_view.setFrame(side);
             orb.addSubview(layer_view);
         }
-        let art = MoonArt::new(mtm, &orb, &host);
+        let art = SatelliteArt::new(mtm, &orb, &host);
         orb.addSubview(art.art_view());
         let count = NSTextField::labelWithString(&ns(""), mtm);
         count.setAlignment(NSTextAlignment::Center);
@@ -127,6 +128,7 @@ impl Satellite {
         host.addSubview(art.effects_view());
         host.addSubview(&orb);
         orb.setAccessibilityElement(true);
+        orb.setAccessibilityLabel(Some(&ns(notes_feed::FEED_MARK.name)));
         Self {
             window,
             orb,
@@ -142,19 +144,9 @@ impl Satellite {
         }
     }
 
-    /// The moon figure and the motions.
-    pub(crate) const fn art(&self) -> &MoonArt {
+    /// The mark and the pulses.
+    pub(crate) const fn art(&self) -> &SatelliteArt {
         &self.art
-    }
-
-    /// The button's circle in the window's view.
-    pub(crate) fn button_rect(&self) -> NSRect {
-        self.stand_in.frame()
-    }
-
-    /// The orb in the window's view, where it rests.
-    pub(crate) fn orb_rect(&self) -> NSRect {
-        self.orb.frame()
     }
 
     /// Tells if the satellite is on screen.
@@ -212,10 +204,12 @@ impl Satellite {
         self.angle.set(angle.rem_euclid(TAU));
         let bounds = self.orbit.get().bounds();
         let at = self.orbit.get().orb_at(angle);
-        self.orb.setFrame(NSRect::new(
+        let orb = NSRect::new(
             NSPoint::new(at.x - bounds.x, at.y - bounds.y),
             NSSize::new(at.width, at.height),
-        ));
+        );
+        self.orb.setFrame(orb);
+        self.art.aim(self.stand_in.frame(), orb);
     }
 
     /// The orb's frame on the screen, where it rests now.
@@ -266,7 +260,12 @@ impl Satellite {
         animation.setCalculationMode(unsafe { kCAAnimationPaced });
         animation.setDuration(ORBIT_SECONDS);
         animation.setRepeatCount(f32::INFINITY);
+        // One transaction starts the orbit and the turn of the pulses' arm,
+        // so a pulse on its way always meets the orb.
+        CATransaction::begin();
         layer.addAnimation_forKey(&animation, Some(&ns(ORBIT_KEY)));
+        self.art.turn();
+        CATransaction::commit();
         self.orbiting.set(true);
     }
 
@@ -300,6 +299,7 @@ impl Satellite {
         if let Some(layer) = self.orb.layer() {
             layer.removeAnimationForKey(&ns(ORBIT_KEY));
         }
+        self.art.stop_turn();
         self.orbiting.set(false);
     }
 
@@ -321,10 +321,12 @@ impl Satellite {
     pub(crate) fn show(&self, alpha: f64) {
         self.window.setAlphaValue(alpha);
         self.window.orderFrontRegardless();
+        self.art.start_beat();
     }
 
     pub(crate) fn hide(&self) {
         self.stop_orbit();
+        self.art.stop_beat();
         self.accept_mouse(false);
         self.window.orderOut(None);
     }

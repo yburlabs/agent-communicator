@@ -1,16 +1,19 @@
 //! What the satellite shows of the app's own work, with no text.
 //!
-//! Three signals stay apart:
+//! The satellite speaks one language: pulses. A pulse is a short line of
+//! light that leaves the button's figure, flows along an arc to the
+//! satellite and lands in it: a ring opens around the mark and the glass
+//! glows for a moment.
 //!
-//! 1. Recognition: a faint ripple leaves the button's edge for each burst
-//!    of new words, and a spark flies from the button to the satellite for
-//!    each turn that goes to the journal. The satellite stays parked while
-//!    the user listens, so the spark has a target.
-//! 2. The agent works: the figure of the satellite turns busy, with more
-//!    petals or loops, while a batch is in flight.
-//! 3. The agent finished: the figure blooms when notes land, settles when
-//!    there was nothing to keep, and a dim amber dot stays after a failure
-//!    or a limit pause until a batch succeeds again.
+//! 1. The beat: while the satellite shows, a pulse leaves the button at the
+//!    tempo of the button's own loop, and the satellite's tint breathes
+//!    with it. While the agent works the beat is twice as fast.
+//! 2. Recognition: a burst of new words sends a faint pulse that fades on
+//!    the way. A turn that goes to the journal sends a bright pulse that
+//!    lands.
+//! 3. The agent finished: notes bloom in the color of the first note's
+//!    kind, nothing to keep grays the mark for a moment, and a dim amber
+//!    dot stays after a failure or a limit pause until a batch succeeds.
 //!
 //! [`Activity`] turns each [`Happening`] into the standing [`Scene`] and
 //! the one-shot [`Cue`]s. The curves below give every motion as a function
@@ -21,33 +24,38 @@ use core::f64::consts::PI;
 
 use notes_feed_contract::Happening;
 
-/// The shortest gap between two ripples, in milliseconds: at most 10 a second.
+/// The shortest gap between two faint pulses, in milliseconds: at most 10
+/// a second.
 pub const HEARD_GAP_MS: i64 = 100;
-/// The seconds of one ripple.
-pub const RIPPLE_SECONDS: f64 = 0.9;
-/// How far a ripple grows past the button's edge, in points.
-pub const RIPPLE_REACH: f64 = 10.0;
-/// The seconds that a spark flies from the button to the satellite.
-pub const SPARK_SECONDS: f64 = 0.55;
+/// The seconds of a faint pulse: it fades before it reaches the satellite.
+pub const HEARD_SECONDS: f64 = 0.6;
+/// The seconds of a bright pulse: its flight and its landing.
+pub const PULSE_SECONDS: f64 = 0.9;
+/// The share of a pulse that its flight takes; the landing takes the rest.
+pub const TRAVEL_SHARE: f64 = 0.55;
 /// The seconds of a bloom.
 pub const BLOOM_SECONDS: f64 = 0.9;
-/// The seconds in which the figure settles.
+/// The seconds in which the mark settles.
 pub const SETTLE_SECONDS: f64 = 0.7;
 /// The seconds that the satellite stays after the last signal, so the
 /// bloom or the settle plays before it fades.
 pub const LINGER_SECONDS: f64 = 1.6;
-/// The seconds of one calm drift there and back.
-pub const CALM_DRIFT_SECONDS: f64 = 7.0;
-/// The seconds of one busy drift there and back.
-pub const BUSY_DRIFT_SECONDS: f64 = 2.4;
+/// The longest beat, in seconds: a slower loop of the button beats 2 or 3
+/// times in each of its cycles, so the satellite never looks asleep.
+pub const MAX_BEAT_SECONDS: f64 = 2.4;
+/// The shortest beat, in seconds: far below 3 flashes a second (WCAG 2.3.1).
+pub const MIN_BEAT_SECONDS: f64 = 0.8;
+/// The radius where the mark ends, as a share of the orb's radius. A
+/// landing ring starts there.
+pub const MARK_SHARE: f64 = 0.55;
 
-/// The standing figure of the satellite.
+/// The tempo of the satellite.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mood {
-    /// At rest: the calm figure drifts slowly.
+    /// At rest: the satellite beats with the button.
     #[default]
     Calm,
-    /// The agent thinks: the busy figure drifts faster.
+    /// The agent thinks: the satellite beats twice as fast.
     Busy,
 }
 
@@ -57,7 +65,7 @@ pub struct Scene {
     /// The satellite shows by itself, parked: the user listens, or the
     /// agent works on what they said.
     pub held: bool,
-    /// The figure.
+    /// The tempo.
     pub mood: Mood,
     /// A dim amber dot: the last batch failed, or a limit pauses the agent.
     pub trouble: bool,
@@ -66,16 +74,16 @@ pub struct Scene {
 /// A motion that plays once.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cue {
-    /// A ripple leaves the button's edge.
+    /// New words: a faint pulse leaves the button and fades on the way.
     Ripple,
-    /// A spark flies from the button to the satellite.
+    /// A turn: a bright pulse flies to the satellite and lands in it.
     Spark,
-    /// The figure blooms, and the count takes the color of the first note.
+    /// Notes landed: the satellite blooms in the color of the first note.
     Bloom {
         /// The ids of the notes that landed.
         notes: Vec<String>,
     },
-    /// The figure settles, with a short gray tint: checked, nothing to keep.
+    /// The mark settles, with a short gray tint: checked, nothing to keep.
     Settle,
 }
 
@@ -189,35 +197,90 @@ fn ease_in_out(p: f64) -> f64 {
     }
 }
 
-/// A ripple at progress `p`, 0 to 1: how far it has grown past the edge,
-/// in points, and its opacity.
+/// The beat of the satellite, in seconds, for a button whose loop takes
+/// `loop_seconds`. A long loop is split into whole beats, so the beat
+/// stays in step with it.
 #[must_use]
-pub fn ripple(p: f64) -> (f64, f64) {
-    let p = p.clamp(0.0, 1.0);
-    (RIPPLE_REACH * ease_out(p), 0.32 * (1.0 - p).powf(1.5))
-}
-
-/// A spark at progress `p`, 0 to 1: the share of the way from the button
-/// to the satellite, its opacity and its scale.
-#[must_use]
-pub fn spark(p: f64) -> (f64, f64, f64) {
-    let p = p.clamp(0.0, 1.0);
-    let opacity = if p < 0.15 {
-        p / 0.15
-    } else if p > 0.85 {
-        (1.0 - p) / 0.15
+pub fn beat_seconds(loop_seconds: f64, mood: Mood) -> f64 {
+    let cycle = if loop_seconds.is_finite() && loop_seconds > 0.0 {
+        loop_seconds
     } else {
-        1.0
+        MAX_BEAT_SECONDS
     };
-    (ease_in_out(p), opacity, 0.4f64.mul_add(-p, 1.0))
+    let beats = (cycle / MAX_BEAT_SECONDS).ceil().max(1.0);
+    let calm = cycle / beats;
+    let beat = match mood {
+        Mood::Calm => calm,
+        Mood::Busy => calm / 2.0,
+    };
+    beat.max(MIN_BEAT_SECONDS)
 }
 
-/// A bloom at progress `p`, 0 to 1: how far the figure has opened toward
-/// the bloom shape, its scale and the opacity of the note's color.
+/// The lit part of a pulse's path at progress `p` of the pulse, 0 to 1: its
+/// tail and its head, as shares of the path. The line leaves the button,
+/// stretches, and is drawn into the satellite at [`TRAVEL_SHARE`].
+#[must_use]
+pub fn travel(p: f64) -> (f64, f64) {
+    let flight = (p / TRAVEL_SHARE).clamp(0.0, 1.0);
+    let head = ease_in_out(flight / 0.6);
+    let tail = ease_in_out((flight - 0.4) / 0.6);
+    (tail, head)
+}
+
+/// The color of a pulse at progress `p`: 0 is the button's color, 1 the
+/// satellite's. It turns on the way.
+#[must_use]
+pub fn hue_shift(p: f64) -> f64 {
+    ease_in_out(p / TRAVEL_SHARE)
+}
+
+/// The landing of a pulse at progress `p` of the pulse, 0 to 1: the radius
+/// of the ring as a share of the orb's radius, the ring's opacity, and the
+/// glow of the glass. Nothing shows before the pulse arrives.
+#[must_use]
+pub fn landing(p: f64) -> (f64, f64, f64) {
+    let p = p.clamp(0.0, 1.0);
+    if p <= TRAVEL_SHARE {
+        return (MARK_SHARE, 0.0, 0.0);
+    }
+    let land = (p - TRAVEL_SHARE) / (1.0 - TRAVEL_SHARE);
+    (
+        (1.0 - MARK_SHARE).mul_add(ease_out(land), MARK_SHARE),
+        (1.0 - land).powf(1.5),
+        0.7 * (PI * land).sin(),
+    )
+}
+
+/// The breath of the tint at progress `p` of a beat: the share of the
+/// button's tint alpha. It rests a little below the button's tint and
+/// about doubles as the pulse lands.
+#[must_use]
+pub fn breath(p: f64) -> f64 {
+    1.2f64.mul_add(landing(p).2 / 0.7, 0.8)
+}
+
+/// A faint pulse at progress `p`: the lit part of its path and its opacity.
+/// It fades before it reaches the satellite.
+#[must_use]
+pub fn murmur(p: f64) -> (f64, f64, f64) {
+    let p = p.clamp(0.0, 1.0);
+    let head = 0.75 * ease_out(p);
+    let tail = 0.75 * ease_out((p - 0.25).max(0.0) / 0.75);
+    (tail, head, 0.5 * (PI * p).sin())
+}
+
+/// A bloom at progress `p`, 0 to 1: the radius of its ring as a share of
+/// the orb's radius, the ring's opacity, and the opacity of the note's
+/// color in the glass and on the mark.
 #[must_use]
 pub fn bloom(p: f64) -> (f64, f64, f64) {
-    let wave = (PI * p.clamp(0.0, 1.0)).sin();
-    (wave, 0.22f64.mul_add(wave, 1.0), 0.8 * wave)
+    let p = p.clamp(0.0, 1.0);
+    let wave = (PI * p).sin();
+    (
+        (1.0 - MARK_SHARE).mul_add(ease_out(p), MARK_SHARE),
+        0.9 * (1.0 - p).powf(1.2),
+        0.85 * wave,
+    )
 }
 
 /// A settle at progress `p`, 0 to 1: the opacity of the gray tint.
@@ -330,31 +393,55 @@ mod tests {
     }
 
     #[test]
-    fn each_motion_starts_and_ends_quietly() {
-        assert_eq!(ripple(0.0), (0.0, 0.32), "a ripple starts at the edge");
-        assert!(ripple(1.0).1.abs() < 1e-9, "and fades out");
-        assert!((ripple(1.0).0 - RIPPLE_REACH).abs() < 1e-9, "at its reach");
-        let (start, end) = (spark(0.0), spark(1.0));
+    fn a_pulse_leaves_the_button_and_lands_in_the_satellite() {
+        assert_eq!(travel(0.0), (0.0, 0.0), "it starts at the button");
+        let (tail, head) = travel(TRAVEL_SHARE / 2.0);
+        assert!(head > tail && head < 1.0, "it is a line on the way");
+        let arrived = travel(TRAVEL_SHARE);
         assert!(
-            start.0.abs() < 1e-9 && start.1.abs() < 1e-9,
-            "a spark starts hidden at the button"
+            (arrived.0 - 1.0).abs() < 1e-9 && (arrived.1 - 1.0).abs() < 1e-9,
+            "the satellite draws it in"
         );
+        assert!(hue_shift(0.0).abs() < 1e-9 && (hue_shift(TRAVEL_SHARE) - 1.0).abs() < 1e-9);
+        assert_eq!(
+            landing(0.3),
+            (MARK_SHARE, 0.0, 0.0),
+            "no ring before it lands"
+        );
+        let (ring, alpha, glow) = landing(0.75);
+        assert!(ring > MARK_SHARE && alpha > 0.0 && glow > 0.0, "it lands");
+        let (edge, faded, dark) = landing(1.0);
         assert!(
-            (end.0 - 1.0).abs() < 1e-9 && end.1.abs() < 1e-9,
-            "and ends hidden at the satellite"
+            (edge - 1.0).abs() < 1e-9 && faded.abs() < 1e-9 && dark.abs() < 1e-9,
+            "and fades at the edge"
         );
+        assert!((breath(0.0) - 0.8).abs() < 1e-9 && breath(0.775) > 1.9);
+    }
+
+    #[test]
+    fn a_faint_pulse_fades_on_the_way() {
+        let (_, head, alpha) = murmur(1.0);
+        assert!(head < 1.0 && alpha.abs() < 1e-9);
+        assert!(murmur(0.5).2 > 0.4);
+    }
+
+    #[test]
+    fn the_beat_follows_the_button_and_quickens_when_busy() {
+        assert!((beat_seconds(1.8, Mood::Calm) - 1.8).abs() < 1e-9);
         assert!(
-            bloom(0.0).0.abs() < 1e-9 && bloom(1.0).0.abs() < 1e-9,
-            "a bloom goes back"
+            (beat_seconds(6.0, Mood::Calm) - 2.0).abs() < 1e-9,
+            "3 beats a loop"
         );
-        assert!(
-            (bloom(0.5).1 - 1.22).abs() < 1e-9,
-            "it swells in the middle"
-        );
-        assert!(
-            settle(0.0).abs() < 1e-9 && settle(1.0).abs() < 1e-9,
-            "a settle goes back"
-        );
+        assert!((beat_seconds(1.8, Mood::Busy) - 0.9).abs() < 1e-9);
+        assert!((beat_seconds(1.2, Mood::Busy) - MIN_BEAT_SECONDS).abs() < 1e-9);
+        assert!((beat_seconds(f64::NAN, Mood::Calm) - MAX_BEAT_SECONDS).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_bloom_and_a_settle_go_back() {
+        assert!(bloom(0.0).2.abs() < 1e-9 && bloom(1.0).2.abs() < 1e-9);
+        assert!(bloom(1.0).1.abs() < 1e-9, "the ring fades");
+        assert!(settle(0.0).abs() < 1e-9 && settle(1.0).abs() < 1e-9);
     }
 
     #[test]

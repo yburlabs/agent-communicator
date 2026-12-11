@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use button_look_contract::ButtonLook;
 use notes_feed::Coalescer;
-use notes_feed_contract::{ActivitySink, Happening, MoonFigure};
+use notes_feed_contract::{ActivitySink, Happening, SatelliteLook};
 
 /// The most happenings that the relay keeps before the feed exists.
 const EARLY_KEPT: usize = 8;
@@ -108,21 +108,27 @@ impl ActivitySink for Relay {
     }
 }
 
-/// The moon of the button's `look`, for the satellite.
-pub(crate) fn moon_figure(look: &ButtonLook) -> MoonFigure {
-    let moon = button_look::moon(look);
-    MoonFigure {
-        calm: moon.calm,
-        calm_drift: moon.calm_drift,
-        busy: moon.busy,
-        busy_drift: moon.busy_drift,
-        bloom: moon.bloom,
-        planet: moon.planet,
-        line: rgb(moon.line),
-        line_width: moon.line_width,
-        planet_line_width: moon.planet_line_width,
-        shadow: (rgb(moon.shadow.0), moon.shadow.1, moon.shadow.2),
-        tint: (rgb(moon.tint.0), moon.tint.1),
+/// What the satellite takes from the button's `look`.
+pub(crate) fn satellite_look(look: &ButtonLook) -> SatelliteLook {
+    let satellite = button_look::satellite(look);
+    SatelliteLook {
+        colors: satellite.colors.iter().map(|&color| rgb(color)).collect(),
+        pulse_colors: satellite
+            .pulse_colors
+            .iter()
+            .map(|&color| rgb(color))
+            .collect(),
+        angle_deg: satellite.angle_deg,
+        tint_alpha: satellite.tint_alpha,
+        line: rgb(satellite.line),
+        shadow: (
+            rgb(satellite.shadow.0),
+            satellite.shadow.1,
+            satellite.shadow.2,
+        ),
+        loop_seconds: satellite.loop_seconds,
+        planet: satellite.planet,
+        planet_line_width: satellite.planet_line_width,
     }
 }
 

@@ -131,10 +131,11 @@ pub fn run_with(args: &[String], ledgers: &dyn Ledgers) -> ExitCode {
             appkit::snapshot(Box::new(PreviewLooks::new(key, 0)), Path::new(dir))
                 .and_then(|mut paths| {
                     paths.extend(notes_feed_adapters::appkit::snapshot_feed(Path::new(dir))?);
-                    let moon = activity::moon_figure(&PreviewLooks::new(key, 0).first_look());
-                    paths.extend(notes_feed_adapters::appkit::snapshot_moon(
+                    let look =
+                        activity::satellite_look(&PreviewLooks::new(key, 0).first_look());
+                    paths.extend(notes_feed_adapters::appkit::snapshot_satellite(
                         Path::new(dir),
-                        &moon,
+                        &look,
                     )?);
                     Ok(paths)
                 })

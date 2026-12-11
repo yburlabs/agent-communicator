@@ -17,10 +17,10 @@ mod drift;
 mod figure;
 mod gradient;
 mod look;
-mod moon;
 mod permute;
+mod satellite;
 
-pub use moon::{MOON_POINTS, Moon, detail, moon, moon_curves};
+pub use satellite::{PLANET_POINTS, Satellite, satellite};
 
 use button_look_contract::{ButtonLook, Color, Curve, LedgerError, LookKey, LookLedger};
 

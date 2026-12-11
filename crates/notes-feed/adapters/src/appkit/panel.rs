@@ -33,11 +33,11 @@ use notes_feed::{
     PANEL_MARGIN, Rect, Reveal, SOURCE_CHIPS, Scene, Stage, badge, copy_text, days, empty_state,
     kind_style, mini_text, on_orb, place, speech_text, spoken_share, taker_off_line,
 };
-use notes_feed_contract::{ActivitySink, FeedNote, FeedStore, Filter, Happening, MoonFigure};
+use notes_feed_contract::{ActivitySink, FeedNote, FeedStore, Filter, Happening, SatelliteLook};
 use speech_out_contract::{Speaker, SpeechError, SpeechEvent};
 
+use super::art::Pose;
 use super::card::{self, Card};
-use super::moon::Pose;
 use super::satellite::Satellite;
 use super::views::{
     ActionTarget, Command, DashButton, FeedWindow, FlippedView, Key, MORPH_SECONDS, RootView,
@@ -700,9 +700,7 @@ impl Feed {
         if self.stage() != Stage::Mini {
             return;
         }
-        let held = self.activity.borrow().scene().held;
-        // While the user listens the orb stays parked, so a spark can reach it.
-        if self.on_button.get() && !self.reduce_motion() && !held {
+        if self.on_button.get() && !self.reduce_motion() {
             self.satellite.start_orbit();
         } else {
             self.satellite.freeze();
@@ -995,13 +993,17 @@ impl Feed {
         }
     }
 
-    /// Shows the satellite by itself, parked on the side with free space.
+    /// Shows the satellite by itself, from the side with free space. It
+    /// circles the button, unless Reduce Motion holds it there.
     fn park_satellite(&self) {
         self.render_mini();
         let button = self.state.borrow().button;
         let orbit = Orbit::around(button);
         self.satellite
             .place(button, orbit.park_angle(self.visible()));
+        if !self.reduce_motion() {
+            self.satellite.start_orbit();
+        }
         if self.satellite.is_shown() {
             return;
         }
@@ -1050,10 +1052,9 @@ impl Feed {
             return;
         }
         let art = self.satellite.art();
-        let (button, orb) = (self.satellite.button_rect(), self.satellite.orb_rect());
         match cue {
-            Cue::Ripple => art.ripple(button),
-            Cue::Spark => art.spark(button, orb),
+            Cue::Ripple => art.ripple(),
+            Cue::Spark => art.spark(),
             Cue::Bloom { notes } => {
                 self.render_mini();
                 art.bloom(&self.note_color(notes));
@@ -1074,11 +1075,10 @@ impl Feed {
     }
 
     /// Draws one frame of a motion as still values, for snapshots.
-    pub(crate) fn pose(&self, pose: Pose) {
-        let (button, orb) = (self.satellite.button_rect(), self.satellite.orb_rect());
+    pub(crate) fn pose(&self, pose: &Pose) {
         let art = self.satellite.art();
         art.clear_poses();
-        art.pose(pose, button, orb);
+        art.pose(pose);
     }
 
     /// Keeps the full view as large as the window, and the wrapping labels
@@ -2117,41 +2117,42 @@ impl FeedPanel {
         super::signals::register(&self.feed, on_change)
     }
 
-    /// Draws the moon of the button's look in the orb.
-    pub fn set_moon(&self, figure: MoonFigure) {
-        self.feed.satellite.art().set_shapes(figure);
+    /// Gives the satellite the colors, the line and the tempo of the
+    /// button's look.
+    pub fn set_satellite_look(&self, look: SatelliteLook) {
+        self.feed.satellite.art().set_look(look);
     }
 
-    /// The figure's mood now.
+    /// The satellite's tempo now.
     #[must_use]
-    pub fn moon_mood(&self) -> Mood {
+    pub fn satellite_mood(&self) -> Mood {
         self.feed.satellite.art().mood()
     }
 
-    /// Tells if the figure drifts now.
+    /// The seconds of the satellite's beat, if it beats now.
     #[must_use]
-    pub fn moon_drifts(&self) -> bool {
-        self.feed.satellite.art().drifts()
+    pub fn satellite_beat(&self) -> Option<f64> {
+        self.feed.satellite.art().beat()
     }
 
     /// Tells if the amber dot shows.
     #[must_use]
-    pub fn moon_trouble(&self) -> bool {
+    pub fn satellite_trouble(&self) -> bool {
         self.feed.satellite.art().has_trouble()
     }
 
-    /// The ripples and sparks that still play.
+    /// The one-shot pulses, landings and blooms that still play.
     #[must_use]
     pub fn motions(&self) -> usize {
         self.feed.satellite.art().motions()
     }
 
     /// Draws one frame of a motion as still values, for snapshots.
-    pub(crate) fn pose(&self, pose: Pose) {
+    pub(crate) fn pose(&self, pose: &Pose) {
         self.feed.pose(pose);
     }
 
-    /// Ends the poses, so the figure rests again.
+    /// Ends the poses, so the satellite rests again.
     pub(crate) fn clear_poses(&self) {
         self.feed.satellite.art().clear_poses();
     }

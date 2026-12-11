@@ -106,6 +106,7 @@ objc2-quartz-core = {
     "CAAnimation",
     "CABase",
     "CAFrameRateRange",
+    "CAGradientLayer",
     "CALayer",
     "CAMediaTiming",
     "CAMediaTimingFunction",

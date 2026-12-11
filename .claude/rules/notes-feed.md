@@ -7,14 +7,17 @@ The notes feed is a Liquid Glass panel next to the button. The module is
 - Hover on the button shows the satellite: a glass orb, a third of the
   button. It shows no number: its tooltip has the count for today and the
   newest title. It parks on the side with more free screen space.
-- The orb circles the button while the pointer is on the button. Off the
-  button, and always under Reduce Motion, it rests where it is. One Core
+- The orb circles the button while the pointer is on the button, and while
+  it shows by itself. Off the button during a hover it rests where it is, so
+  the pointer can catch it. Under Reduce Motion it always rests. One Core
   Animation keyframe animation moves it, so the app's thread stays idle.
-- The orb is a small copy of the button at rest: the same clear glass and
-  tint, and the button's own figure as the same white line with its
-  shadow. The figure drifts and turns slowly against the clock.
-  `button_look::moon` makes it from the look, and the app passes it to the
-  feed as `MoonFigure`.
+- The orb is the first of a family of satellites: the button's clear glass
+  with the button's colors at rest as its tint, and a still mark in the
+  button's white line with its shadow. Each satellite has its own mark
+  (`Mark` in core). The feed's mark is 3 lines of a list (`FEED_MARK`). The
+  mark never moves or changes its shape.
+- `button_look::satellite` takes the colors, the line and the loop tempo
+  from the look, and the app passes them to the feed as `SatelliteLook`.
 - The satellite and the full panel follow the button. The button tells each
   move, at each step of a drag, and each change of screen. The orb parks
   again on the side with more free space there.
@@ -54,8 +57,9 @@ The notes feed is a Liquid Glass panel next to the button. The module is
 - Liquid Glass does not draw offscreen. To draw the panel to a file, run
   `cargo run -p app -- --snapshot <dir>`: it uses a solid fill, and a gray
   disc with the button's figure stands in for the button, at its real size.
-  The `moon-*` files show the satellite beside it in
-  each state of the app's work, with frames of each motion.
+  The `satellite-*` files show the satellite beside it in each state of the
+  app's work, with frames of each motion: `satellite-pulse-*` for a pulse on
+  its way and `satellite-land-*` for its landing.
 
 ## Activity signals
 
@@ -63,18 +67,34 @@ The satellite shows that the app works, with motion and no text. The voice
 input and the note taker tell a `Happening` to the `ActivitySink` port of
 `notes-feed-contract`. The rules are `Activity` in `notes-feed` core.
 
+The satellite speaks in pulses. A pulse is a short line of light that
+leaves the edge of the button's figure, flows along an arc to the orb and
+turns from the first to the last color of the button's lit gradient. It
+lands in the orb: a ring opens from the mark to the edge, and the glass
+glows for a moment.
+
+- The beat: while the satellite shows, a pulse leaves the button at the
+  tempo of the button's loop (`beat_seconds`), and the tint breathes with
+  it, at its strongest as the pulse lands. A loop over 2.4 s gives 2 or 3
+  beats in each cycle. The tint's gradient sways slowly over 8 beats.
 - While the user listens, or a batch is in flight, the satellite shows by
-  itself, parked. It does not orbit, so a spark can reach it.
-- A partial ripples off the edge of the button: at most 10 a second. A
-  committed turn sends one spark from the button to the orb.
-- While the agent works, the figure gains petals or loops and drifts
-  faster. A written note blooms, and its line takes the color of the
-  note's kind for a moment. A batch with nothing to keep grays the line for
-  a moment.
-- A failure or a limit pause shows a dim amber dot until a batch ends well.
-- The figure drifts and turns with Core Animation at 12 or 24
-  frames a second. The app runs no timer for it.
-- Under Reduce Motion the figure stays still: no ripple, no flight and no
-  drift. A spark is a short tint of the line.
+  itself and circles the button.
+- A partial sends a faint pulse that fades on the way: at most 10 a second.
+  A committed turn sends a bright pulse that lands.
+- While the agent works the beat is twice as fast, at most one beat in
+  0.8 s. A written note blooms: a ring and a glow in the color of the
+  note's kind open behind the white mark. A batch with nothing to keep
+  grays the mark for a moment.
+- A failure or a limit pause shows a dim amber dot and dims the mark until
+  a batch ends well.
+- The pulses ride an arm layer that turns about the button's middle, in
+  the same transaction as the orbit, so a pulse always reaches the orb.
+  Each beat is one set of repeating keyframe animations at 30 frames a
+  second, added at once so the parts stay in step. The app runs no timer.
+- The curves of every motion are in `notes-feed` core (`travel`,
+  `landing`, `breath`, `murmur`, `bloom` and `settle`).
+- Under Reduce Motion the satellite stays still: no orbit, no beat and no
+  pulse. The tint stays at the button's alpha, and a turn, a bloom or a
+  settle is a short tint of the mark.
 - The dev app logs each happening and its cues as `activity` lines in
   `voice.log`.

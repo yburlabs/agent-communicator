@@ -2,9 +2,9 @@
 //! button and expands into the full feed, and the global shortcut that opens
 //! it.
 
+mod art;
 mod card;
 mod hotkey;
-mod moon;
 mod panel;
 mod ring;
 mod satellite;
@@ -16,7 +16,7 @@ mod widgets;
 pub use hotkey::{SHORTCUT_KEY, SHORTCUT_TEXT, register_shortcut};
 pub use notes_feed::Stage;
 pub use panel::{FeedPanel, FeedParts, KeyCommand};
-pub use snapshot::{snapshot_feed, snapshot_moon};
+pub use snapshot::{snapshot_feed, snapshot_satellite};
 
 /// Gives the main-thread marker that every `AppKit` call needs.
 ///

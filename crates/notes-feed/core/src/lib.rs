@@ -12,16 +12,18 @@
 #![forbid(unsafe_code)]
 
 mod activity;
+mod mark;
 mod orbit;
 mod place;
 mod reveal;
 mod store;
 
 pub use activity::{
-    Activity, BLOOM_SECONDS, BUSY_DRIFT_SECONDS, CALM_DRIFT_SECONDS, Change, Coalescer, Cue,
-    HEARD_GAP_MS, LINGER_SECONDS, Mood, RIPPLE_REACH, RIPPLE_SECONDS, SETTLE_SECONDS,
-    SPARK_SECONDS, Scene, bloom, ripple, samples, settle, spark,
+    Activity, BLOOM_SECONDS, Change, Coalescer, Cue, HEARD_GAP_MS, HEARD_SECONDS, LINGER_SECONDS,
+    MARK_SHARE, MAX_BEAT_SECONDS, MIN_BEAT_SECONDS, Mood, PULSE_SECONDS, SETTLE_SECONDS, Scene,
+    TRAVEL_SHARE, beat_seconds, bloom, breath, hue_shift, landing, murmur, samples, settle, travel,
 };
+pub use mark::{FEED_MARK, Mark};
 pub use orbit::{ORBIT_SECONDS, Orbit, badge, on_orb};
 pub use place::{GAP, Rect, place};
 pub use reveal::{DWELL_SECONDS, Event, GRACE_SECONDS, PANEL_MARGIN, Reveal, Stage, Step};
