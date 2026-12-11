@@ -161,6 +161,8 @@ while let request = pending ?? queue.next() {
             writer.failed("the voice does not load: \(error)")
             exit(1)
         }
+        // The app waits for this reply to know that the voice is loaded.
+        writer.ready()
     case .speak(let id, let language, let text):
         pending = await speak(id: id, language: language, text: text)
     }

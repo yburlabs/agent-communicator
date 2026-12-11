@@ -12,6 +12,7 @@ use speech_out_contract::{Speaker, SpeechError, SpeechHandler};
 
 use crate::apple::AppleSpeaker;
 use crate::extra::ExtraSpeaker;
+use crate::speaker::{Done, WarmState};
 
 /// Where the choice of the user is kept.
 pub trait ChoiceStore: Send + Sync {
@@ -193,6 +194,24 @@ impl EngineSwitch {
                 }
                 return;
             }
+        }
+    }
+
+    /// How ready a downloaded voice is. A voice of macOS needs no warm-up.
+    #[must_use]
+    pub fn extra_warm_state(&self, engine: &str, voice: &str, language: &str) -> WarmState {
+        self.extras
+            .iter()
+            .find(|extra| extra.engine() == engine)
+            .map_or(WarmState::Ready, |extra| extra.warm_state(voice, language))
+    }
+
+    /// Load a downloaded voice now. `done` runs on another thread when it is
+    /// ready (`true`) or cannot load (`false`). It loads only this voice.
+    pub fn warm_extra(&self, engine: &str, voice: &str, language: &str, done: Done) {
+        match self.extras.iter().find(|extra| extra.engine() == engine) {
+            Some(extra) => extra.warm_then(voice, language, Some(done)),
+            None => done(false),
         }
     }
 
@@ -422,11 +441,23 @@ mod tests {
             Ok(())
         }
 
-        fn warm(&self, voice: &str, language: &str) {
+        fn warm_then(&self, voice: &str, language: &str, done: Option<Done>) {
             self.warmed
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push((voice.to_owned(), language.to_owned()));
+            if let Some(done) = done {
+                done(true);
+            }
+        }
+
+        fn warm_state(&self, voice: &str, _: &str) -> WarmState {
+            let warmed = self.warmed.lock().unwrap_or_else(PoisonError::into_inner);
+            if warmed.iter().any(|(v, _)| v == voice) {
+                WarmState::Ready
+            } else {
+                WarmState::Cold
+            }
         }
 
         fn stop(&self) {}
@@ -458,5 +489,37 @@ mod tests {
             .with_extras(none)
             .warm();
         assert!(idle.warmed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_voice_is_cold_until_it_warms_and_a_system_voice_is_always_ready() {
+        let fake = Arc::new(Fake::default());
+        let extras: Vec<Arc<dyn ExtraSpeaker>> = vec![Arc::<Fake>::clone(&fake)];
+        let piper = Arc::new(Counting::default());
+        let switch = switch(Preferences::default(), &piper).with_extras(extras);
+        assert_eq!(switch.extra_warm_state("fake", "v", "ru"), WarmState::Cold);
+        let told = Arc::new(Mutex::new(None));
+        let sink = Arc::clone(&told);
+        switch.warm_extra(
+            "fake",
+            "v",
+            "ru",
+            Box::new(move |ok| *sink.lock().unwrap() = Some(ok)),
+        );
+        assert_eq!(*told.lock().unwrap(), Some(true));
+        assert_eq!(switch.extra_warm_state("fake", "v", "ru"), WarmState::Ready);
+        assert_eq!(
+            switch.extra_warm_state("other", "v", "ru"),
+            WarmState::Ready
+        );
+        let missing = Arc::new(Mutex::new(None));
+        let absent = Arc::clone(&missing);
+        switch.warm_extra(
+            "nope",
+            "v",
+            "ru",
+            Box::new(move |ok| *absent.lock().unwrap() = Some(ok)),
+        );
+        assert_eq!(*missing.lock().unwrap(), Some(false), "no such engine");
     }
 }

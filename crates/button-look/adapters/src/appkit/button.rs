@@ -1549,6 +1549,39 @@ impl FloatingButton {
             })
     }
 
+    /// Gives whether each item of the submenu at `index` can be clicked.
+    #[must_use]
+    pub fn submenu_enabled(&self, index: isize) -> Vec<bool> {
+        self.view
+            .menu()
+            .and_then(|menu| menu.itemAtIndex(index))
+            .and_then(|item| item.submenu())
+            .map_or_else(Vec::new, |sub| {
+                sub.itemArray()
+                    .iter()
+                    .map(|item| item.isEnabled())
+                    .collect()
+            })
+    }
+
+    /// Asks the open submenu at `index` for its lines again, as its timer does.
+    pub fn refresh_submenu(&self, index: isize) {
+        let Some(sub) = self
+            .view
+            .menu()
+            .and_then(|menu| menu.itemAtIndex(index))
+            .and_then(|item| item.submenu())
+        else {
+            return;
+        };
+        if let Some(target) = usize::try_from(index)
+            .ok()
+            .and_then(|i| self.view.ivars().choice_targets.borrow().get(i).cloned())
+        {
+            target.refresh(&sub);
+        }
+    }
+
     /// Chooses the item `line` of the submenu at `index`, as a click on it does.
     pub fn choose_submenu_item(&self, index: isize, line: isize) {
         if let Some(sub) = self

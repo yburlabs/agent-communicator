@@ -5,7 +5,7 @@
 //! at the first speech and stops after it has been idle for a while, because
 //! the voices take a few hundred megabytes of memory.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufReader, Write};
 use std::path::PathBuf;
@@ -27,6 +27,34 @@ use crate::playback::{Command as Play, Playback};
 
 /// How long the worker stays after the last speech.
 const IDLE: Duration = Duration::from_secs(60);
+
+/// Tells when a voice that was asked to load is ready (`true`) or failed.
+pub type Done = Box<dyn FnOnce(bool) + Send>;
+
+/// How ready a voice is to speak.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WarmState {
+    /// The worker has not loaded the voice: the first speech waits for it.
+    Cold,
+    /// The worker loads the voice now.
+    Warming,
+    /// The worker holds the voice: a speech starts at once.
+    Ready,
+}
+
+/// The voices that the worker holds or loads, as `(language, voice)`. The
+/// supervisor writes it and any thread reads it, so a menu can show it.
+#[derive(Debug, Default)]
+struct Book {
+    ready: HashSet<(String, String)>,
+    loading: HashSet<(String, String)>,
+}
+
+type SharedBook = Arc<Mutex<Book>>;
+
+fn book_of(book: &SharedBook) -> std::sync::MutexGuard<'_, Book> {
+    book.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// What the speaker needs to start.
 #[derive(Clone, Debug)]
@@ -87,6 +115,7 @@ enum Message {
     Warm {
         language: String,
         voice: String,
+        done: Option<Done>,
     },
     Stop,
     /// A reply of the worker with the number of the worker that wrote it.
@@ -100,8 +129,12 @@ enum Message {
 
 struct Worker {
     number: u64,
-    /// The voice that the worker holds for each language.
+    /// The voice that the worker holds for each language, asked or loaded.
     loaded: HashMap<String, String>,
+    /// The worker said it started: it sends `Ready` once, then once for each load.
+    started: bool,
+    /// The loads that the worker did not confirm yet, oldest first.
+    loads: VecDeque<Load>,
     child: Child,
     stdin: ChildStdin,
     reader: Option<JoinHandle<()>>,
@@ -119,6 +152,12 @@ impl Worker {
     }
 }
 
+struct Load {
+    language: String,
+    voice: String,
+    done: Vec<Done>,
+}
+
 struct Current {
     id: u64,
     gate: Arc<Gate>,
@@ -128,6 +167,7 @@ struct Current {
 struct Supervisor {
     config: SpeakerConfig,
     inbox: mpsc::Sender<Message>,
+    book: SharedBook,
     worker: Option<Worker>,
     workers: u64,
     current: Option<Current>,
@@ -169,6 +209,8 @@ impl Supervisor {
         self.worker = Some(Worker {
             number,
             loaded: HashMap::new(),
+            started: false,
+            loads: VecDeque::new(),
             child,
             stdin,
             reader: Some(reader),
@@ -232,6 +274,14 @@ impl Supervisor {
         .and_then(|()| worker.stdin.flush())
         .map_err(|e| SpeechError::Failed(e.to_string()))?;
         worker.loaded.insert(language.to_owned(), voice.to_owned());
+        worker.loads.push_back(Load {
+            language: language.to_owned(),
+            voice: voice.to_owned(),
+            done: Vec::new(),
+        });
+        book_of(&self.book)
+            .loading
+            .insert((language.to_owned(), voice.to_owned()));
         Ok(())
     }
 
@@ -250,9 +300,25 @@ impl Supervisor {
         }
     }
 
-    /// A failure here is not told: the next speech tries again and says why.
-    fn warm(&mut self, language: &str, voice: &str) {
+    /// Load `voice` for `language` and tell `done` when the worker holds it. A
+    /// failure is not told to the user: the next speech tries again and says why.
+    fn warm(&mut self, language: &str, voice: &str, done: Option<Done>) {
+        let key = (language.to_owned(), voice.to_owned());
         if self.current.is_some() {
+            // A speech runs: do not load now. The caller marked the voice as
+            // loading, so take the mark back unless a load is on its way.
+            let on_its_way = self.worker.as_ref().is_some_and(|w| {
+                w.loads
+                    .iter()
+                    .any(|l| l.language == language && l.voice == voice)
+            });
+            let ready = book_of(&self.book).ready.contains(&key);
+            if !on_its_way {
+                book_of(&self.book).loading.remove(&key);
+            }
+            if let Some(done) = done {
+                done(ready);
+            }
             return;
         }
         self.last_used = Instant::now();
@@ -265,7 +331,22 @@ impl Supervisor {
             .and_then(|()| self.ensure_voice(language, voice))
             .is_err()
         {
+            // This tells the callbacks of the loads that were on their way.
             self.drop_worker();
+            if let Some(done) = done {
+                done(false);
+            }
+            return;
+        }
+        let Some(done) = done else { return };
+        let waiting = self.worker.as_mut().and_then(|w| {
+            w.loads
+                .iter_mut()
+                .rfind(|l| l.language == language && l.voice == voice)
+        });
+        match waiting {
+            Some(load) => load.done.push(done),
+            None => done(true),
         }
     }
 
@@ -317,7 +398,7 @@ impl Supervisor {
             return;
         }
         match reply {
-            Reply::Ready => {}
+            Reply::Ready => self.confirm_load(),
             Reply::Failed(reason) => {
                 self.fail_current(&reason);
                 // A worker that failed to load has no voices, so it is no use.
@@ -346,9 +427,43 @@ impl Supervisor {
         }
     }
 
+    /// The worker sent `Ready`: it started, or it finished the oldest load.
+    fn confirm_load(&mut self) {
+        let Some(worker) = self.worker.as_mut() else {
+            return;
+        };
+        if !worker.started {
+            worker.started = true;
+            return;
+        }
+        let Some(load) = worker.loads.pop_front() else {
+            return;
+        };
+        {
+            let mut book = book_of(&self.book);
+            let key = (load.language, load.voice);
+            book.loading.remove(&key);
+            // A language holds one voice: the new one replaced the old one.
+            book.ready.retain(|(language, _)| *language != key.0);
+            book.ready.insert(key)
+        };
+        for done in load.done {
+            done(true);
+        }
+    }
+
     fn drop_worker(&mut self) {
-        if let Some(worker) = self.worker.take() {
+        if let Some(mut worker) = self.worker.take() {
+            let loads = std::mem::take(&mut worker.loads);
             worker.stop();
+            {
+                let mut book = book_of(&self.book);
+                book.ready.clear();
+                book.loading.clear();
+            };
+            for done in loads.into_iter().flat_map(|load| load.done) {
+                done(false);
+            }
         }
     }
 
@@ -361,7 +476,11 @@ impl Supervisor {
                 text,
                 gate,
             } => self.speak(id, &language, &voice, &text, &gate),
-            Message::Warm { language, voice } => self.warm(&language, &voice),
+            Message::Warm {
+                language,
+                voice,
+                done,
+            } => self.warm(&language, &voice, done),
             Message::Stop => self.cancel(),
             Message::Reply(number, reply) => self.reply(number, reply),
             Message::WorkerGone(number) => {
@@ -386,10 +505,12 @@ fn supervise(
     config: SpeakerConfig,
     inbox: mpsc::Sender<Message>,
     messages: &mpsc::Receiver<Message>,
+    book: SharedBook,
 ) {
     let mut supervisor = Supervisor {
         config,
         inbox,
+        book,
         worker: None,
         workers: 0,
         current: None,
@@ -418,6 +539,7 @@ fn supervise(
 /// the default sound output.
 pub struct ProcessSpeaker {
     voices: Vec<speech_out::Voice>,
+    book: SharedBook,
     inbox: mpsc::Sender<Message>,
     next_id: AtomicU64,
     /// The gate of the speech that runs, so `stop` can close it at once.
@@ -441,12 +563,15 @@ impl ProcessSpeaker {
         let voices = config.voices.iter().map(|v| v.voice.clone()).collect();
         let (inbox, messages) = mpsc::channel();
         let own = inbox.clone();
+        let book = SharedBook::default();
+        let shared = Arc::clone(&book);
         let thread = thread::Builder::new()
             .name("speech-supervisor".to_owned())
-            .spawn(move || supervise(config, own, &messages))
+            .spawn(move || supervise(config, own, &messages, shared))
             .map_err(|e| e.to_string())?;
         Ok(Self {
             voices,
+            book,
             inbox,
             next_id: AtomicU64::new(1),
             gate: Mutex::new(None),
@@ -499,14 +624,53 @@ impl ProcessSpeaker {
     /// Start the worker and load `voice` for `language` now, without a speech.
     /// The worker still ends after the idle time.
     pub fn warm(&self, voice: &str, language: &str) {
+        self.warm_then(voice, language, None);
+    }
+
+    /// As [`Self::warm`], and `done` runs when the worker holds the voice
+    /// (`true`), or when it cannot load it (`false`). It runs on another thread.
+    pub fn warm_then(&self, voice: &str, language: &str, done: Option<Done>) {
         let wanted = language_base(language);
-        if voice_for(&self.voices, &wanted).is_some() {
-            // A closed inbox means the speaker is gone, and there is nothing to warm.
-            let sent: Result<(), _> = self.inbox.send(Message::Warm {
-                language: wanted,
-                voice: voice.to_owned(),
-            });
-            drop(sent);
+        if voice_for(&self.voices, &wanted).is_none() {
+            if let Some(done) = done {
+                done(false);
+            }
+            return;
+        }
+        let key = (wanted.clone(), voice.to_owned());
+        {
+            let mut book = book_of(&self.book);
+            if book.ready.contains(&key) {
+                drop(book);
+                if let Some(done) = done {
+                    done(true);
+                }
+                return;
+            }
+            // The menu shows the voice as loading from now on, not from the
+            // moment the supervisor thread reads the message.
+            book.loading.insert(key)
+        };
+        // A closed inbox means the speaker is gone, and there is nothing to warm.
+        let sent: Result<(), _> = self.inbox.send(Message::Warm {
+            language: wanted,
+            voice: voice.to_owned(),
+            done,
+        });
+        drop(sent);
+    }
+
+    /// How ready `voice` is for `language`.
+    #[must_use]
+    pub fn warm_state(&self, voice: &str, language: &str) -> WarmState {
+        let key = (language_base(language), voice.to_owned());
+        let book = book_of(&self.book);
+        if book.ready.contains(&key) {
+            WarmState::Ready
+        } else if book.loading.contains(&key) {
+            WarmState::Warming
+        } else {
+            WarmState::Cold
         }
     }
 }

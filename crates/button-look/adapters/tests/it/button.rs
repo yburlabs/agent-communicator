@@ -48,6 +48,10 @@ pub(crate) fn trials() -> Vec<Trial> {
             choice_menu_checks_one_line_and_runs_the_choice,
         ),
         trial(
+            "button::choice_menu_grays_a_line_and_updates_it_in_place",
+            choice_menu_grays_a_line_and_updates_it_in_place,
+        ),
+        trial(
             "button::notes_item_shows_status_and_asks_before_it_turns_on",
             notes_item_shows_status_and_asks_before_it_turns_on,
         ),
@@ -540,6 +544,7 @@ fn choice_menu_checks_one_line_and_runs_the_choice() -> Result<(), String> {
                     id: "auto".to_owned(),
                     title: "Auto".to_owned(),
                     checked: false,
+                    enabled: true,
                 },
                 ChoiceEntry::Separator,
                 ChoiceEntry::Heading("Русский".to_owned()),
@@ -547,6 +552,7 @@ fn choice_menu_checks_one_line_and_runs_the_choice() -> Result<(), String> {
                     id: "system:a".to_owned(),
                     title: "Katya (Premium)".to_owned(),
                     checked: true,
+                    enabled: true,
                 },
             ]
         }),
@@ -575,6 +581,46 @@ fn choice_menu_checks_one_line_and_runs_the_choice() -> Result<(), String> {
             chosen.borrow()
         ),
     )
+}
+
+fn choice_menu_grays_a_line_and_updates_it_in_place() -> Result<(), String> {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use button_look_adapters::appkit::{ChoiceEntry, ChoiceMenu};
+
+    let button = button()?;
+    let warming = Rc::new(Cell::new(true));
+    let chosen: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let (state, seen) = (Rc::clone(&warming), Rc::clone(&chosen));
+    button.add_choice_menu(ChoiceMenu {
+        title: "Voice".to_owned(),
+        entries: Box::new(move || {
+            let waiting = state.get();
+            vec![ChoiceEntry::Item {
+                id: "v".to_owned(),
+                title: if waiting { "Voice: loading" } else { "Voice" }.to_owned(),
+                checked: false,
+                enabled: !waiting,
+            }]
+        }),
+        confirm: Box::new(|_| None),
+        choose: Box::new(move |id| seen.borrow_mut().push(id.to_owned())),
+    });
+    check(
+        button.submenu_enabled(0) == [false] && button.submenu_titles(0) == ["Voice: loading"],
+        "a voice that loads is gray",
+    )?;
+    button.choose_submenu_item(0, 0);
+    check(chosen.borrow().is_empty(), "a gray line does nothing")?;
+    warming.set(false);
+    button.refresh_submenu(0);
+    check(
+        button.submenu_enabled(0) == [true] && button.submenu_titles(0) == ["Voice"],
+        "the open menu turns the line on in place",
+    )?;
+    button.choose_submenu_item(0, 0);
+    check(*chosen.borrow() == ["v"], "a ready line runs")
 }
 
 fn notes_item_shows_status_and_asks_before_it_turns_on() -> Result<(), String> {

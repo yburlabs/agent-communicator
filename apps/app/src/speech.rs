@@ -196,7 +196,11 @@ impl Downloads {
 /// The speaker is silent until the files are on this Mac.
 pub(crate) fn downloads(data_dir: &Path) -> Option<Downloads> {
     let exe = std::env::current_exe().ok()?;
-    let macos = exe.parent()?;
+    downloads_in(exe.parent()?, data_dir)
+}
+
+/// As [`downloads`], for the bundle whose programs are in `macos`.
+fn downloads_in(macos: &Path, data_dir: &Path) -> Option<Downloads> {
     let runtime = find_runtime(&macos.parent()?.join("Frameworks"))?;
     let resources = macos.parent()?.join("Resources");
     let store = model_store(data_dir)?;

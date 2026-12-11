@@ -32,6 +32,12 @@ trait in `speech-out-contract`.
   ends after 60 seconds of silence, so a silent app holds no speech memory.
   The app sends a voice when its language is first spoken, so a voice that
   nobody hears is never in memory.
+- A downloaded voice has a warm state: cold, warming or ready. A worker sends
+  `Ready` once at its start and once after each load, so the app knows when a
+  voice can speak. The menu line of a voice that loads is gray and says
+  «готовится…». The open menu changes the line in place. A click on a cold
+  voice loads only that voice and speaks the sample when it is ready. A
+  worker that ends after 60 s makes its voices cold again.
 - `tts-worker` is sandboxed like `asr-worker`: no network and no user files.
   It gets the voice files on stdin and writes sentence events and PCM on
   stdout. The bytes name no engine (`speech_out_adapters::framing`).
