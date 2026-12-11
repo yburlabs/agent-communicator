@@ -9,7 +9,7 @@ use libtest_mimic::Trial;
 use notes_feed::{Change, Cue, Mood};
 use notes_feed_adapters::appkit::{FeedPanel, FeedParts, Stage, main_thread};
 use notes_feed_adapters::sample::SampleStore;
-use notes_feed_contract::{Happening, SatelliteLook};
+use notes_feed_contract::{Happening, SatelliteLook, Shed};
 use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize};
 
 use crate::{check, trial};
@@ -24,8 +24,8 @@ pub(crate) fn trials() -> Vec<Trial> {
             listening_shows_the_satellite_and_stopping_hides_it,
         ),
         trial(
-            "a_turn_sends_a_pulse_that_lands",
-            a_turn_sends_a_pulse_that_lands,
+            "the_figure_sheds_each_pulse_in_step",
+            the_figure_sheds_each_pulse_in_step,
         ),
         trial(
             "the_beat_quickens_lands_and_settles",
@@ -74,6 +74,7 @@ fn look() -> SatelliteLook {
         loop_seconds: 1.8,
         planet: Vec::new(),
         planet_line_width: 0.06,
+        figure_reach: 0.5,
     }
 }
 
@@ -143,22 +144,62 @@ fn listening_shows_the_satellite_and_stopping_hides_it() -> Result<(), String> {
     )
 }
 
-fn a_turn_sends_a_pulse_that_lands() -> Result<(), String> {
+/// Keeps each shed that `panel` asks of the button's figure.
+fn sheds(panel: &FeedPanel) -> Rc<RefCell<Vec<Shed>>> {
+    let kept = Rc::new(RefCell::new(Vec::new()));
+    let keep = Rc::clone(&kept);
+    panel.set_on_shed(Box::new(move |shed| keep.borrow_mut().push(shed)));
+    kept
+}
+
+fn same(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+fn the_figure_sheds_each_pulse_in_step() -> Result<(), String> {
     let panel = panel(false)?;
+    let kept = sheds(&panel);
     tell(&panel, &Happening::ListeningStarted);
+    let beat = kept.borrow().last().copied();
+    check(
+        matches!(beat, Some(Shed::Beat { every, rise, strength, .. })
+            if same(every, 1.8) && same(rise, 0.12 * 1.8) && same(strength, 0.5)),
+        &format!("the figure throbs at each beat: {beat:?}"),
+    )?;
     let before = panel.motions();
     tell(&panel, &Happening::Committed);
     check(
-        panel.motions() == before + 3,
+        panel.motions() == before + 2,
         &format!(
-            "the pulse, its ring and its glow play: {}",
+            "a turn's packet flies and lands: {}",
             panel.motions() - before
         ),
     )?;
-    tell(&panel, &Happening::Heard);
+    let turn = kept.borrow().last().copied();
     check(
-        panel.motions() == before + 4,
-        "a faint pulse plays alone, with no landing",
+        matches!(turn, Some(Shed::Once { rise, strength, .. })
+            if same(rise, 0.12) && same(strength, 1.0)),
+        &format!("the figure throbs hard as it sheds it: {turn:?}"),
+    )?;
+    tell(&panel, &Happening::Heard);
+    let small = kept.borrow().last().copied();
+    check(
+        panel.motions() == before + 4
+            && matches!(small, Some(Shed::Once { strength, .. }) if same(strength, 0.25)),
+        &format!("new words shed a small pulse with a light throb: {small:?}"),
+    )?;
+    tell(&panel, &Happening::BatchSent);
+    let busy = kept.borrow().last().copied();
+    check(
+        matches!(busy, Some(Shed::Beat { every, .. }) if same(every, 0.9)),
+        &format!("a busy agent sheds twice as fast: {busy:?}"),
+    )?;
+    tell(&panel, &Happening::BatchNothing);
+    tell(&panel, &Happening::ListeningStopped);
+    panel.finish_linger();
+    check(
+        kept.borrow().last() == Some(&Shed::Stop),
+        "the throbs stop as the satellite hides",
     )
 }
 
@@ -247,7 +288,13 @@ fn reduce_motion_keeps_the_satellite_still() -> Result<(), String> {
     tell(&panel, &Happening::Heard);
     check(panel.motions() == 0, "no faint pulse either")?;
     tell(&panel, &Happening::BatchWrote { notes: Vec::new() });
-    check(panel.motions() == 0, "a bloom is only a tint")
+    check(panel.motions() == 0, "a bloom is only a tint")?;
+    let kept = sheds(&panel);
+    tell(&panel, &Happening::Committed);
+    check(
+        kept.borrow().iter().all(|shed| matches!(shed, Shed::Stop)),
+        &format!("the figure never throbs: {:?}", kept.borrow()),
+    )
 }
 
 fn hover_while_listening_lets_the_pointer_catch_the_orb() -> Result<(), String> {

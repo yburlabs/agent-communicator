@@ -2,6 +2,7 @@
 //! loops, clicks, drags and menu.
 
 use button_look_adapters::appkit::{FloatingButton, main_thread};
+use button_look_contract::Throb;
 use libtest_mimic::Trial;
 use objc2_app_kit::NSEvent;
 use objc2_foundation::NSPoint;
@@ -25,6 +26,10 @@ pub(crate) fn trials() -> Vec<Trial> {
         trial(
             "button::level_swells_only_while_listening",
             level_swells_only_while_listening,
+        ),
+        trial(
+            "button::the_figure_throbs_as_it_sheds",
+            the_figure_throbs_as_it_sheds,
         ),
         trial(
             "button::listening_hook_hears_each_click",
@@ -95,6 +100,49 @@ fn button() -> Result<FloatingButton, String> {
     button.hide_from_user();
     button.set_reduce_motion(Some(false));
     Ok(button)
+}
+
+fn the_figure_throbs_as_it_sheds() -> Result<(), String> {
+    let button = button()?;
+    let throb = button.throb_hook();
+    check(button.figure_throbs() == 0, "no throb at first")?;
+    throb(Throb::Repeat {
+        begin: 0.0,
+        every: 1.8,
+        rise: 0.2,
+        fall: 0.4,
+        strength: 0.5,
+    });
+    check(
+        button.figure_throbs() == 1,
+        "the figure throbs at each beat",
+    )?;
+    throb(Throb::Once {
+        begin: 0.0,
+        rise: 0.12,
+        fall: 0.2,
+        strength: 1.0,
+    });
+    check(button.figure_throbs() == 2, "one throb plays over the beat")?;
+    throb(Throb::Stop);
+    check(
+        button.figure_throbs() == 1,
+        "the beat stops, and the one throb plays out",
+    )?;
+    let still = self::button()?;
+    still.set_reduce_motion(Some(true));
+    let still_throb = still.throb_hook();
+    still_throb(Throb::Repeat {
+        begin: 0.0,
+        every: 1.8,
+        rise: 0.2,
+        fall: 0.4,
+        strength: 0.5,
+    });
+    check(
+        still.figure_throbs() == 0,
+        "under Reduce Motion the figure holds still",
+    )
 }
 
 /// Clicks the button.

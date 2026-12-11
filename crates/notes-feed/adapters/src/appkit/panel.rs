@@ -29,11 +29,13 @@ use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSTimer, NSUserDef
 use objc2_quartz_core::CAMediaTimingFunction;
 
 use notes_feed::{
-    Activity, Change, Cue, DWELL_SECONDS, Event, GRACE_SECONDS, KINDS, LINGER_SECONDS, Mood, Orbit,
-    PANEL_MARGIN, Rect, Reveal, SOURCE_CHIPS, Scene, Stage, badge, copy_text, days, empty_state,
-    kind_style, mini_text, on_orb, place, speech_text, spoken_share, taker_off_line,
+    Activity, Change, Cue, DWELL_SECONDS, Emit, Event, GRACE_SECONDS, KINDS, LINGER_SECONDS, Mood,
+    Orbit, PANEL_MARGIN, Rect, Reveal, SOURCE_CHIPS, Scene, Stage, badge, copy_text, days,
+    empty_state, kind_style, mini_text, on_orb, place, speech_text, spoken_share, taker_off_line,
 };
-use notes_feed_contract::{ActivitySink, FeedNote, FeedStore, Filter, Happening, SatelliteLook};
+use notes_feed_contract::{
+    ActivitySink, FeedNote, FeedStore, Filter, Happening, SatelliteLook, Shed,
+};
 use speech_out_contract::{Speaker, SpeechError, SpeechEvent};
 
 use super::art::Pose;
@@ -1053,11 +1055,11 @@ impl Feed {
         }
         let art = self.satellite.art();
         match cue {
-            Cue::Ripple => art.ripple(),
-            Cue::Spark => art.spark(),
+            Cue::Ripple => art.shed(Emit::Heard, None),
+            Cue::Spark => art.shed(Emit::Turn, None),
             Cue::Bloom { notes } => {
                 self.render_mini();
-                art.bloom(&self.note_color(notes));
+                art.shed(Emit::Note, Some(&self.note_color(notes)));
             }
             Cue::Settle => art.settle(),
         }
@@ -2121,6 +2123,12 @@ impl FeedPanel {
     /// button's look.
     pub fn set_satellite_look(&self, look: SatelliteLook) {
         self.feed.satellite.art().set_look(look);
+    }
+
+    /// Calls `hook` for each throb of the button's figure: the figure
+    /// sheds every pulse of the satellite, on the clock of Core Animation.
+    pub fn set_on_shed(&self, hook: Box<dyn Fn(Shed)>) {
+        self.feed.satellite.art().set_on_shed(hook);
     }
 
     /// The satellite's tempo now.

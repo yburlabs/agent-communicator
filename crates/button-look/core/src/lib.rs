@@ -20,7 +20,7 @@ mod look;
 mod permute;
 mod satellite;
 
-pub use satellite::{PLANET_POINTS, Satellite, satellite};
+pub use satellite::{FIGURE_SHARE, PLANET_POINTS, Satellite, satellite};
 
 use button_look_contract::{ButtonLook, Color, Curve, LedgerError, LookKey, LookLedger};
 

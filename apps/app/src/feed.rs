@@ -125,6 +125,9 @@ fn attach(button: &FloatingButton, panel: &Rc<FeedPanel>) {
     }));
     let moved = Rc::clone(panel);
     button.set_on_move(Box::new(move |frame| moved.button_moved(frame)));
+    // The figure throbs as it sheds each pulse of the satellite.
+    let throb = button.throb_hook();
+    panel.set_on_shed(Box::new(move |shed| throb(activity::throb(shed))));
 }
 
 /// The orb's middle, from the middle of the glass circle of `button`.
@@ -202,7 +205,15 @@ pub(crate) fn follow_check(seen: bool) -> Result<Vec<String>, String> {
     let mut screen = 1;
     while button.move_to_screen(screen) {
         let (dx, dy) = orb_offset(&button, &panel);
-        if dx.hypot(dy) > 80.0 {
+        let glass = button.glass_frame();
+        // The orb is on its orbit around the button, not left behind.
+        let orbit = notes_feed::Orbit::around(notes_feed::Rect::new(
+            glass.origin.x,
+            glass.origin.y,
+            glass.size.width,
+            glass.size.height,
+        ));
+        if dx.hypot(dy) > orbit.radius + 1.0 {
             return Err(format!(
                 "the orb stayed behind on screen {screen}: {dx:.0} {dy:.0}"
             ));

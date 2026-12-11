@@ -225,6 +225,43 @@ pub struct SatelliteLook {
     pub planet: Vec<(f64, f64)>,
     /// The button's own line width, as a share of its radius.
     pub planet_line_width: f64,
+    /// How far out the button's figure reaches, as a share of its radius:
+    /// a pulse peels off the figure there.
+    pub figure_reach: f64,
+}
+
+/// A shed of the button's figure, which the satellite asks of the button
+/// so the figure throbs as a pulse leaves it. Times are on the clock of
+/// Core Animation (`CACurrentMediaTime`), so both play in step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shed {
+    /// The figure sheds at each beat from `begin`, every `every` seconds,
+    /// until the next `Beat` or `Stop`.
+    Beat {
+        /// The time of the first shed's start.
+        begin: f64,
+        /// The seconds from one shed to the next.
+        every: f64,
+        /// The seconds to the throb's peak.
+        rise: f64,
+        /// The seconds from the peak back to rest.
+        fall: f64,
+        /// How hard the figure throbs, 0 to 1.
+        strength: f64,
+    },
+    /// One shed from `begin`, over the beat.
+    Once {
+        /// The time of its start.
+        begin: f64,
+        /// The seconds to the throb's peak.
+        rise: f64,
+        /// The seconds from the peak back to rest.
+        fall: f64,
+        /// How hard the figure throbs, 0 to 1.
+        strength: f64,
+    },
+    /// The beat stops: the satellite hides or holds still.
+    Stop,
 }
 
 #[cfg(test)]

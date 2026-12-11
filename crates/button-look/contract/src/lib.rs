@@ -421,6 +421,40 @@ impl fmt::Display for LedgerError {
 
 impl std::error::Error for LedgerError {}
 
+/// A throb of the figure: it swells and its line grows bolder for a
+/// moment, then settles. Times are on the clock of Core Animation
+/// (`CACurrentMediaTime`), so another window can play in step with it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Throb {
+    /// A throb at each beat from `begin`, every `every` seconds, until the
+    /// next `Repeat` or `Stop`.
+    Repeat {
+        /// The time of the first throb's start.
+        begin: f64,
+        /// The seconds from one throb to the next.
+        every: f64,
+        /// The seconds to the throb's peak.
+        rise: f64,
+        /// The seconds from the peak back to rest.
+        fall: f64,
+        /// How hard, 0 to 1.
+        strength: f64,
+    },
+    /// One throb from `begin`, over any repeating ones.
+    Once {
+        /// The time of its start.
+        begin: f64,
+        /// The seconds to its peak.
+        rise: f64,
+        /// The seconds from the peak back to rest.
+        fall: f64,
+        /// How hard, 0 to 1.
+        strength: f64,
+    },
+    /// No more repeating throbs.
+    Stop,
+}
+
 #[cfg(test)]
 mod tests {
     use super::LedgerError;

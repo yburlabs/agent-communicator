@@ -2,7 +2,8 @@
 //!
 //! The line draws the curve. The echo draws it again, faint and a little
 //! later. The comet is a short bright piece of the line that runs along
-//! it. The spin layer turns the figure, and the swell layer inside it
+//! it. The spin layer turns the figure, the throb layer inside it swells
+//! it for a moment as it sheds a pulse, and the swell layer inside that
 //! scales it with the sound level.
 //!
 //! The modes:
@@ -24,8 +25,8 @@
 use core::cell::Cell;
 use core::f64::consts::TAU;
 
-use button_look::{figure_frames, next_figure};
-use button_look_contract::{Curve, Figure, Srgb};
+use button_look::{FIGURE_SHARE, figure_frames, next_figure};
+use button_look_contract::{Curve, Figure, Srgb, Throb};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_core_foundation::{CFRetained, CFType, CGPoint, CGRect, CGSize};
@@ -35,7 +36,8 @@ use objc2_quartz_core::{
     CAAnimation, CABasicAnimation, CACurrentMediaTime, CAFrameRateRange, CAKeyframeAnimation,
     CALayer, CAMediaTiming, CAMediaTimingFunction, CAShapeLayer, CATransaction, CATransform3D,
     CATransition, NSValueCATransform3DAdditions, kCAFillModeBackwards, kCALineCapRound,
-    kCALineJoinRound, kCAMediaTimingFunctionEaseInEaseOut, kCATransitionFade,
+    kCALineJoinRound, kCAMediaTimingFunctionEaseInEaseOut, kCAMediaTimingFunctionEaseOut,
+    kCAMediaTimingFunctionLinear, kCATransitionFade,
 };
 
 use super::aurora::Mode;
@@ -47,8 +49,6 @@ use super::style::{FigureMotion, morph_steps, swell_scale};
 const POINTS: usize = 600;
 /// The keyframes of one morph cycle, out and back.
 const MORPH_STEPS: u32 = 16;
-/// The share of the circle radius that the figure fills.
-const FIGURE_SHARE: f64 = 0.58;
 /// The comet width, relative to the line width.
 const COMET_WIDTH: f64 = 1.9;
 /// The time in which a new shape or mode blends in, in seconds.
@@ -73,6 +73,14 @@ const COMET_START_KEY: &str = "figure-comet-start";
 const SPIN_KEY: &str = "figure-spin";
 /// The key of one melt into the next figure on hover. It ends on its own.
 const WANDER_KEY: &str = "figure-wander";
+/// The key of the throbs at each beat, and of one throb.
+const THROB_BEAT_KEY: &str = "figure-throb-beat";
+const THROB_ONCE_KEY: &str = "figure-throb-once";
+/// How much a throb of strength 1 swells the figure.
+const THROB_SCALE: f64 = 0.1;
+/// How much bolder a throb of strength 1 makes the line, as a share of
+/// its width.
+const THROB_WIDTH: f64 = 0.7;
 /// The keys of the animations that loop while a mode lasts.
 const FLOW_KEYS: [&str; 4] = [MORPH_KEY, COMET_END_KEY, COMET_START_KEY, SPIN_KEY];
 
@@ -80,6 +88,7 @@ const FLOW_KEYS: [&str; 4] = [MORPH_KEY, COMET_END_KEY, COMET_START_KEY, SPIN_KE
 #[derive(Debug)]
 pub(crate) struct FigureLayers {
     spin: Retained<CALayer>,
+    throb: Retained<CALayer>,
     swell: Retained<CALayer>,
     echo: Retained<CAShapeLayer>,
     line: Retained<CAShapeLayer>,
@@ -197,9 +206,12 @@ impl FigureLayers {
         let frame = CGRect::new(CGPoint::ZERO, size);
         let spin = CALayer::new();
         spin.setFrame(frame);
+        let throb = CALayer::new();
+        throb.setFrame(frame);
+        spin.addSublayer(&throb);
         let swell = CALayer::new();
         swell.setFrame(frame);
-        spin.addSublayer(&swell);
+        throb.addSublayer(&swell);
         let shape = || {
             let layer = CAShapeLayer::new();
             layer.setFrame(frame);
@@ -218,6 +230,7 @@ impl FigureLayers {
         comet.setOpacity(0.0);
         Self {
             spin,
+            throb,
             swell,
             echo,
             line,
@@ -525,6 +538,70 @@ impl FigureLayers {
         });
     }
 
+    /// Plays `throb`: the figure swells and its line grows bolder, then
+    /// settles. A repeating throb replaces the last one; one throb plays
+    /// over it.
+    pub(crate) fn throb(&self, throb: Throb) {
+        let (key, begin, every, rise, fall, strength, repeat) = match throb {
+            Throb::Stop => {
+                for layer in [&*self.throb, &self.line] {
+                    layer.removeAnimationForKey(&NSString::from_str(THROB_BEAT_KEY));
+                }
+                return;
+            }
+            Throb::Repeat {
+                begin,
+                every,
+                rise,
+                fall,
+                strength,
+            } => (THROB_BEAT_KEY, begin, every, rise, fall, strength, true),
+            Throb::Once {
+                begin,
+                rise,
+                fall,
+                strength,
+            } => (
+                THROB_ONCE_KEY,
+                begin,
+                rise + fall,
+                rise,
+                fall,
+                strength,
+                false,
+            ),
+        };
+        let (rise, fall) = (rise.max(0.01), fall.max(0.01));
+        let every = every.max(rise + fall);
+        let times = [0.0, rise / every, (rise + fall) / every, 1.0];
+        let strength = strength.clamp(0.0, 1.0);
+        let scale = THROB_SCALE.mul_add(strength, 1.0);
+        let bolder = self.line.lineWidth() * THROB_WIDTH * strength;
+        let begin = self.throb.convertTime_fromLayer(begin, None);
+        let swell = throb_keyframes(ns_string!("transform.scale"), [1.0, scale, 1.0, 1.0], times);
+        let line = throb_keyframes(ns_string!("lineWidth"), [0.0, bolder, 0.0, 0.0], times);
+        line.setAdditive(true);
+        for (layer, animation) in [(&*self.throb, swell), (&*self.line, line)] {
+            animation.setDuration(every);
+            animation.setBeginTime(begin);
+            if repeat {
+                forever(&animation);
+            }
+            layer.addAnimation_forKey(&animation, Some(&NSString::from_str(key)));
+        }
+    }
+
+    /// Counts the throbs that play or repeat now.
+    pub(crate) fn throbs(&self) -> usize {
+        [THROB_BEAT_KEY, THROB_ONCE_KEY]
+            .into_iter()
+            .filter(|key| {
+                // SAFETY: animationForKey: gives a read-only copy of the animation.
+                unsafe { self.throb.animationForKey(&NSString::from_str(key)) }.is_some()
+            })
+            .count()
+    }
+
     /// Gives the scale that the swell goes to.
     pub(crate) fn swell_target(&self) -> f64 {
         self.swell.transform().m11
@@ -548,6 +625,32 @@ impl FigureLayers {
             .filter(|key| FLOW_KEYS.contains(&key.as_str()))
             .count()
     }
+}
+
+/// A throb's keyframes of `key`: up fast to the peak, back with ease, then
+/// at rest to the next beat.
+fn throb_keyframes(
+    key: &NSString,
+    values: [f64; 4],
+    times: [f64; 4],
+) -> Retained<CAKeyframeAnimation> {
+    let animation = CAKeyframeAnimation::animationWithKeyPath(Some(key));
+    let values = values.map(NSNumber::new_f64);
+    let times = times.map(NSNumber::new_f64);
+    // SAFETY: the names are constants that Core Animation sets at load time.
+    let curves = unsafe {
+        [
+            kCAMediaTimingFunctionEaseOut,
+            kCAMediaTimingFunctionEaseInEaseOut,
+            kCAMediaTimingFunctionLinear,
+        ]
+    }
+    .map(CAMediaTimingFunction::functionWithName);
+    // SAFETY: a scale and a line width take numbers.
+    unsafe { animation.setValues(Some(&*NSArray::from_retained_slice(&values.map(object)))) };
+    animation.setKeyTimes(Some(&NSArray::from_retained_slice(&times)));
+    animation.setTimingFunctions(Some(&NSArray::from_retained_slice(&curves)));
+    animation
 }
 
 /// Fades the opacity of `layer` from `from` to `to`.

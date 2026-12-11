@@ -6,6 +6,9 @@ use button_look_contract::{ButtonLook, Srgb};
 
 use crate::figure;
 
+/// The share of the button's radius that the unit circle of its figure
+/// fills.
+pub const FIGURE_SHARE: f64 = 0.58;
 /// The points of the button's figure that a snapshot draws.
 pub const PLANET_POINTS: usize = 120;
 /// The radius of the button's glass circle, in points, which the line's
@@ -35,6 +38,8 @@ pub struct Satellite {
     pub planet: Vec<(f64, f64)>,
     /// The button's own line width, as a share of its radius.
     pub planet_line_width: f64,
+    /// How far out the figure reaches, as a share of the button's radius.
+    pub figure_reach: f64,
 }
 
 /// The satellite look of `look`.
@@ -56,8 +61,12 @@ pub fn satellite(look: &ButtonLook) -> Satellite {
             look.palette.line_shadow.radius_pt / PLANET_RADIUS_PT,
         ),
         loop_seconds: look.animation.primary.period_s,
-        planet,
         planet_line_width: look.figure.line_width,
+        figure_reach: FIGURE_SHARE
+            * planet
+                .iter()
+                .fold(0.0, |far: f64, &(x, y)| far.max(x.hypot(y))),
+        planet,
     }
 }
 
@@ -79,6 +88,10 @@ mod tests {
                 "serial {serial}"
             );
             assert_eq!(satellite.planet.len(), PLANET_POINTS, "serial {serial}");
+            assert!(
+                satellite.figure_reach > 0.3 && satellite.figure_reach <= FIGURE_SHARE + 1e-9,
+                "the figure reaches out inside the glass, serial {serial}"
+            );
             assert!(
                 satellite
                     .planet
