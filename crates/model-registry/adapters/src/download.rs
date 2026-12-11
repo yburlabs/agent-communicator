@@ -403,7 +403,10 @@ impl Run {
                 OsStr::new("-r"),
                 requirements.as_os_str(),
             ],
-        )
+        )?;
+        // The wheels are in the venv now. Drop the cache, so 0.8 GB of wheels
+        // does not stay on disk. A second python model downloads them again.
+        self.uv(tools, &[OsStr::new("cache"), OsStr::new("clean")])
     }
 
     /// Run the `finish` command of the pack on its folder.

@@ -15,8 +15,9 @@ catalog is `models.toml`, and the app builds it in.
   `name==version` line and a `--hash=sha256:` for each wheel. The bundled
   `uv` (`Contents/MacOS/uv`) runs `python install`, `venv` and `pip install
   --require-hashes --only-binary :all: --no-deps` with its own environment.
-  A wheel with another hash fails the install. CPython (`python/`) and the
-  wheel cache (`uv-cache/`) are shared by all python entries. `uv` runs only
+  A wheel with another hash fails the install. CPython (`python/`) is shared by all python
+  entries. After an install, `uv cache clean` empties the wheel cache
+  (`uv-cache/`), so a second model downloads its wheels again. `uv` runs only
   during an install, outside the sandbox of the workers.
 - `ModelStore` in `model-registry-contract` is the API for other modules:
   `entries`, `state`, `install`, `cancel`, `remove` and `folder`. A module
