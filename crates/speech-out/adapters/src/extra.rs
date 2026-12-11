@@ -1,18 +1,18 @@
 //! Voices of other engines, which the app downloads on request.
 //!
-//! [`PackSpeaker`] runs the speech worker on the files of a [`Pack`] once they
-//! are on this Mac. [`EngineSwitch`](crate::EngineSwitch) sees only the
+//! [`PackSpeaker`] runs the speech worker on the files of a model of the
+//! registry once they are on this Mac. [`EngineSwitch`](crate::EngineSwitch) sees only the
 //! [`ExtraSpeaker`] trait, so a new downloaded engine is a new implementation.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use model_registry_contract::ModelStore;
 use speech_out::{ExtraVoice, Voice};
 use speech_out_contract::{SpeechError, SpeechHandler};
 
 use crate::catalog::VoiceSource;
-use crate::packs::{Pack, Packs};
 use crate::speaker::{ProcessSpeaker, SpeakerConfig};
 
 /// An engine whose voices can be missing from this Mac.
@@ -55,8 +55,8 @@ pub type Files = fn(&Path) -> (PathBuf, PathBuf, Vec<(String, PathBuf)>);
 pub struct PackSpec {
     /// The name of the engine.
     pub engine: String,
-    /// The pack that holds the files.
-    pub pack: Pack,
+    /// The id of the entry in the model store that holds the files.
+    pub model: String,
     /// The languages that the voices speak.
     pub languages: Vec<String>,
     /// The names of the voices.
@@ -77,7 +77,7 @@ pub struct PackSpec {
 /// at the first speech, after the pack is ready.
 pub struct PackSpeaker {
     spec: PackSpec,
-    packs: Arc<Packs>,
+    store: Arc<dyn ModelStore>,
     speaker: Mutex<Option<Arc<ProcessSpeaker>>>,
 }
 
@@ -92,10 +92,10 @@ impl std::fmt::Debug for PackSpeaker {
 impl PackSpeaker {
     /// A speaker for `spec`. Nothing runs until the first speech.
     #[must_use]
-    pub const fn new(spec: PackSpec, packs: Arc<Packs>) -> Self {
+    pub const fn new(spec: PackSpec, store: Arc<dyn ModelStore>) -> Self {
         Self {
             spec,
-            packs,
+            store,
             speaker: Mutex::new(None),
         }
     }
@@ -110,8 +110,8 @@ impl PackSpeaker {
             return Ok(running);
         }
         let folder = self
-            .packs
-            .folder(&self.spec.pack)
+            .store
+            .folder(&self.spec.model)
             .ok_or(SpeechError::NotAvailable)?;
         let (config, model, extra) = (self.spec.files)(&folder);
         let speaker = Arc::new(
@@ -160,7 +160,7 @@ impl ExtraSpeaker for PackSpeaker {
     }
 
     fn voices(&self) -> Vec<ExtraVoice> {
-        if self.packs.folder(&self.spec.pack).is_none() {
+        if self.store.folder(&self.spec.model).is_none() {
             return Vec::new();
         }
         self.spec

@@ -122,6 +122,9 @@ dependencies = [
  "dictation-adapters",
  "dictation-contract",
  "libtest-mimic",
+ "model-registry",
+ "model-registry-adapters",
+ "model-registry-contract",
  "note-taker",
  "note-taker-adapters",
  "note-taker-contract",
@@ -978,6 +981,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-registry"
+version = "0.1.0"
+dependencies = [
+ "model-registry-contract",
+]
+
+[[package]]
+name = "model-registry-adapters"
+version = "0.1.0"
+dependencies = [
+ "model-registry",
+ "model-registry-contract",
+ "serde",
+ "sha2",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
+name = "model-registry-contract"
+version = "0.1.0"
+
+[[package]]
 name = "ndarray"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1716,16 +1742,14 @@ version = "0.1.0"
 dependencies = [
  "block2",
  "cpal",
+ "model-registry-contract",
  "objc2",
  "objc2-avf-audio",
  "objc2-foundation",
  "rtrb",
- "serde",
- "sha2",
  "speech-out",
  "speech-out-contract",
  "tempfile",
- "toml",
 ]
 
 [[package]]

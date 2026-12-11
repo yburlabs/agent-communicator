@@ -1,6 +1,7 @@
-//! Voices that the app downloads on request, because they are too big to ship.
+//! The `Download` backend: models that the app downloads on request, because
+//! they are too big to ship.
 //!
-//! A pack is one pinned ZIP file. The app downloads it with `curl` after the
+//! An entry is a pinned ZIP file or pinned single files. The app downloads it with `curl` after the
 //! user agreed, checks its SHA-256, unpacks it into the data folder and marks
 //! it ready. Cancel stops the download and removes what it wrote.
 
@@ -14,87 +15,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
+use model_registry_contract::{Entry, InstallState, RemoteFile, Source, Unpack};
 use sha2::{Digest, Sha256};
 
 /// The file that marks a folder as unpacked in full.
 const READY: &str = ".ready";
-
-/// Where the files of a pack come from. Each address is pinned by a SHA-256.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Source {
-    /// One ZIP file. It holds the folder `inner`, which becomes the pack.
-    Zip {
-        /// The address of the ZIP file.
-        url: String,
-        /// The SHA-256 of the ZIP file, in lower case hex.
-        sha256: String,
-        /// The folder inside the ZIP file that holds the files.
-        inner: String,
-    },
-    /// Single files, each in its place in the folder of the pack.
-    Files(Vec<RemoteFile>),
-}
-
-/// What to do with a downloaded file once its checksum is right.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Unpack {
-    /// Keep the file as it is.
-    Keep,
-    /// Unpack a `.tar.gz` into a folder of the pack, and delete the archive.
-    Tar(String),
-    /// Unpack a ZIP file (such as a Python wheel) into a folder of the pack,
-    /// and delete the archive.
-    Zip(String),
-}
-
-/// One file of a pack that comes as single files.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RemoteFile {
-    /// What to do with the file after the download.
-    pub unpack: Unpack,
-    /// The path inside the folder of the pack, such as `speech_tokenizer/config.json`.
-    pub path: String,
-    /// The address.
-    pub url: String,
-    /// The SHA-256, in lower case hex.
-    pub sha256: String,
-    /// The size in bytes.
-    pub size: u64,
-}
-
-/// Voice files that the app downloads on request.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pack {
-    /// A short name for the folder, such as `vosk-ru-0.9`.
-    pub id: String,
-    /// The size of all the downloads in bytes.
-    pub size: u64,
-    /// A command that runs after all files are in place, with `@folder@` for the
-    /// folder of the pack. The program is the first item. It is empty if none.
-    pub finish: Vec<String>,
-    /// Where the files come from.
-    pub source: Source,
-}
-
-/// Where a pack is.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PackState {
-    /// Not on this Mac.
-    Missing,
-    /// The download runs. `done` of `total` bytes.
-    Downloading {
-        /// Bytes that came.
-        done: u64,
-        /// Bytes in all.
-        total: u64,
-    },
-    /// The file came and is checked and unpacked.
-    Unpacking,
-    /// The files are ready in the folder.
-    Ready,
-    /// The last try failed, and the text says why.
-    Failed(String),
-}
 
 #[derive(Clone, Debug)]
 enum Phase {
@@ -110,15 +35,15 @@ struct Job {
     cancel: Arc<AtomicBool>,
 }
 
-/// The packs in one folder of the data folder.
-pub struct Packs {
+/// The downloads into one folder of the data folder.
+pub(crate) struct Downloader {
     root: PathBuf,
     jobs: Mutex<HashMap<String, Job>>,
 }
 
-impl std::fmt::Debug for Packs {
+impl std::fmt::Debug for Downloader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Packs")
+        f.write_str("Downloader")
     }
 }
 
@@ -126,50 +51,50 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-impl Packs {
-    /// Packs that live in `root`. Nothing is made until a download starts.
+impl Downloader {
+    /// Downloads that go to `root`. Nothing is made until a download starts.
     #[must_use]
-    pub fn new(root: PathBuf) -> Self {
+    pub(crate) fn new(root: PathBuf) -> Self {
         Self {
             root,
             jobs: Mutex::new(HashMap::new()),
         }
     }
 
-    fn folder_of(&self, pack: &Pack) -> PathBuf {
+    fn folder_of(&self, pack: &Entry) -> PathBuf {
         self.root.join(&pack.id)
     }
 
     /// Where the download writes until the files are checked.
-    fn part_of(&self, pack: &Pack) -> PathBuf {
+    fn part_of(&self, pack: &Entry) -> PathBuf {
         match pack.source {
             Source::Zip { .. } => self.root.join(format!("{}.zip.part", pack.id)),
-            Source::Files(_) => self.root.join(format!("{}.files", pack.id)),
+            Source::Files(_) | Source::None => self.root.join(format!("{}.files", pack.id)),
         }
     }
 
     /// The folder of the files, if the pack is ready.
     #[must_use]
-    pub fn folder(&self, pack: &Pack) -> Option<PathBuf> {
+    pub(crate) fn folder(&self, pack: &Entry) -> Option<PathBuf> {
         let folder = self.folder_of(pack);
         folder.join(READY).is_file().then_some(folder)
     }
 
     /// Where the pack is now.
     #[must_use]
-    pub fn state(&self, pack: &Pack) -> PackState {
+    pub(crate) fn state(&self, pack: &Entry) -> InstallState {
         let phase = lock(&self.jobs)
             .get(&pack.id)
             .map(|job| lock(&job.phase).clone());
         match phase {
-            Some(Phase::Downloading) => PackState::Downloading {
+            Some(Phase::Downloading) => InstallState::Downloading {
                 done: size_of(&self.part_of(pack)),
-                total: pack.size,
+                total: pack.size(),
             },
-            Some(Phase::Unpacking) => PackState::Unpacking,
-            Some(Phase::Failed(reason)) => PackState::Failed(reason),
-            Some(Phase::Done) | None if self.folder(pack).is_some() => PackState::Ready,
-            Some(Phase::Done) | None => PackState::Missing,
+            Some(Phase::Unpacking) => InstallState::Unpacking,
+            Some(Phase::Failed(reason)) => InstallState::Failed(reason),
+            Some(Phase::Done) | None if self.folder(pack).is_some() => InstallState::Ready,
+            Some(Phase::Done) | None => InstallState::Absent,
         }
     }
 
@@ -178,10 +103,10 @@ impl Packs {
     /// # Errors
     ///
     /// Returns a text if the folder or the thread cannot be made.
-    pub fn start(&self, pack: &Pack) -> Result<(), String> {
+    pub(crate) fn start(&self, pack: &Entry) -> Result<(), String> {
         if matches!(
             self.state(pack),
-            PackState::Ready | PackState::Downloading { .. } | PackState::Unpacking
+            InstallState::Ready | InstallState::Downloading { .. } | InstallState::Unpacking
         ) {
             return Ok(());
         }
@@ -212,7 +137,7 @@ impl Packs {
     }
 
     /// Stop the download and remove the partial file.
-    pub fn cancel(&self, pack: &Pack) {
+    pub(crate) fn cancel(&self, pack: &Entry) {
         let job = lock(&self.jobs).remove(&pack.id);
         if let Some(job) = job {
             job.cancel.store(true, Ordering::Release);
@@ -230,7 +155,7 @@ impl Packs {
     /// # Errors
     ///
     /// Returns a text if the folder cannot be removed.
-    pub fn remove(&self, pack: &Pack) -> Result<(), String> {
+    pub(crate) fn remove(&self, pack: &Entry) -> Result<(), String> {
         self.cancel(pack);
         match fs::remove_dir_all(self.folder_of(pack)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
@@ -241,7 +166,7 @@ impl Packs {
 
 /// What the thread of one download holds.
 struct Run {
-    pack: Pack,
+    pack: Entry,
     root: PathBuf,
     phase: Arc<Mutex<Phase>>,
     child: Arc<Mutex<Option<Child>>>,
@@ -426,7 +351,9 @@ impl Run {
     fn go(&self) -> Result<(), String> {
         let folder = self.root.join(&self.pack.id);
         match &self.pack.source {
-            Source::Zip { url, sha256, inner } => {
+            Source::Zip {
+                url, sha256, inner, ..
+            } => {
                 let part = self.root.join(format!("{}.zip.part", self.pack.id));
                 self.fetch(url, &part)?;
                 *lock(&self.phase) = Phase::Unpacking;
@@ -452,6 +379,7 @@ impl Run {
                 drop(fs::remove_file(&part));
                 fs::write(folder.join(READY), sha256).map_err(|e| e.to_string())?;
             }
+            Source::None => return Err("the entry has no files".to_owned()),
             Source::Files(files) => {
                 // Each file is checked when it is whole, so a restart skips it.
                 let dir = self.root.join(format!("{}.files", self.pack.id));
@@ -480,7 +408,25 @@ impl Run {
 mod tests {
     use std::time::{Duration, Instant};
 
+    use model_registry_contract::{Backend, Kind};
+
     use super::*;
+
+    fn entry(id: &str, source: Source, finish: Vec<String>) -> Entry {
+        Entry {
+            id: id.to_owned(),
+            engine: "test".to_owned(),
+            kind: Kind::Tts,
+            title: "Test".to_owned(),
+            languages: vec!["ru".to_owned()],
+            license: "MIT".to_owned(),
+            notice: String::new(),
+            backend: Backend::Download,
+            source,
+            finish,
+            variants: Vec::new(),
+        }
+    }
 
     fn zip_of(dir: &Path) -> (PathBuf, String) {
         let source = dir.join("src");
@@ -499,20 +445,24 @@ mod tests {
         (zip, sha)
     }
 
-    fn pack(zip: &Path, sha: &str) -> Pack {
-        Pack {
-            finish: Vec::new(),
-            id: "test-voice".to_owned(),
-            size: fs::metadata(zip).map_or(0, |m| m.len()),
-            source: Source::Zip {
+    fn pack(zip: &Path, sha: &str) -> Entry {
+        entry(
+            "test-voice",
+            Source::Zip {
                 url: format!("file://{}", zip.display()),
                 sha256: sha.to_owned(),
+                size: fs::metadata(zip).map_or(0, |m| m.len()),
                 inner: "voice".to_owned(),
             },
-        }
+            Vec::new(),
+        )
     }
 
-    fn wait_until(packs: &Packs, pack: &Pack, done: impl Fn(&PackState) -> bool) -> PackState {
+    fn wait_until(
+        packs: &Downloader,
+        pack: &Entry,
+        done: impl Fn(&InstallState) -> bool,
+    ) -> InstallState {
         let start = Instant::now();
         loop {
             let state = packs.state(pack);
@@ -529,10 +479,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (zip, sha) = zip_of(dir.path());
         let pack = pack(&zip, &sha);
-        let packs = Packs::new(dir.path().join("voices"));
-        assert_eq!(packs.state(&pack), PackState::Missing);
+        let packs = Downloader::new(dir.path().join("voices"));
+        assert_eq!(packs.state(&pack), InstallState::Absent);
         packs.start(&pack).unwrap();
-        wait_until(&packs, &pack, |s| *s == PackState::Ready);
+        wait_until(&packs, &pack, |s| *s == InstallState::Ready);
         let folder = packs.folder(&pack).unwrap();
         assert_eq!(fs::read(folder.join("model.onnx")).unwrap(), b"model");
         assert!(
@@ -541,8 +491,8 @@ mod tests {
         );
         // A new object sees the folder too: the state is on the disk.
         assert_eq!(
-            Packs::new(dir.path().join("voices")).state(&pack),
-            PackState::Ready
+            Downloader::new(dir.path().join("voices")).state(&pack),
+            InstallState::Ready
         );
     }
 
@@ -551,10 +501,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (zip, _) = zip_of(dir.path());
         let pack = pack(&zip, &"0".repeat(64));
-        let packs = Packs::new(dir.path().join("voices"));
+        let packs = Downloader::new(dir.path().join("voices"));
         packs.start(&pack).unwrap();
-        let state = wait_until(&packs, &pack, |s| matches!(s, PackState::Failed(_)));
-        assert!(matches!(state, PackState::Failed(why) if why.contains("checksum")));
+        let state = wait_until(&packs, &pack, |s| matches!(s, InstallState::Failed(_)));
+        assert!(matches!(state, InstallState::Failed(why) if why.contains("checksum")));
         assert!(packs.folder(&pack).is_none());
         assert!(!dir.path().join("voices/test-voice.zip.part").exists());
     }
@@ -563,11 +513,11 @@ mod tests {
     fn a_missing_file_fails_and_remove_leaves_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let pack = pack(&dir.path().join("nothing.zip"), &"0".repeat(64));
-        let packs = Packs::new(dir.path().join("voices"));
+        let packs = Downloader::new(dir.path().join("voices"));
         packs.start(&pack).unwrap();
-        wait_until(&packs, &pack, |s| matches!(s, PackState::Failed(_)));
+        wait_until(&packs, &pack, |s| matches!(s, InstallState::Failed(_)));
         packs.remove(&pack).unwrap();
-        assert_eq!(packs.state(&pack), PackState::Missing);
+        assert_eq!(packs.state(&pack), InstallState::Absent);
     }
 
     #[test]
@@ -575,11 +525,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (zip, sha) = zip_of(dir.path());
         let pack = pack(&zip, &sha);
-        let packs = Packs::new(dir.path().join("voices"));
+        let packs = Downloader::new(dir.path().join("voices"));
         packs.start(&pack).unwrap();
-        wait_until(&packs, &pack, |s| *s == PackState::Ready);
+        wait_until(&packs, &pack, |s| *s == InstallState::Ready);
         packs.remove(&pack).unwrap();
-        assert_eq!(packs.state(&pack), PackState::Missing);
+        assert_eq!(packs.state(&pack), InstallState::Absent);
         assert!(!dir.path().join("voices/test-voice").exists());
     }
 
@@ -594,33 +544,33 @@ mod tests {
             url: format!("file://{}", dir.path().join(name).display()),
             sha256: sha,
             size: 0,
+            variant: String::new(),
+            role: String::new(),
         };
         let sha_a = sha256_of(&dir.path().join("a.txt")).unwrap();
         let sha_b = sha256_of(&dir.path().join("b.txt")).unwrap();
-        let good = Pack {
-            finish: Vec::new(),
-            id: "files".to_owned(),
-            size: 9,
-            source: Source::Files(vec![
+        let good = entry(
+            "files",
+            Source::Files(vec![
                 remote("a.txt", "a.txt", sha_a),
                 remote("b.txt", "sub/b.txt", sha_b),
             ]),
-        };
-        let packs = Packs::new(dir.path().join("voices"));
+            Vec::new(),
+        );
+        let packs = Downloader::new(dir.path().join("voices"));
         packs.start(&good).unwrap();
-        wait_until(&packs, &good, |s| *s == PackState::Ready);
+        wait_until(&packs, &good, |s| *s == InstallState::Ready);
         let folder = packs.folder(&good).unwrap();
         assert_eq!(fs::read(folder.join("a.txt")).unwrap(), b"alpha");
         assert_eq!(fs::read(folder.join("sub/b.txt")).unwrap(), b"beta");
 
-        let bad = Pack {
-            finish: Vec::new(),
-            id: "bad".to_owned(),
-            size: 5,
-            source: Source::Files(vec![remote("a.txt", "a.txt", "0".repeat(64))]),
-        };
+        let bad = entry(
+            "bad",
+            Source::Files(vec![remote("a.txt", "a.txt", "0".repeat(64))]),
+            Vec::new(),
+        );
         packs.start(&bad).unwrap();
-        wait_until(&packs, &bad, |s| matches!(s, PackState::Failed(_)));
+        wait_until(&packs, &bad, |s| matches!(s, InstallState::Failed(_)));
         assert!(packs.folder(&bad).is_none());
     }
 
@@ -649,19 +599,20 @@ mod tests {
             url: format!("file://{}", dir.path().join(name).display()),
             sha256: sha256_of(&dir.path().join(name)).unwrap(),
             size: 0,
+            variant: String::new(),
+            role: String::new(),
         };
-        let pack = Pack {
-            finish: vec!["/usr/bin/touch".to_owned(), "@folder@/finished".to_owned()],
-            id: "archives".to_owned(),
-            size: 0,
-            source: Source::Files(vec![
+        let pack = entry(
+            "archives",
+            Source::Files(vec![
                 remote("a.tar.gz", Unpack::Tar(String::new())),
                 remote("b.zip", Unpack::Zip("lib/site".to_owned())),
             ]),
-        };
-        let packs = Packs::new(dir.path().join("voices"));
+            vec!["/usr/bin/touch".to_owned(), "@folder@/finished".to_owned()],
+        );
+        let packs = Downloader::new(dir.path().join("voices"));
         packs.start(&pack).unwrap();
-        wait_until(&packs, &pack, |s| *s == PackState::Ready);
+        wait_until(&packs, &pack, |s| *s == InstallState::Ready);
         let folder = packs.folder(&pack).unwrap();
         assert_eq!(fs::read(folder.join("tree/inner/t.txt")).unwrap(), b"tar");
         assert_eq!(fs::read(folder.join("lib/site/z.txt")).unwrap(), b"zip");

@@ -1,30 +1,13 @@
-//! The voices that the app ships, as `models.toml` lists them.
+//! The voices of an entry of the catalog, with the files of each on this Mac.
 //!
-//! A voice is two entries with the same `voice` name: `role = "voice"` for
-//! the model and `role = "voice-config"` for its config. The order of the
-//! file is the choice when two voices speak one language.
+//! A voice is a variant of the entry. Its files have `role = "model"` and
+//! `role = "config"`, and the variant name in `variant`. The order of the
+//! variants is the choice when two voices speak one language.
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use model_registry_contract::{Entry, Source};
 use speech_out::Voice;
-
-#[derive(Deserialize)]
-struct Catalog {
-    #[serde(default)]
-    model: Vec<Entry>,
-}
-
-#[derive(Deserialize)]
-struct Entry {
-    role: String,
-    engine: String,
-    file: String,
-    #[serde(default)]
-    voice: String,
-    #[serde(default)]
-    language: String,
-}
 
 /// A voice and where its files are.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,119 +25,107 @@ pub struct VoiceSource {
     pub by_path: bool,
 }
 
-fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
-}
-
-/// Read the voices from the text of `models.toml`. The files are in `models_dir`.
-///
-/// # Errors
-///
-/// Returns a text if the TOML is not valid.
-pub fn parse_voices(text: &str, models_dir: &Path) -> Result<Vec<VoiceSource>, String> {
-    let catalog: Catalog = toml::from_str(text).map_err(|e| e.to_string())?;
-    let mut voices: Vec<VoiceSource> = Vec::new();
-    for entry in catalog.model.iter().filter(|e| e.role == "voice") {
-        let config = catalog
-            .model
+/// The voices of `entry` whose files exist in `folder`. A missing file gives
+/// fewer voices, not an error, so a broken bundle hides the play button and
+/// nothing else.
+#[must_use]
+pub fn voices_of(entry: &Entry, folder: &Path) -> Vec<VoiceSource> {
+    let Source::Files(files) = &entry.source else {
+        return Vec::new();
+    };
+    let file_of = |variant: &str, role: &str| {
+        files
             .iter()
-            .find(|c| c.role == "voice-config" && c.voice == entry.voice)
-            .ok_or_else(|| format!("voice {} has no config entry", entry.voice))?;
-        voices.push(VoiceSource {
-            voice: Voice {
-                engine: entry.engine.clone(),
-                name: entry.voice.clone(),
-                language: entry.language.clone(),
-            },
-            config: models_dir.join(file_name(&config.file)),
-            model: models_dir.join(file_name(&entry.file)),
-            extra: Vec::new(),
-            by_path: false,
-        });
-    }
-    Ok(voices)
-}
-
-/// Read the voices from `models.toml` in `models_dir`, and keep those whose
-/// files exist. A missing file gives fewer voices, not an error, so a broken
-/// bundle hides the play button and nothing else.
-///
-/// # Errors
-///
-/// Returns a text if the catalog cannot be read or parsed.
-pub fn load_voices(models_dir: &Path) -> Result<Vec<VoiceSource>, String> {
-    let path = models_dir.join("models.toml");
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(parse_voices(&text, models_dir)?
-        .into_iter()
-        .filter(|v| v.model.is_file() && v.config.is_file())
-        .collect())
+            .find(|file| file.variant == variant && file.role == role)
+            .map(|file| folder.join(&file.path))
+    };
+    entry
+        .variants
+        .iter()
+        .filter_map(|variant| {
+            let model = file_of(&variant.id, "model")?;
+            let config = file_of(&variant.id, "config")?;
+            (model.is_file() && config.is_file()).then(|| VoiceSource {
+                voice: Voice {
+                    engine: entry.engine.clone(),
+                    name: variant.id.clone(),
+                    language: variant.language.clone(),
+                },
+                config,
+                model,
+                extra: Vec::new(),
+                by_path: false,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use model_registry_contract::{Backend, Kind, RemoteFile, Unpack, Variant};
+
     use super::*;
 
-    const CATALOG: &str = r#"
-[[model]]
-engine = "tinyasr"
-role = "recognizer"
-file = "models/en-ru-uk.tzf.gz"
+    fn file(path: &str, variant: &str, role: &str) -> RemoteFile {
+        RemoteFile {
+            unpack: Unpack::Keep,
+            path: path.to_owned(),
+            url: String::new(),
+            sha256: String::new(),
+            size: 0,
+            variant: variant.to_owned(),
+            role: role.to_owned(),
+        }
+    }
 
-[[model]]
-engine = "piper"
-role = "voice"
-voice = "ru_RU-dmitri-medium"
-language = "ru"
-file = "ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx"
-
-[[model]]
-engine = "piper"
-role = "voice-config"
-voice = "ru_RU-dmitri-medium"
-file = "ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx.json"
-
-[[model]]
-engine = "piper"
-role = "voice"
-voice = "en_US-joe-medium"
-language = "en"
-file = "en/en_US/joe/medium/en_US-joe-medium.onnx"
-
-[[model]]
-engine = "piper"
-role = "voice-config"
-voice = "en_US-joe-medium"
-file = "en/en_US/joe/medium/en_US-joe-medium.onnx.json"
-"#;
+    fn piper() -> Entry {
+        let variant = |id: &str, language: &str| Variant {
+            id: id.to_owned(),
+            title: id.to_owned(),
+            language: language.to_owned(),
+        };
+        Entry {
+            id: "piper".to_owned(),
+            engine: "piper".to_owned(),
+            kind: Kind::Tts,
+            title: "Piper".to_owned(),
+            languages: vec!["ru".to_owned(), "en".to_owned()],
+            license: String::new(),
+            notice: String::new(),
+            backend: Backend::Bundled,
+            source: Source::Files(vec![
+                file("ru.onnx", "ru-v", "model"),
+                file("ru.json", "ru-v", "config"),
+                file("en.onnx", "en-v", "model"),
+                file("en.json", "en-v", "config"),
+            ]),
+            finish: Vec::new(),
+            variants: vec![variant("ru-v", "ru"), variant("en-v", "en")],
+        }
+    }
 
     #[test]
-    fn the_voices_come_in_file_order_with_their_files() {
-        let voices = parse_voices(CATALOG, Path::new("/m")).unwrap();
+    fn the_voices_come_in_catalog_order_with_their_files() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["ru.onnx", "ru.json", "en.onnx", "en.json"] {
+            std::fs::write(dir.path().join(name), "x").unwrap();
+        }
+        let voices = voices_of(&piper(), dir.path());
         let names: Vec<&str> = voices.iter().map(|v| v.voice.name.as_str()).collect();
-        assert_eq!(names, vec!["ru_RU-dmitri-medium", "en_US-joe-medium"]);
+        assert_eq!(names, vec!["ru-v", "en-v"]);
         let first = voices.first().unwrap();
         assert_eq!(first.voice.language, "ru");
-        assert_eq!(first.model, Path::new("/m/ru_RU-dmitri-medium.onnx"));
-        assert_eq!(first.config, Path::new("/m/ru_RU-dmitri-medium.onnx.json"));
-    }
-
-    #[test]
-    fn a_voice_without_a_config_is_an_error() {
-        let text =
-            "[[model]]\nengine='piper'\nrole='voice'\nvoice='x'\nlanguage='ru'\nfile='x.onnx'\n";
-        parse_voices(text, Path::new("/m")).unwrap_err();
-    }
-
-    #[test]
-    fn a_catalog_with_no_voices_gives_none() {
-        assert_eq!(parse_voices("", Path::new("/m")).unwrap(), vec![]);
+        assert_eq!(first.model, dir.path().join("ru.onnx"));
+        assert_eq!(first.config, dir.path().join("ru.json"));
     }
 
     #[test]
     fn voices_whose_files_are_missing_are_dropped() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("models.toml"), CATALOG).unwrap();
-        assert_eq!(load_voices(dir.path()).unwrap(), vec![]);
+        std::fs::write(dir.path().join("en.onnx"), "x").unwrap();
+        std::fs::write(dir.path().join("en.json"), "x").unwrap();
+        let voices = voices_of(&piper(), dir.path());
+        assert_eq!(voices.len(), 1);
+        assert_eq!(voices.first().unwrap().voice.name, "en-v");
     }
 }

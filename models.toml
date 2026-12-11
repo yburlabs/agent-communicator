@@ -1,92 +1,413 @@
-# The speech models for the app. `mise run models:fetch` downloads each file
-# to target/models/ and checks its sha256. app:bundle copies the files to
-# Contents/Resources/models/. `rev` is the tinyasr commit that holds the
-# file: the repo has no tags. To update a model, change rev, sha256 and size
-# in one pull request.
+# The catalog of the models of the app (model-registry). One `[[model]]` is
+# one entry; the menus come from it, so a new model is a new entry.
+#
+# backend = "system"   macOS has the model, such as an Apple voice. No files.
+# backend = "bundled"  `mise run models:fetch` downloads each file to
+#                      target/models/ and checks its sha256. `app:bundle` copies
+#                      them, flat by file name, to Contents/Resources/models/.
+# backend = "download" the app downloads the files after the user agrees. Each
+#                      file is pinned by its sha256, and an https address.
+#
+# `[[model.voice]]` names what the user picks. A `[[model.file]]` has an
+# optional `variant` (the voice that it belongs to) and `role`. `unpack` is
+# `tar:<folder>` or `zip:<folder>`. `member` is read by models:fetch only.
+# To update a model, change its sha256 and size in one pull request.
 
 [[model]]
+id = "apple"
+engine = "system"
+kind = "tts"
+title = "Голоса macOS"
+backend = "system"
+languages = ["ru", "en"]
+license = "Apple"
+
+# en-ru-uk
+[[model]]
+id = "tinyasr-en-ru-uk"
 engine = "tinyasr"
-role = "recognizer"
-name = "en-ru-uk"
-repo = "https://github.com/dkaraush/tinyasr"
-rev = "d3834d1ef2eaee087522bed93b2a01e93cf98518"
-file = "models/en-ru-uk.tzf.gz"
-sha256 = "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53"
-size = 33400935
+kind = "asr"
+title = "Распознавание речи (tinyasr)"
+backend = "bundled"
+languages = ["en", "ru", "uk"]
 license = "GPL-3.0"
 
+[[model.file]]
+path = "en-ru-uk.tzf.gz"
+url = "https://raw.githubusercontent.com/dkaraush/tinyasr/d3834d1ef2eaee087522bed93b2a01e93cf98518/models/en-ru-uk.tzf.gz"
+sha256 = "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53"
+size = 33400935
+
 # Silero VAD, which tinyasr needs next to the recognizer.
+# silero-vad
 [[model]]
+id = "silero-vad"
 engine = "tinyasr"
-role = "vad"
-name = "silero-vad"
-repo = "https://github.com/dkaraush/tinyasr"
-rev = "d3834d1ef2eaee087522bed93b2a01e93cf98518"
-file = "models/silero_vad.onnx.gz"
-sha256 = "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
-size = 1936861
+kind = "vad"
+title = "Детектор речи (Silero VAD)"
+backend = "bundled"
+languages = ["en", "ru", "uk"]
 license = "MIT"
 
-# The voices that read notes aloud (speech-out). An entry with `url` downloads
-# from that URL; the app reads the basename of `file`. A voice is a `voice`
-# entry and a `voice-config` entry with the same `voice`. The order is the
-# choice when two voices speak one language. The CC BY 4.0 attribution for
-# hifi_tts_92 is in Contents/Resources/CREDITS.md. A voice file has no license
-# of its own: `license` is that of the training data, walked along the
-# fine-tune chain as Piper's docs/LICENSING.md says. To swap a voice or its
-# engine, change these entries and the worker.
-
-[[model]]
-engine = "piper"
-role = "voice"
-voice = "ru_RU-dmitri-medium"
-language = "ru"
-url = "https://huggingface.co/rhasspy/piper-voices/resolve/3aa81dc90fa03bbac332095ba85e1f705d495d13/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx"
-file = "ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx"
-sha256 = "9ed9941bac7373f2ec1be36627e0e71a349a59ca5522d4363fd50701db05193a"
-size = 63221984
-license = "CC0-1.0 (data), base hifi_tts_92 CC-BY-4.0"
-
-[[model]]
-engine = "piper"
-role = "voice-config"
-voice = "ru_RU-dmitri-medium"
-url = "https://huggingface.co/rhasspy/piper-voices/resolve/3aa81dc90fa03bbac332095ba85e1f705d495d13/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx.json"
-file = "ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx.json"
-sha256 = "c3741c9c1558fc38e902fd80d39155c32a7d019d7d17e3a43eac66b7bd3fbe09"
-size = 6197
-license = "CC0-1.0 (data), base hifi_tts_92 CC-BY-4.0"
-
-[[model]]
-engine = "piper"
-role = "voice"
-voice = "en_US-joe-medium"
-language = "en"
-url = "https://huggingface.co/rhasspy/piper-voices/resolve/3aa81dc90fa03bbac332095ba85e1f705d495d13/en/en_US/joe/medium/en_US-joe-medium.onnx"
-file = "en/en_US/joe/medium/en_US-joe-medium.onnx"
-sha256 = "abf4b998e34045cbd00eaf050de2de620f81ded6eb8b85a24b022a1c2b3f08d2"
-size = 63221984
-license = "CC0-1.0 (data), base rdh CC0-1.0"
-
-[[model]]
-engine = "piper"
-role = "voice-config"
-voice = "en_US-joe-medium"
-url = "https://huggingface.co/rhasspy/piper-voices/resolve/3aa81dc90fa03bbac332095ba85e1f705d495d13/en/en_US/joe/medium/en_US-joe-medium.onnx.json"
-file = "en/en_US/joe/medium/en_US-joe-medium.onnx.json"
-sha256 = "9b91a652090ffa8a49e36569afa9acc8ead2b3a22a950e8e6ca11914f3e85d56"
-size = 6284
-license = "CC0-1.0 (data), base rdh CC0-1.0"
+[[model.file]]
+path = "silero_vad.onnx.gz"
+url = "https://raw.githubusercontent.com/dkaraush/tinyasr/d3834d1ef2eaee087522bed93b2a01e93cf98518/models/silero_vad.onnx.gz"
+sha256 = "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
+size = 1936861
 
 # ONNX Runtime, the library that the speech worker loads (load-dynamic). It is
 # the Microsoft archive, pinned by sha256. models:fetch unpacks `member` to
 # target/runtime/. app:bundle copies it to Contents/Frameworks and signs it.
 [[model]]
+id = "onnxruntime"
 engine = "onnxruntime"
-role = "runtime"
+kind = "runtime"
+title = "ONNX Runtime"
+backend = "bundled"
+languages = ["en"]
+license = "MIT"
+
+[[model.file]]
+path = "onnxruntime-osx-arm64-1.32.0.tgz"
 url = "https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-osx-arm64-1.32.0.tgz"
-file = "onnxruntime-osx-arm64-1.32.0.tgz"
-member = "onnxruntime-osx-arm64-1.32.0/lib/libonnxruntime.1.32.0.dylib"
 sha256 = "8ddca23f532b9d4fbb279ba9b08dab6c0ac94fdc9aec2eb44a1db7049216c043"
 size = 38721388
-license = "MIT"
+member = "onnxruntime-osx-arm64-1.32.0/lib/libonnxruntime.1.32.0.dylib"
+
+# Piper, the voices of the app that read notes aloud (speech-out). The order is
+# the choice when two voices speak one language. A voice file has no license of
+# its own: `license` is that of the training data, walked along the fine-tune
+# chain as Piper's docs/LICENSING.md says. The CC BY 4.0 attribution for
+# hifi_tts_92 is in Contents/Resources/CREDITS.md.
+[[model]]
+id = "piper"
+engine = "piper"
+kind = "tts"
+title = "Piper"
+backend = "bundled"
+languages = ["ru", "en"]
+license = "CC0-1.0 (data), base hifi_tts_92 CC-BY-4.0 and rdh CC0-1.0"
+
+[[model.voice]]
+id = "ru_RU-dmitri-medium"
+title = "ru_RU-dmitri-medium"
+language = "ru"
+
+[[model.voice]]
+id = "en_US-joe-medium"
+title = "en_US-joe-medium"
+language = "en"
+
+[[model.file]]
+path = "ru_RU-dmitri-medium.onnx"
+url = "https://huggingface.co/rhasspy/piper-voices/resolve/3aa81dc90fa03bbac332095ba85e1f705d495d13/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx"
+sha256 = "9ed9941bac7373f2ec1be36627e0e71a349a59ca5522d4363fd50701db05193a"
+size = 63221984
+variant = "ru_RU-dmitri-medium"
+role = "model"
+
+[[model.file]]
+path = "ru_RU-dmitri-medium.onnx.json"
+url = "https://huggingface.co/rhasspy/piper-voices/resolve/3aa81dc90fa03bbac332095ba85e1f705d495d13/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx.json"
+sha256 = "c3741c9c1558fc38e902fd80d39155c32a7d019d7d17e3a43eac66b7bd3fbe09"
+size = 6197
+variant = "ru_RU-dmitri-medium"
+role = "config"
+
+[[model.file]]
+path = "en_US-joe-medium.onnx"
+url = "https://huggingface.co/rhasspy/piper-voices/resolve/3aa81dc90fa03bbac332095ba85e1f705d495d13/en/en_US/joe/medium/en_US-joe-medium.onnx"
+sha256 = "abf4b998e34045cbd00eaf050de2de620f81ded6eb8b85a24b022a1c2b3f08d2"
+size = 63221984
+variant = "en_US-joe-medium"
+role = "model"
+
+[[model.file]]
+path = "en_US-joe-medium.onnx.json"
+url = "https://huggingface.co/rhasspy/piper-voices/resolve/3aa81dc90fa03bbac332095ba85e1f705d495d13/en/en_US/joe/medium/en_US-joe-medium.onnx.json"
+sha256 = "9b91a652090ffa8a49e36569afa9acc8ead2b3a22a950e8e6ca11914f3e85d56"
+size = 6284
+variant = "en_US-joe-medium"
+role = "config"
+
+# Voices that the app downloads on request: too big to ship.
+
+[[model]]
+id = "vosk-ru-0.9"
+engine = "vosk"
+kind = "tts"
+title = "Vosk"
+backend = "download"
+languages = ["ru"]
+license = "Apache-2.0"
+
+[[model.voice]]
+id = "female_0"
+title = "женский 1"
+
+[[model.voice]]
+id = "female_1"
+title = "женский 2"
+
+[[model.voice]]
+id = "female_2"
+title = "женский 3"
+
+[[model.voice]]
+id = "male_0"
+title = "мужской 1"
+
+[[model.voice]]
+id = "male_1"
+title = "мужской 2"
+
+[model.zip]
+url = "https://alphacephei.com/vosk/models/vosk-model-tts-ru-0.9-multi.zip"
+sha256 = "0aa332451ce46bfdbd620e74765fc16a4087988067c299969121ed0f8ed5bdf2"
+size = 782787154
+inner = "vosk-model-tts-ru-0.9-multi"
+
+[[model]]
+id = "qwen3-tts-1.7b-customvoice-bf16"
+engine = "qwen"
+kind = "tts"
+title = "Qwen"
+backend = "download"
+languages = ["ru", "en"]
+license = "Apache-2.0"
+
+[[model.voice]]
+id = "ryan"
+title = "Ryan"
+
+[[model.voice]]
+id = "aiden"
+title = "Aiden"
+
+[[model.voice]]
+id = "eric"
+title = "Eric"
+
+[[model.voice]]
+id = "dylan"
+title = "Dylan"
+
+[[model.voice]]
+id = "uncle_fu"
+title = "Uncle Fu"
+
+[[model.voice]]
+id = "vivian"
+title = "Vivian"
+
+[[model.voice]]
+id = "serena"
+title = "Serena"
+
+[[model.voice]]
+id = "one_anna"
+title = "One Anna"
+
+[[model.voice]]
+id = "sohee"
+title = "Sohee"
+
+[[model.file]]
+path = "config.json"
+url = "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16/resolve/52f4770fd9726457eae3d3b6aa92047a25a10776/config.json"
+sha256 = "9c0f62abb48c432361fdcd54da1fd9fe00a993c0acccef5d45c2d3edd5932fb1"
+size = 5853
+
+[[model.file]]
+path = "generation_config.json"
+url = "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16/resolve/52f4770fd9726457eae3d3b6aa92047a25a10776/generation_config.json"
+sha256 = "f1b90b4513f3b34c62851049e2492d7b4c5940daf1276f89c82b8ef04127f3aa"
+size = 245
+
+[[model.file]]
+path = "merges.txt"
+url = "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16/resolve/52f4770fd9726457eae3d3b6aa92047a25a10776/merges.txt"
+sha256 = "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"
+size = 1671839
+
+[[model.file]]
+path = "model.safetensors"
+url = "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16/resolve/52f4770fd9726457eae3d3b6aa92047a25a10776/model.safetensors"
+sha256 = "3a791fb8250fc32ab0259b679d834159d3c8516af62f033ff2b9f42913e3fab6"
+size = 3833402589
+
+[[model.file]]
+path = "model.safetensors.index.json"
+url = "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16/resolve/52f4770fd9726457eae3d3b6aa92047a25a10776/model.safetensors.index.json"
+sha256 = "abf019e063dcc595d7aef7c9554d2806ffdc58746a7ac6238cb26177af8d431f"
+size = 32458
+
+[[model.file]]
+path = "preprocessor_config.json"
+url = "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16/resolve/52f4770fd9726457eae3d3b6aa92047a25a10776/preprocessor_config.json"
+sha256 = "efdde1022ea9d76928bf7a9cd53139138f5ba2e466e837f08f6105ab1af1c119"
+size = 127
+
+[[model.file]]
+path = "speech_tokenizer/config.json"
+url = "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16/resolve/52f4770fd9726457eae3d3b6aa92047a25a10776/speech_tokenizer/config.json"
+sha256 = "ee65bb901c876664ab8707c487157aa1a6ee57c65969b28fb5ec9dc211e68167"
+size = 2336
+
+[[model.file]]
+path = "speech_tokenizer/configuration.json"
+url = "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16/resolve/52f4770fd9726457eae3d3b6aa92047a25a10776/speech_tokenizer/configuration.json"
+sha256 = "6bc26d64eb5024b4d1dab5a52371958b429256d6c9d59787f1f5294a54e0cebd"
+size = 76
+
+[[model.file]]
+path = "speech_tokenizer/model.safetensors"
+url = "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16/resolve/52f4770fd9726457eae3d3b6aa92047a25a10776/speech_tokenizer/model.safetensors"
+sha256 = "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258"
+size = 682293092
+
+[[model.file]]
+path = "speech_tokenizer/preprocessor_config.json"
+url = "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16/resolve/52f4770fd9726457eae3d3b6aa92047a25a10776/speech_tokenizer/preprocessor_config.json"
+sha256 = "fcb3805e597e786d4067706e602f6688524640f8d3396790e2e09b5942fcbdfb"
+size = 234
+
+[[model.file]]
+path = "tokenizer_config.json"
+url = "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16/resolve/52f4770fd9726457eae3d3b6aa92047a25a10776/tokenizer_config.json"
+sha256 = "dc3c31c3bdaedd5016382bb3cbe07323026775ad51f5a4fb564505992ae4a670"
+size = 7344
+
+[[model.file]]
+path = "vocab.json"
+url = "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16/resolve/52f4770fd9726457eae3d3b6aa92047a25a10776/vocab.json"
+sha256 = "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+size = 2776833
+
+[[model]]
+id = "silero-v5-ru"
+engine = "silero"
+kind = "tts"
+title = "Silero (только некоммерческое использование)"
+backend = "download"
+languages = ["ru"]
+license = "CC BY-NC-SA 4.0, Silero Team, github.com/snakers4/silero-models. Коммерческое использование запрещено"
+notice = "Приложение не распространяет модель: она скачивается с сервера Silero. Вместе с ней скачиваются Python и библиотеки: после распаковки всё займёт около 1,1 ГБ."
+finish = ["@folder@/python/bin/python3", "-I", "-m", "compileall", "-q", "@folder@/python/lib/python3.12"]
+
+[[model.voice]]
+id = "kseniya"
+title = "Ксения"
+
+[[model.voice]]
+id = "xenia"
+title = "Ксения 2"
+
+[[model.voice]]
+id = "baya"
+title = "Бая"
+
+[[model.voice]]
+id = "aidar"
+title = "Айдар"
+
+[[model.voice]]
+id = "eugene"
+title = "Евгений"
+
+[[model.file]]
+path = "v5_ru.pt"
+url = "https://models.silero.ai/models/tts/ru/v5_ru.pt"
+sha256 = "7ba04d42340fe0398042eed2e0d12d62e23096d626b1b9feff4dcb1309197ab4"
+size = 145382211
+
+[[model.file]]
+path = "python.tar.gz"
+url = "https://github.com/astral-sh/python-build-standalone/releases/download/20261210/cpython-3.12.16%2B20261210-aarch64-apple-darwin-install_only.tar.gz"
+sha256 = "09bc5cc10372eb947395743c722b3521c6e9d951cacda831522029e2d9b1ace7"
+size = 22862819
+unpack = "tar:"
+
+[[model.file]]
+path = "wheels/filelock-4.4.2-py3-none-any.whl"
+url = "https://files.pythonhosted.org/packages/9a/79/1d12bfbd90d57f163e456ee402d6624255077ad704484b03725dd0a84fa6/filelock-4.4.2-py3-none-any.whl"
+sha256 = "6387bd4d45630542a034e393a66e014c9b65a31c5f384b8bdbe383084d9ff55d"
+size = 248434
+unpack = "zip:python/lib/python3.12/site-packages"
+
+[[model.file]]
+path = "wheels/fsspec-2026.9.0-py3-none-any.whl"
+url = "https://files.pythonhosted.org/packages/6c/c0/a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e/fsspec-2026.9.0-py3-none-any.whl"
+sha256 = "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f"
+size = 221738
+unpack = "zip:python/lib/python3.12/site-packages"
+
+[[model.file]]
+path = "wheels/jinja2-3.1.6-py3-none-any.whl"
+url = "https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl"
+sha256 = "85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67"
+size = 134899
+unpack = "zip:python/lib/python3.12/site-packages"
+
+[[model.file]]
+path = "wheels/markupsafe-3.0.4-cp312-cp312-macosx_11_0_arm64.whl"
+url = "https://files.pythonhosted.org/packages/a2/f0/d6613774d86fbf6d145751d43c59875e47a6f9f17daee0aef173bd36d90e/markupsafe-3.0.4-cp312-cp312-macosx_11_0_arm64.whl"
+sha256 = "0930db9bdc62d22944e10b066448bb65dc9abe9112880c7cab8da54db4284d5f"
+size = 12050
+unpack = "zip:python/lib/python3.12/site-packages"
+
+[[model.file]]
+path = "wheels/mpmath-1.3.0-py3-none-any.whl"
+url = "https://files.pythonhosted.org/packages/43/e3/7d92a15f894aa0c9c4b49b8ee9ac9850d6e63b03c9c32c0367a13ae62209/mpmath-1.3.0-py3-none-any.whl"
+sha256 = "a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c"
+size = 536198
+unpack = "zip:python/lib/python3.12/site-packages"
+
+[[model.file]]
+path = "wheels/networkx-3.7-py3-none-any.whl"
+url = "https://files.pythonhosted.org/packages/7e/cd/fe58041e9011f307c490e3e17dd48cc516448f7c698a3f2d9d9d65d7e6a8/networkx-3.7-py3-none-any.whl"
+sha256 = "e3fd2c13a7814cee3746340d8d7f8598a67f16a58bf47fb7f8793fab6efca1b0"
+size = 2142205
+unpack = "zip:python/lib/python3.12/site-packages"
+
+[[model.file]]
+path = "wheels/numpy-2.5.5-cp312-cp312-macosx_11_0_arm64.whl"
+url = "https://files.pythonhosted.org/packages/5c/f4/06db317e93dd6d618786004c1761214b113832bb77294c8513776956702a/numpy-2.5.5-cp312-cp312-macosx_11_0_arm64.whl"
+sha256 = "b96e9ee49ccbdb5676359f852a4497f7a9c5df6c377d8877f5330d6fd3ff42e4"
+size = 10749920
+unpack = "zip:python/lib/python3.12/site-packages"
+
+[[model.file]]
+path = "wheels/scipy-1.18.1-cp312-cp312-macosx_12_0_arm64.whl"
+url = "https://files.pythonhosted.org/packages/05/4a/78c6285577c375e7cf27277ea8ee6961224327f1e1a0c44af5f17f23635c/scipy-1.18.1-cp312-cp312-macosx_12_0_arm64.whl"
+sha256 = "e708533e8b2ae2497d65346538a7dcc92814410b25b81432eac66de0f2af8265"
+size = 28733332
+unpack = "zip:python/lib/python3.12/site-packages"
+
+[[model.file]]
+path = "wheels/setuptools-84.2.1-py3-none-any.whl"
+url = "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl"
+sha256 = "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"
+size = 876263
+unpack = "zip:python/lib/python3.12/site-packages"
+
+[[model.file]]
+path = "wheels/sympy-1.14.0-py3-none-any.whl"
+url = "https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl"
+sha256 = "e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5"
+size = 6299353
+unpack = "zip:python/lib/python3.12/site-packages"
+
+[[model.file]]
+path = "wheels/torch-2.15.0-cp312-cp312-macosx_14_0_arm64.whl"
+url = "https://files.pythonhosted.org/packages/17/24/7b9b755e8c4dd2395c6a94bab6a4ed8aded1735ff2538bc63cbba8abeddd/torch-2.15.0-cp312-cp312-macosx_14_0_arm64.whl"
+sha256 = "593e5fd0c204284890d1c3dff643be34e549e1d24523e13402510f960d4da438"
+size = 138558517
+unpack = "zip:python/lib/python3.12/site-packages"
+
+[[model.file]]
+path = "wheels/typing_extensions-4.16.0-py3-none-any.whl"
+url = "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl"
+sha256 = "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+size = 45571
+unpack = "zip:python/lib/python3.12/site-packages"
