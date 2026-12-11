@@ -8,15 +8,17 @@
 
 mod detect;
 mod say;
+mod screen;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub use detect::{Heard, hear_stop, hear_weather};
 pub use say::{sentence, weather_url};
+pub use screen::{MAX_ACTIONS, MAX_MS, Outcome};
 use speech_out_contract::Speaker;
 use voice_commands_contract::{
-    Action, Audit, AuditEntry, Browser, Cancel, CommandError, Language, Listener, Memo, Settings,
-    Weather,
+    Action, Audit, AuditEntry, Browser, Cancel, CommandError, Language, Listener, Memo, Pilot,
+    Settings, Unavailable, Weather,
 };
 
 /// The actions that the app can run.
@@ -74,6 +76,8 @@ pub struct Ports {
     pub audit: Arc<dyn Audit>,
     /// The notes.
     pub memo: Arc<dyn Memo>,
+    /// The screen: clicks on the page after it opens. `None` keeps the direct path.
+    pub pilot: Option<Pilot>,
 }
 
 impl std::fmt::Debug for Ports {
@@ -86,6 +90,8 @@ impl std::fmt::Debug for Ports {
 struct State {
     waiting: Vec<Cancel>,
     last_stop_ms: Option<i64>,
+    /// The app told the user why the screen is off.
+    explained: bool,
 }
 
 /// Hears the words of the user and runs the two commands: the weather and stop.
@@ -205,6 +211,40 @@ impl Commander {
             .map_err(|error| format!("{error:?}"))
     }
 
+    /// Walk the page that the app opened. Without the screen, the page stays as it is.
+    fn on_screen(&self, job: &Job) {
+        let Some(pilot) = &self.ports.pilot else {
+            return;
+        };
+        let asker = screen::Asker {
+            channel: &job.channel,
+            heard: &job.heard,
+        };
+        let audit = |entry: &AuditEntry| self.ports.audit.record(entry);
+        let outcome = screen::walk(pilot, &job.cancel, &asker, &audit);
+        audit(&AuditEntry {
+            at_ms: pilot.clock.now_ms(),
+            channel: job.channel.clone(),
+            heard: job.heard.clone(),
+            command: "screen".to_owned(),
+            argument: String::new(),
+            result: outcome.word(),
+        });
+        // "Off" is silent: the user has not turned the screen on. Missing
+        // permissions are told once, so the user can fix them.
+        if let Outcome::Unavailable(why) = outcome
+            && why != Unavailable::Off
+        {
+            let first = {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                !std::mem::replace(&mut state.explained, true)
+            };
+            if first && !job.cancel.is_cancelled() {
+                drop(self.say(say::screen_off(why, job.language), job.language));
+            }
+        }
+    }
+
     fn show_weather(&self, job: &Job, spoken: Option<&str>) -> String {
         let language = job.language;
         let city = self.ports.settings.city();
@@ -237,6 +277,9 @@ impl Commander {
             return "cancelled".to_owned();
         }
         let said = self.say(&text, language);
+        if opened.is_ok() {
+            self.on_screen(job);
+        }
         match (opened, said) {
             (Ok(()), Ok(())) => "spoken".to_owned(),
             (Err(e), _) => format!("browser failed: {e}"),
@@ -403,6 +446,7 @@ mod tests {
             settings: Arc::new(City(city.map(str::to_owned))),
             audit: Arc::<Rows>::clone(&rows),
             memo: Arc::<Rows>::clone(&rows),
+            pilot: None,
         };
         (Commander::new(ports), log, rows)
     }
@@ -550,6 +594,7 @@ mod tests {
             settings: Arc::new(City(Some("Москва".to_owned()))),
             audit: Arc::<Rows>::clone(&rows),
             memo: Arc::<Rows>::clone(&rows),
+            pilot: None,
         });
         let job = commander.turn("input:mic", "покажи погоду", 1).unwrap();
         *cell.lock().unwrap() = Some(job.cancel.clone());
@@ -571,5 +616,161 @@ mod tests {
             log.lines().last().map(String::as_str),
             Some("speak ru: Не нашёл такой город")
         );
+    }
+
+    struct Eyes(Result<(), Unavailable>);
+
+    impl voice_commands_contract::Screen for Eyes {
+        fn ready(&self) -> Result<(), Unavailable> {
+            self.0
+        }
+
+        fn window(&self) -> Option<voice_commands_contract::Rect> {
+            Some(voice_commands_contract::Rect {
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 100,
+            })
+        }
+
+        fn look(
+            &self,
+            window: voice_commands_contract::Rect,
+            _c: &Cancel,
+        ) -> Result<voice_commands_contract::Frame, CommandError> {
+            Ok(voice_commands_contract::Frame {
+                rect: window,
+                png: vec![],
+            })
+        }
+    }
+
+    struct Blind;
+
+    impl voice_commands_contract::Model for Blind {
+        fn decide(
+            &self,
+            _f: &voice_commands_contract::Frame,
+            _t: &str,
+            _c: &Cancel,
+        ) -> Result<voice_commands_contract::Decision, CommandError> {
+            Ok(voice_commands_contract::Decision::Done)
+        }
+    }
+
+    struct Hand(Arc<Log>);
+
+    impl voice_commands_contract::Hands for Hand {
+        fn click(
+            &self,
+            _a: voice_commands_contract::Point,
+            _w: voice_commands_contract::Rect,
+        ) -> Result<(), CommandError> {
+            Ok(())
+        }
+
+        fn scroll(
+            &self,
+            _a: voice_commands_contract::Point,
+            _d: i32,
+            _w: voice_commands_contract::Rect,
+        ) -> Result<(), CommandError> {
+            self.0.add("scroll");
+            Ok(())
+        }
+
+        fn release_all(&self) {
+            self.0.add("release");
+        }
+    }
+
+    struct Zero;
+
+    impl voice_commands_contract::Clock for Zero {
+        fn now_ms(&self) -> i64 {
+            0
+        }
+    }
+
+    fn with_screen(ready: Result<(), Unavailable>) -> (Commander, Arc<Log>, Arc<Rows>) {
+        let log = Arc::new(Log::default());
+        let rows = Arc::new(Rows::default());
+        let commander = Commander::new(Ports {
+            speaker: Some(Arc::new(FakeSpeaker(Arc::clone(&log)))),
+            weather: Arc::new(FakeWeather(Arc::clone(&log), Ok(kazan()), None)),
+            browser: Arc::new(FakeBrowser(Arc::clone(&log))),
+            settings: Arc::new(City(Some("Москва".to_owned()))),
+            audit: Arc::<Rows>::clone(&rows),
+            memo: Arc::<Rows>::clone(&rows),
+            pilot: Some(Pilot {
+                screen: Arc::new(Eyes(ready)),
+                model: Arc::new(Blind),
+                hands: Arc::new(Hand(Arc::clone(&log))),
+                clock: Arc::new(Zero),
+            }),
+        });
+        (commander, log, rows)
+    }
+
+    #[test]
+    fn the_screen_walks_after_the_forecast_is_spoken() {
+        let (commander, log, rows) = with_screen(Ok(()));
+        let job = commander.turn("input:mic", "погода", 1).unwrap();
+        commander.run(&job);
+        let lines = log.lines();
+        let spoke = lines.iter().position(|l| l.starts_with("speak")).unwrap();
+        let scrolled = lines.iter().position(|l| l == "scroll").unwrap();
+        assert!(
+            spoke < scrolled,
+            "the user hears the forecast first: {lines:?}"
+        );
+        assert_eq!(lines.last().map(String::as_str), Some("release"));
+        let audit = rows.0.lock().unwrap().clone();
+        let commands: Vec<_> = audit.iter().map(|r| r.command.as_str()).collect();
+        assert_eq!(
+            commands,
+            ["screen_scroll", "screen_scroll", "screen", "show_weather"]
+        );
+        assert_eq!(
+            rows.1.load(Ordering::SeqCst),
+            1,
+            "one note, not one per click"
+        );
+    }
+
+    #[test]
+    fn a_missing_permission_is_told_once() {
+        let (commander, log, rows) = with_screen(Err(Unavailable::NoAccessibility));
+        for at in [1, 2] {
+            let job = commander.turn("input:mic", "погода", at).unwrap();
+            commander.run(&job);
+        }
+        let told = log
+            .lines()
+            .iter()
+            .filter(|l| l.contains("Универсальный доступ"))
+            .count();
+        assert_eq!(told, 1, "{:?}", log.lines());
+        let audit = rows.0.lock().unwrap().clone();
+        assert!(
+            audit
+                .iter()
+                .any(|r| r.command == "screen" && r.result.contains("no accessibility")),
+            "{audit:?}"
+        );
+    }
+
+    #[test]
+    fn an_off_screen_is_silent() {
+        let (commander, log, _) = with_screen(Err(Unavailable::Off));
+        let job = commander.turn("input:mic", "погода", 1).unwrap();
+        commander.run(&job);
+        let speaks = log
+            .lines()
+            .iter()
+            .filter(|l| l.starts_with("speak"))
+            .count();
+        assert_eq!(speaks, 1, "only the forecast: {:?}", log.lines());
     }
 }

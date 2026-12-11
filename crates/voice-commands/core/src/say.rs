@@ -1,6 +1,6 @@
 //! What the commands say and open: the sentence of the forecast and the weather address.
 
-use voice_commands_contract::{Forecast, Language};
+use voice_commands_contract::{Forecast, Language, Unavailable};
 
 /// Percent-encode `text` for a query.
 fn encode(text: &str) -> String {
@@ -55,6 +55,27 @@ pub(crate) const fn ask_city(language: Language) -> &'static str {
     match language {
         Language::Ru => "Назовите город или задайте его в меню, и я прочитаю прогноз",
         Language::En => "Say a city or set it in the menu, and I will read the forecast",
+    }
+}
+
+/// Why the app does not click on the page. `Off` has no words: the user did not turn it on.
+pub(crate) const fn screen_off(why: Unavailable, language: Language) -> &'static str {
+    match (why, language) {
+        (Unavailable::NoAccessibility, Language::Ru) => {
+            "Не могу нажимать на странице: нет разрешения «Универсальный доступ»"
+        }
+        (Unavailable::NoAccessibility, Language::En) => {
+            "I cannot click on the page: the Accessibility permission is missing"
+        }
+        (Unavailable::NoScreenRecording, Language::Ru) => {
+            "Не вижу страницу: нет разрешения «Запись экрана»"
+        }
+        (Unavailable::NoScreenRecording, Language::En) => {
+            "I cannot see the page: the Screen Recording permission is missing"
+        }
+        (Unavailable::NoWindow, Language::Ru) => "Не нашёл окно браузера",
+        (Unavailable::NoWindow, Language::En) => "I did not find the browser window",
+        (Unavailable::Off, _) => "",
     }
 }
 
