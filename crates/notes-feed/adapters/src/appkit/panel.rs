@@ -19,18 +19,19 @@ use objc2_app_kit::{
     NSAccessibility, NSAnimatablePropertyContainer, NSAnimationContext, NSAppearance,
     NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSAutoresizingMaskOptions, NSBitmapImageFileType, NSBox, NSBoxType, NSButton, NSColor, NSEvent,
-    NSEventMask, NSEventType, NSFloatingWindowLevel, NSFontWeightBold, NSGlassEffectView,
+    NSEventMask, NSEventType, NSFloatingWindowLevel, NSFontWeightHeavy, NSGlassEffectView,
     NSImageSymbolConfiguration, NSLayoutAttribute, NSPasteboard, NSPasteboardTypeString,
     NSScrollView, NSSearchField, NSStackView, NSTextField, NSTitlePosition,
-    NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowButton, NSWindowCollectionBehavior,
-    NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
+    NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowCollectionBehavior,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSTimer, NSUserDefaults};
+use objc2_quartz_core::CAMediaTimingFunction;
 
 use notes_feed::{
     Activity, Change, Cue, DWELL_SECONDS, Event, GRACE_SECONDS, KINDS, LINGER_SECONDS, Mood, Orbit,
-    Rect, Reveal, SOURCE_CHIPS, Scene, Stage, badge, copy_text, days, empty_state, kind_style,
-    mini_text, on_orb, place, speech_text, spoken_share, taker_off_line,
+    PANEL_MARGIN, Rect, Reveal, SOURCE_CHIPS, Scene, Stage, badge, copy_text, days, empty_state,
+    kind_style, mini_text, on_orb, place, speech_text, spoken_share, taker_off_line,
 };
 use notes_feed_contract::{ActivitySink, FeedNote, FeedStore, Filter, Happening, MoonFigure};
 use speech_out_contract::{Speaker, SpeechError, SpeechEvent};
@@ -39,7 +40,8 @@ use super::card::{self, Card};
 use super::moon::Pose;
 use super::satellite::Satellite;
 use super::views::{
-    ActionTarget, Command, DashButton, FeedWindow, FlippedView, RootView, SearchDelegate,
+    ActionTarget, Command, DashButton, FeedWindow, FlippedView, Key, MORPH_SECONDS, RootView,
+    SearchDelegate,
 };
 use super::widgets::{Text, chip, fill, label, ns, set_chip, stack, symbol, tint_color};
 
@@ -63,10 +65,16 @@ impl core::fmt::Debug for FeedParts {
     }
 }
 
-/// The size of the full panel before the user resizes it.
-const FULL: NSSize = NSSize::new(380.0, 560.0);
-/// The smallest size of the full panel.
-const MIN_FULL: NSSize = NSSize::new(320.0, 360.0);
+/// The size of the full panel before the user resizes it: about the size
+/// of a notification group, with room for 4 or 5 folded cards.
+const FULL: NSSize = NSSize::new(340.0, 440.0);
+/// The smallest size of the full panel: the chips and 2 cards.
+const MIN_FULL: NSSize = NSSize::new(300.0, 280.0);
+/// The cards that the panel builds before it shows: more than fit in it.
+/// It builds the rest after the morph, a batch at a time.
+const FIRST_ROWS: usize = 10;
+/// The rows that each later batch builds.
+const BATCH_ROWS: usize = 12;
 /// The points around the orb that still count as on it, so the small orb
 /// is easy to hit.
 const ORB_SLOP: f64 = 6.0;
@@ -82,14 +90,19 @@ const POLL_SECONDS: f64 = 1.0;
 const SPEECH_SECONDS: f64 = 0.1;
 /// The seconds of a fade.
 const FADE_SECONDS: f64 = 0.18;
-/// The defaults keys of the size of the full panel.
-const WIDTH_KEY: &str = "NotesFeedWidth";
-const HEIGHT_KEY: &str = "NotesFeedHeight";
+/// The defaults keys of the size of the full panel. New keys for the
+/// smaller panel, so an old large size does not come back.
+const WIDTH_KEY: &str = "NotesFeedPanelWidth";
+const HEIGHT_KEY: &str = "NotesFeedPanelHeight";
 
 /// The views of the full panel.
 #[derive(Debug)]
 struct Full {
     view: Retained<NSView>,
+    /// The heading, where the search shows while it is open.
+    title: Retained<NSTextField>,
+    /// The magnifier that opens the search.
+    finder: Retained<DashButton>,
     search: Retained<NSSearchField>,
     delegate: Retained<SearchDelegate>,
     banner: Retained<NSTextField>,
@@ -147,6 +160,23 @@ struct Speech {
     token: u64,
 }
 
+/// One row of the feed list: a day heading or a note.
+#[derive(Debug)]
+enum Row {
+    Day(String),
+    Note(Box<FeedNote>),
+}
+
+/// What the cards show: the panel builds them again only when it changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Shown {
+    revision: Option<i64>,
+    filter: Filter,
+    taker_on: bool,
+    /// The day of now, so «Сегодня» moves on at midnight.
+    day: i64,
+}
+
 /// Speech events, tagged with their speech, from the speaker's thread.
 type SpeechQueue = Arc<Mutex<Vec<(u64, SpeechEvent)>>>;
 
@@ -192,6 +222,14 @@ pub(crate) struct Feed {
     placed: Cell<NSRect>,
     invisible: Cell<bool>,
     morphing: Cell<bool>,
+    /// The number of the last morph: a newer one makes an older end stale.
+    morph: Cell<u64>,
+    /// What the cards show now.
+    shown: RefCell<Option<Shown>>,
+    /// The rows still to build, after the first batch.
+    pending: RefCell<Vec<Row>>,
+    /// The number of the last build: a newer one drops older batches.
+    build: Cell<u64>,
     now: Cell<Option<i64>>,
     pasteboard: RefCell<Retained<NSPasteboard>>,
 }
@@ -277,24 +315,13 @@ fn chip_strip(mtm: MainThreadMarker, chips: &[&NSView]) -> Retained<NSScrollView
 
 /// The borderless floating panel of the feed.
 fn build_window(mtm: MainThreadMarker, frame: NSRect) -> Retained<FeedWindow> {
-    let style = NSWindowStyleMask::Titled
-        | NSWindowStyleMask::FullSizeContentView
-        | NSWindowStyleMask::NonactivatingPanel;
+    // No title bar: a titled window keeps the traffic lights in the
+    // corner, over the panel's own controls.
+    let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
     let window = FeedWindow::new(mtm, frame, style);
     // SAFETY: the feed owns the window, so AppKit must not free it on close.
     unsafe { window.setReleasedWhenClosed(false) };
     window.setTitle(&ns("Лента заметок"));
-    window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
-    window.setTitlebarAppearsTransparent(true);
-    for kind in [
-        NSWindowButton::CloseButton,
-        NSWindowButton::MiniaturizeButton,
-        NSWindowButton::ZoomButton,
-    ] {
-        if let Some(button) = window.standardWindowButton(kind) {
-            button.setHidden(true);
-        }
-    }
     window.setOpaque(false);
     window.setBackgroundColor(Some(&NSColor::clearColor()));
     window.setHasShadow(true);
@@ -384,6 +411,10 @@ impl Feed {
                 placed: Cell::new(NSRect::ZERO),
                 invisible: Cell::new(false),
                 morphing: Cell::new(false),
+                morph: Cell::new(0),
+                shown: RefCell::new(None),
+                pending: RefCell::new(Vec::new()),
+                build: Cell::new(0),
                 now: Cell::new(None),
                 pasteboard: RefCell::new(NSPasteboard::generalPasteboard()),
             }
@@ -406,10 +437,16 @@ impl Feed {
                 feed.save_size();
             }
         }));
-        let on_escape = Weak::clone(&weak);
-        self.window.on_escape(Box::new(move || {
-            if let Some(feed) = on_escape.upgrade() {
-                feed.send(Event::Collapse);
+        let on_key = Weak::clone(&weak);
+        self.window.on_key(Box::new(move |key| {
+            if let Some(feed) = on_key.upgrade() {
+                match key {
+                    Key::Command(command) => {
+                        feed.command(*command);
+                    }
+                    Key::Text(text) => feed.open_search(Some(text)),
+                    Key::Find => feed.open_search(None),
+                }
             }
         }));
         let search = self.full.delegate.ivars();
@@ -672,9 +709,14 @@ impl Feed {
         }
     }
 
-    /// Tells the reveal when the pointer comes onto the orb or leaves it,
-    /// and opens the feed on a click on the orb. `point` is on the screen.
+    /// Tells the reveal when the pointer comes onto the orb or the full
+    /// panel, or leaves it, and opens the feed on a click on the orb.
+    /// `point` is on the screen.
     pub(crate) fn track_pointer(self: &Rc<Self>, point: NSPoint, click: bool) {
+        if self.stage() == Stage::Full {
+            self.track_panel(point);
+            return;
+        }
         if self.stage() != Stage::Mini {
             return;
         }
@@ -687,7 +729,28 @@ impl Feed {
             self.send(if hit { Event::MiniIn } else { Event::MiniOut });
         }
         if hit && click {
-            self.send(Event::Open);
+            self.send(Event::OpenHere);
+        }
+    }
+
+    /// Tells the reveal if `point` is on the full panel or in its margin.
+    /// A pressed mouse button, as in a resize, counts as on it.
+    fn track_panel(self: &Rc<Self>, point: NSPoint) {
+        let frame = if self.morphing.get() || self.invisible.get() {
+            self.placed.get()
+        } else {
+            self.window.frame()
+        };
+        let near = objc2_foundation::NSPointInRect(
+            point,
+            objc2_foundation::NSInsetRect(frame, -PANEL_MARGIN, -PANEL_MARGIN),
+        );
+        let pressed = NSEvent::pressedMouseButtons() != 0;
+        let on = near || pressed;
+        // Only a change starts the grace time, so moves outside do not
+        // start it again and again.
+        if on != self.state.borrow().reveal.over_panel() {
+            self.send(if on { Event::PanelIn } else { Event::PanelOut });
         }
     }
 
@@ -747,6 +810,9 @@ impl Feed {
         self.monitors.borrow().len()
     }
 
+    /// Shows the full feed. From the orb it grows out of the orb, where
+    /// the orb is now. The content is laid out at its full size first and
+    /// fades in as the glass grows, so no frame of the morph lays it out.
     fn show_full(self: &Rc<Self>, from: Stage) {
         self.unwatch();
         let size = self.full_size();
@@ -755,38 +821,87 @@ impl Feed {
         self.full
             .view
             .setFrame(NSRect::new(NSPoint::ZERO, frame.size));
-        self.full.view.layoutSubtreeIfNeeded();
-        self.render_full();
         self.render_mini();
+        self.render_full_if_changed();
+        let searching = !self.state.borrow().filter.text.is_empty();
+        self.show_search(searching);
         self.full.view.setHidden(false);
+        self.full.view.layoutSubtreeIfNeeded();
         self.set_radius(FULL_RADIUS);
         let morph = from == Stage::Mini && !self.reduce_motion() && !self.invisible.get();
-        self.full.view.setAlphaValue(0.0);
-        if morph {
-            // The panel grows out of the orb, where the orb is now.
+        let start = if morph {
             self.satellite.freeze();
-            let start = ns_rect(self.satellite.orb_frame());
-            self.window.setFrame_display(start, false);
-        }
-        self.window
-            .setAlphaValue(if self.invisible.get() { 0.0 } else { 1.0 });
-        self.window.orderFrontRegardless();
+            ns_rect(self.satellite.orb_frame())
+        } else {
+            frame
+        };
         self.satellite.hide();
         self.on_orb.set(false);
-        self.fade(&self.full.view, 1.0);
-        self.morphing.set(true);
-        self.window.setFrame_display_animate(frame, true, morph);
-        self.morphing.set(false);
+        self.window.setFrame_display(start, false);
+        self.window
+            .setAlphaValue(if self.invisible.get() { 0.0 } else { 1.0 });
         self.window
             .setStyleMask(self.window.styleMask() | NSWindowStyleMask::Resizable);
-        self.fit_full();
+        self.full.view.setAlphaValue(0.0);
         self.window.makeKeyAndOrderFront(None);
-        self.window.makeFirstResponder(Some(&self.full.search));
+        if searching {
+            self.window.makeFirstResponder(Some(&self.full.search));
+        } else {
+            self.window.makeFirstResponder(None);
+        }
         self.watch(
-            NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown,
-            |feed, event| feed.click_elsewhere(event.window(feed.mtm).as_deref()),
+            NSEventMask::MouseMoved
+                | NSEventMask::LeftMouseDown
+                | NSEventMask::RightMouseDown
+                | NSEventMask::OtherMouseDown,
+            |feed, event| {
+                if event.r#type() == NSEventType::MouseMoved {
+                    feed.track_pointer(NSEvent::mouseLocation(), false);
+                } else {
+                    feed.click_elsewhere(event.window(feed.mtm).as_deref());
+                }
+            },
         );
         self.start_poll();
+        self.fade(&self.full.view, 1.0);
+        if morph {
+            self.morph_to(frame, |feed| {
+                feed.fit_full();
+                feed.build_later();
+            });
+        } else {
+            self.fit_full();
+            self.build_later();
+        }
+    }
+
+    /// Moves the window to `frame` in [`MORPH_SECONDS`] with an ease out,
+    /// then runs `done`. The app's thread stays free while the window
+    /// moves. A newer morph makes the `done` of this one stale.
+    fn morph_to(self: &Rc<Self>, frame: NSRect, done: fn(&Rc<Self>)) {
+        let number = self.morph.get() + 1;
+        self.morph.set(number);
+        self.morphing.set(true);
+        let window = Retained::clone(&self.window);
+        let changes = RcBlock::new(move |context: core::ptr::NonNull<NSAnimationContext>| {
+            // SAFETY: AppKit passes the context of this group for the call.
+            let context = unsafe { context.as_ref() };
+            context.setDuration(MORPH_SECONDS);
+            context.setTimingFunction(Some(&CAMediaTimingFunction::functionWithControlPoints(
+                0.2, 0.9, 0.25, 1.0,
+            )));
+            window.animator().setFrame_display(frame, true);
+        });
+        let weak = Rc::downgrade(self);
+        let finished = RcBlock::new(move || {
+            if let Some(feed) = weak.upgrade()
+                && feed.morph.get() == number
+            {
+                feed.morphing.set(false);
+                done(&feed);
+            }
+        });
+        NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&finished));
     }
 
     fn hide(self: &Rc<Self>, from: Stage) {
@@ -798,24 +913,28 @@ impl Feed {
                 timer.invalidate();
             }
         }
-        if from == Stage::Full {
-            self.save_size();
-            if !self.reduce_motion() && !self.invisible.get() {
-                // The panel shrinks back into the orb's place by the button.
-                self.fade(&self.full.view, 0.0);
-                self.morphing.set(true);
-                self.window
-                    .setStyleMask(self.window.styleMask() & !NSWindowStyleMask::Resizable);
-                self.window
-                    .setFrame_display_animate(ns_rect(self.park_frame()), true, true);
-                self.morphing.set(false);
-            }
-        }
-        self.window.orderOut(None);
+        self.on_orb.set(false);
         self.window
             .setStyleMask(self.window.styleMask() & !NSWindowStyleMask::Resizable);
-        self.full.view.setHidden(true);
-        self.on_orb.set(false);
+        if from == Stage::Full {
+            self.save_size();
+        }
+        if from == Stage::Full && !self.reduce_motion() && !self.invisible.get() {
+            // The panel shrinks back into the orb's place by the button.
+            self.fade(&self.full.view, 0.0);
+            self.morph_to(ns_rect(self.park_frame()), |feed| {
+                if feed.stage() != Stage::Full {
+                    feed.window.orderOut(None);
+                    feed.full.view.setHidden(true);
+                }
+            });
+        } else {
+            // A morph that still runs must not end in the panel.
+            self.morph.set(self.morph.get() + 1);
+            self.morphing.set(false);
+            self.window.orderOut(None);
+            self.full.view.setHidden(true);
+        }
         if self.activity.borrow().scene().held {
             self.park_satellite();
         } else {
@@ -975,6 +1094,9 @@ impl Feed {
         }
         self.full.view.setFrame(self.stage.bounds());
         let width = self.full.view.frame().size.width;
+        self.full
+            .banner
+            .setPreferredMaxLayoutWidth(2.0f64.mul_add(-INSET, width).max(60.0));
         for (label, taken) in self.wrapped.borrow().iter() {
             label.setPreferredMaxLayoutWidth((width - taken).max(60.0));
         }
@@ -1017,11 +1139,32 @@ impl Feed {
         self.mini_lines.replace((text.count, text.newest));
     }
 
-    /// Builds the cards of the full panel again from the store.
+    /// What the cards would show now.
+    fn shown_now(&self) -> Shown {
+        Shown {
+            revision: self.parts.store.revision().ok(),
+            filter: self.state.borrow().filter.clone(),
+            taker_on: (self.parts.taker_on)(),
+            day: notes_feed::local_day(self.now(), card::feed_offset()),
+        }
+    }
+
+    /// Builds the cards again only if the notes, the filter, the note
+    /// taker or the day changed since the last build.
+    fn render_full_if_changed(self: &Rc<Self>) {
+        let now = self.shown_now();
+        if now.revision.is_none() || self.shown.borrow().as_ref() != Some(&now) {
+            self.render_full();
+        }
+    }
+
+    /// Builds the cards of the full panel again from the store. It builds
+    /// the first [`FIRST_ROWS`] rows now and the rest in later batches.
     pub(crate) fn render_full(self: &Rc<Self>) {
-        let filter = self.state.borrow().filter.clone();
+        let shown = self.shown_now();
+        let filter = shown.filter.clone();
         let notes = self.read(&filter);
-        let taker_on = (self.parts.taker_on)();
+        let taker_on = shown.taker_on;
         let list = &self.full.list;
         for old in &list.arrangedSubviews() {
             list.removeArrangedSubview(&old);
@@ -1042,34 +1185,94 @@ impl Feed {
         self.full.empty_title.setStringValue(&ns(&title));
         self.full.empty_detail.setStringValue(&ns(&detail));
         self.full.empty.setHidden(!notes.is_empty());
-        let offset = card::feed_offset();
-        let groups = days(notes.clone(), self.now(), offset);
-        let mut cards = Vec::new();
-        for day in groups {
-            let heading = label(self.mtm, &day.label, Text::Heading, 1);
-            heading.setAccessibilityRole(Some(
-                // SAFETY: the constant is a valid role, which AppKit defines.
-                unsafe { objc2_app_kit::NSAccessibilityStaticTextRole },
-            ));
-            list.addArrangedSubview(&heading);
-            if let Some(previous) = cards.last().map(|card: &Card| Retained::clone(&card.view)) {
-                list.setCustomSpacing_afterView(16.0, &previous.into_super().into_super());
-            }
-            for note in &day.notes {
-                let card = card::build(self, note, offset);
-                list.addArrangedSubview(&card.view);
-                card.view
-                    .widthAnchor()
-                    .constraintEqualToAnchor(&list.widthAnchor())
-                    .setActive(true);
-                cards.push(card);
-            }
+        let mut rows = Vec::new();
+        for day in days(notes.clone(), self.now(), card::feed_offset()) {
+            rows.push(Row::Day(day.label));
+            rows.extend(day.notes.into_iter().map(|note| Row::Note(Box::new(note))));
         }
         self.state.borrow_mut().notes = notes;
-        self.cards.replace(cards);
+        self.shown.replace(Some(shown));
+        self.build.set(self.build.get() + 1);
+        let rest = rows.split_off(FIRST_ROWS.min(rows.len()));
+        self.pending.replace(rest);
+        self.add_rows(rows);
         self.show_play();
         self.show_selection();
         self.fit_full();
+        self.build_later();
+    }
+
+    /// Adds `rows` at the end of the list.
+    fn add_rows(self: &Rc<Self>, rows: Vec<Row>) {
+        let list = &self.full.list;
+        let offset = card::feed_offset();
+        for row in rows {
+            match row {
+                Row::Day(day) => {
+                    let heading = label(self.mtm, &day, Text::Heading, 1);
+                    heading.setAccessibilityRole(Some(
+                        // SAFETY: the constant is a valid role, which AppKit defines.
+                        unsafe { objc2_app_kit::NSAccessibilityStaticTextRole },
+                    ));
+                    let previous = self
+                        .cards
+                        .borrow()
+                        .last()
+                        .map(|card| Retained::clone(&card.view));
+                    list.addArrangedSubview(&heading);
+                    if let Some(previous) = previous {
+                        list.setCustomSpacing_afterView(16.0, &previous.into_super().into_super());
+                    }
+                }
+                Row::Note(note) => {
+                    let card = card::build(self, &note, offset);
+                    list.addArrangedSubview(&card.view);
+                    card.view
+                        .widthAnchor()
+                        .constraintEqualToAnchor(&list.widthAnchor())
+                        .setActive(true);
+                    self.cards.borrow_mut().push(card);
+                }
+            }
+        }
+    }
+
+    /// Builds the rest of the rows, a batch in each turn of the main queue,
+    /// so the panel answers between batches. A morph builds them after it
+    /// ends. Tests build them at once.
+    fn build_later(self: &Rc<Self>) {
+        if self.pending.borrow().is_empty() || self.morphing.get() {
+            return;
+        }
+        if self.invisible.get() {
+            let rest = self.pending.take();
+            self.add_rows(rest);
+            self.show_play();
+            self.show_selection();
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let build = self.build.get();
+        let block = RcBlock::new(move |_timer: core::ptr::NonNull<NSTimer>| {
+            let Some(feed) = weak.upgrade() else {
+                return;
+            };
+            if feed.build.get() != build || feed.stage() != Stage::Full {
+                return;
+            }
+            let batch: Vec<Row> = {
+                let mut pending = feed.pending.borrow_mut();
+                let take = BATCH_ROWS.min(pending.len());
+                pending.drain(..take).collect()
+            };
+            feed.add_rows(batch);
+            feed.show_play();
+            feed.build_later();
+        });
+        // A timer of no delay runs in the next turn of the run loop, after
+        // the events that wait.
+        // SAFETY: as in `start_timer`.
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.0, false, &block) };
     }
 
     /// The card of note `id`, as its index.
@@ -1179,16 +1382,52 @@ impl Feed {
                 }
             }
             Command::Escape => {
-                if self.full.search.stringValue().length() > 0 {
-                    self.full.search.setStringValue(&ns(""));
-                    self.state.borrow_mut().filter.text.clear();
-                    self.render_full();
-                } else {
+                if self.full.search.isHidden() {
                     self.send(Event::Collapse);
+                } else {
+                    self.close_search();
                 }
             }
         }
         true
+    }
+
+    /// Shows the search field in place of the heading and gives it the
+    /// keys. `typed` is the text that the user typed into the panel.
+    pub(crate) fn open_search(self: &Rc<Self>, typed: Option<&str>) {
+        if self.stage() != Stage::Full {
+            return;
+        }
+        self.show_search(true);
+        if let Some(typed) = typed {
+            let text = format!("{}{typed}", self.full.search.stringValue());
+            self.full.search.setStringValue(&ns(&text));
+            self.full.delegate.ivars().changed_now();
+        }
+        self.window.makeFirstResponder(Some(&self.full.search));
+        if let Some(editor) = self.full.search.currentEditor() {
+            let end = editor.string().length();
+            editor.setSelectedRange(objc2_foundation::NSRange::new(end, 0));
+        }
+    }
+
+    /// Clears the search and hides its field: the keys go to the panel.
+    fn close_search(self: &Rc<Self>) {
+        let had_text = !self.state.borrow().filter.text.is_empty();
+        self.full.search.setStringValue(&ns(""));
+        self.state.borrow_mut().filter.text.clear();
+        self.show_search(false);
+        self.window.makeFirstResponder(None);
+        if had_text {
+            self.render_full();
+        }
+    }
+
+    /// The search field, or the heading and the magnifier.
+    fn show_search(&self, on: bool) {
+        self.full.search.setHidden(!on);
+        self.full.title.setHidden(on);
+        self.full.finder.setHidden(on);
     }
 
     pub(crate) fn has_speaker(&self) -> bool {
@@ -1463,37 +1702,65 @@ impl Feed {
     }
 }
 
-/// The dash that collapses the panel: a small, bold glyph in a large hit
-/// target, with a soft circle under the pointer.
-fn build_dash(mtm: MainThreadMarker, collapse: &Retained<ActionTarget>) -> Retained<DashButton> {
-    let help = "Свернуть ленту (Esc)";
+/// A round control in the corner of the panel: a heavy glyph on a soft
+/// circle in a large hit target. The circle grows stronger under the
+/// pointer.
+fn corner_button(
+    mtm: MainThreadMarker,
+    name: &str,
+    help: &str,
+    target: &Retained<ActionTarget>,
+) -> Retained<DashButton> {
     let config = NSImageSymbolConfiguration::configurationWithPointSize_weight(
-        13.0,
+        14.0,
         // SAFETY: the weight is a constant that AppKit defines.
-        unsafe { NSFontWeightBold },
+        unsafe { NSFontWeightHeavy },
     );
-    let image = super::widgets::symbol_image("minus", help)
+    let image = super::widgets::symbol_image(name, help)
         .and_then(|image| image.imageWithSymbolConfiguration(&config));
-    let target = Retained::clone(collapse);
-    DashButton::new(mtm, image.as_deref(), help, Box::new(move || target.run()))
+    let target = Retained::clone(target);
+    let button = DashButton::new(mtm, image.as_deref(), help, Box::new(move || target.run()));
+    button.light(false);
+    button
+}
+
+/// The heading of the panel. It, or the search in its place, takes the
+/// free width of the top row.
+fn build_title(mtm: MainThreadMarker) -> Retained<NSTextField> {
+    let title = label(mtm, "Заметки", Text::Big, 1);
+    title.setContentHuggingPriority_forOrientation(
+        1.0,
+        objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+    );
+    title
 }
 
 /// Builds the full panel and the targets of its fixed controls.
 fn build_full(mtm: MainThreadMarker, weak: &Weak<Feed>) -> Full {
     let view = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, FULL));
+    let title = build_title(mtm);
     let search = NSSearchField::new(mtm);
     search.setPlaceholderString(Some(&ns("Поиск по заметкам")));
+    search.setHidden(true);
     let delegate = SearchDelegate::new(mtm);
     // SAFETY: the feed keeps the delegate, and the field holds it weakly.
     unsafe { search.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*delegate))) };
+    let find = on_feed(mtm, weak, |feed| feed.open_search(None));
+    let finder = corner_button(
+        mtm,
+        "magnifyingglass",
+        "Поиск (⌘F или просто печатайте)",
+        &find,
+    );
     let collapse = on_feed(mtm, weak, |feed| feed.send(Event::Collapse));
-    let dash_view = build_dash(mtm, &collapse);
+    let dash_view = corner_button(mtm, "minus", "Свернуть ленту (Esc)", &collapse);
     let top = stack(
         mtm,
         NSUserInterfaceLayoutOrientation::Horizontal,
         8.0,
-        &[&search, &dash_view],
+        &[&title, &search, &finder, &dash_view],
     );
+    top.setAlignment(NSLayoutAttribute::CenterY);
     let banner = label(mtm, "", Text::Meta, 0);
     banner.setTextColor(Some(&NSColor::systemOrangeColor()));
     let Chips {
@@ -1534,6 +1801,8 @@ fn build_full(mtm: MainThreadMarker, weak: &Weak<Feed>) -> Full {
     let (empty, empty_title, empty_detail) = build_empty(mtm, &view, &scroll);
     Full {
         view,
+        title,
+        finder,
         search,
         delegate,
         banner,
@@ -1701,7 +1970,7 @@ fn build_empty(
 ///
 /// It starts hidden. Hover on the button shows the satellite; a rest or a
 /// click on the orb, the menu item or the shortcut shows the full feed; the
-/// dash, Escape or a click outside hides it again.
+/// dash, Escape, a click outside or a pointer that leaves it hides it again.
 #[derive(Debug)]
 pub struct FeedPanel {
     feed: Rc<Feed>,
@@ -2057,10 +2326,29 @@ impl FeedPanel {
         (!banner.isHidden()).then(|| banner.stringValue().to_string())
     }
 
-    /// Types `text` into the search field, as the user does.
+    /// Opens the search and types `text` into it, as the user does.
     pub fn search(&self, text: &str) {
+        self.feed.open_search(None);
         self.feed.full.search.setStringValue(&ns(text));
         self.feed.full.delegate.ivars().changed_now();
+    }
+
+    /// Types `text` into the panel while no field has the keys, as the
+    /// keyboard does.
+    pub fn type_text(&self, text: &str) {
+        self.feed.open_search(Some(text));
+    }
+
+    /// Clicks the magnifier in the corner of the full panel.
+    pub fn click_finder(&self) {
+        self.feed.full.finder.press();
+    }
+
+    /// The text of the search field, if it shows.
+    #[must_use]
+    pub fn search_text(&self) -> Option<String> {
+        let search = &self.feed.full.search;
+        (!search.isHidden()).then(|| search.stringValue().to_string())
     }
 
     /// Sends a key command to the search field, as the keyboard does.
