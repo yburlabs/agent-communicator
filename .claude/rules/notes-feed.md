@@ -6,7 +6,8 @@ The notes feed is a Liquid Glass panel next to the button. The module is
 
 - Hover on the button shows the satellite: a glass orb, a third of the
   button. It shows no number: its tooltip has the count for today and the
-  newest title. It parks on the side with more free screen space.
+  newest title. It parks on the side with more free screen space, one
+  button side away from the glass, so a pulse flies free between them.
 - The orb circles the button while the pointer is on the button, and while
   it shows by itself. Off the button during a hover it rests where it is, so
   the pointer can catch it. Under Reduce Motion it always rests. One Core

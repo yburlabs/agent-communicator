@@ -114,10 +114,10 @@ impl Emit {
     #[must_use]
     pub const fn size_pt(self) -> f64 {
         match self {
-            Self::Heard => 4.0,
-            Self::Beat => 6.0,
-            Self::Turn => 8.5,
-            Self::Note => 7.5,
+            Self::Heard => 7.0,
+            Self::Beat => 10.5,
+            Self::Turn => 14.0,
+            Self::Note => 13.0,
         }
     }
 
@@ -125,9 +125,8 @@ impl Emit {
     #[must_use]
     pub const fn brightness(self) -> f64 {
         match self {
-            Self::Heard => 0.7,
-            Self::Beat => 0.9,
-            Self::Turn | Self::Note => 1.0,
+            Self::Heard => 0.9,
+            Self::Beat | Self::Turn | Self::Note => 1.0,
         }
     }
 

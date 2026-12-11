@@ -8,8 +8,9 @@ use core::f64::consts::{FRAC_PI_4, TAU};
 
 use crate::place::Rect;
 
-/// The points between the button's corner and the orb.
-const CLEARANCE: f64 = 4.0;
+/// The free way between the button's glass and the orb, as a share of the
+/// button's side: a pulse needs room to fly so the eye can follow it.
+const GAP_SHARE: f64 = 1.0;
 /// The smallest orb side, so the count stays readable.
 const MIN_ORB: f64 = 20.0;
 /// The seconds of one full circle: slow, so it never pulls the eye.
@@ -29,17 +30,17 @@ pub struct Orbit {
 }
 
 impl Orbit {
-    /// The path around `button`. The orb clears the button's corners, so it
-    /// never covers the button.
+    /// The path around `button`. The orb stays one button side away from
+    /// the button's glass circle, so it never covers the button and a pulse
+    /// flies free between them.
     #[must_use]
     pub fn around(button: Rect) -> Self {
         let side = button.width.min(button.height);
         let orb = (side / 3.0).round().max(MIN_ORB);
-        let corner = button.width.hypot(button.height) / 2.0;
         Self {
             center_x: button.x + button.width / 2.0,
             center_y: button.y + button.height / 2.0,
-            radius: corner + CLEARANCE + orb / 2.0,
+            radius: GAP_SHARE.mul_add(side, side / 2.0) + orb / 2.0,
             orb,
         }
     }
@@ -125,11 +126,18 @@ mod tests {
     }
 
     #[test]
-    fn the_orb_is_a_third_of_the_button_and_clears_its_corners() {
+    fn the_orb_is_a_third_of_the_button_and_a_button_away() {
         let orbit = Orbit::around(Rect::new(100.0, 100.0, 64.0, 64.0));
         assert!(near(orbit.orb, 21.0));
         let corner = 32.0 * 2.0_f64.sqrt();
-        assert!(orbit.radius - orbit.orb / 2.0 > corner);
+        assert!(
+            orbit.radius - orbit.orb / 2.0 > corner,
+            "it clears the corners"
+        );
+        assert!(
+            near(orbit.radius - orbit.orb / 2.0 - 32.0, 64.0),
+            "a button's side of free way from the glass"
+        );
         assert!(near(
             Orbit::around(Rect::new(0.0, 0.0, 30.0, 30.0)).orb,
             20.0

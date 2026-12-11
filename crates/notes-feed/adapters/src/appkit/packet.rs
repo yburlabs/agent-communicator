@@ -25,14 +25,14 @@ use super::draw::{
 const STEPS: usize = 60;
 /// How far the halo reaches around the packet: inside the glass it is the
 /// glow of the figure, outside a soft light around the packet.
-const HALO_INSIDE: f64 = 3.2;
-const HALO_OUTSIDE: f64 = 2.2;
+const HALO_INSIDE: f64 = 2.4;
+const HALO_OUTSIDE: f64 = 1.9;
 /// The widest edge flash, in points, for a throb of strength 1.
-const FLASH_RADIUS: f64 = 9.0;
+const FLASH_RADIUS: f64 = 14.0;
 /// The line of the edge flash, in points.
-const FLASH_WIDTH: f64 = 1.6;
+const FLASH_WIDTH: f64 = 2.0;
 /// How white the core of the packet is.
-const CORE_WHITE: f64 = 0.65;
+const CORE_WHITE: f64 = 0.7;
 
 /// The way of a packet, in the arm's space: out of the figure to the edge
 /// of the glass in a straight line, then on a soft arc to the edge of the
@@ -132,7 +132,7 @@ fn frame(flight: &Flight, emit: Emit, hues: Hues, p: f64) -> Frame {
     let mut dots = vec![
         (
             disc_path(at, radius * head.size * halo),
-            cg(color, 0.42 * head.alpha * bright),
+            cg(color, 0.55 * head.alpha * bright),
         ),
         (
             disc_path(at, radius * head.size),
