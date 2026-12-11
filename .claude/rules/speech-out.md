@@ -36,10 +36,11 @@ trait in `speech-out-contract`.
 - The engine is Piper on ONNX Runtime. `espeak-ng`, a GPL-3.0-or-later Rust
   port, makes the phonemes in the worker only. It unpacks its data to the
   temporary folder of the sandbox container at start.
-- `models.toml` lists the voices: one `voice` entry and one `voice-config`
-  entry for each, with the language. The first voice of a language wins. The
-  app reads the table from `Contents/Resources/models/models.toml`. To swap
-  a voice, change its entries. To swap the engine, write a new worker.
+- `models.toml` is the catalog of the `model-registry` module (see
+  `model-registry.md`). The Piper entry lists its voices as `[[model.voice]]`
+  and its files with `variant` and `role` (`model` or `config`). The first
+  voice of a language wins. The app builds the catalog in. To swap a voice,
+  change its entries. To swap the engine, write a new worker.
 - A voice file has no license of its own. Walk the fine-tune chain of its
   training data (`docs/LICENSING.md` of Piper) before you add one. Put each
   attribution in `CREDITS.md`, which the bundle copies to `Resources`.
@@ -61,15 +62,16 @@ trait in `speech-out-contract`.
   …» asks first and states the size and the license. Then the app downloads the
   files into `voices/<pack id>` in the data folder. The same menu cancels the
   download and deletes the files. Each engine is an entry in
-  `apps/app/src/speech.rs` (`downloads`).
+  `models.toml`, and a `Runner` in `apps/app/src/speech.rs` says which
+  worker speaks it.
 - A pack is pinned: a ZIP file with one SHA-256 (Vosk), or single files at one
   revision of a Hugging Face repository, each with its own SHA-256 (Qwen).
-  `Packs` in `speech-out-adapters` downloads with `/usr/bin/curl` and checks
-  each file. A `.ready` file marks a folder that is whole. A partial file stays
-  after a failure, and the next try goes on from it.
+  The registry downloads with `/usr/bin/curl` and checks each file. A
+  `.ready` file marks a folder that is whole. A partial file stays after a
+  failure, and the next try goes on from it.
 - `PackSpeaker` runs a worker on the files of a pack. The worker starts at the
   first speech and ends after 60 seconds of silence, as for Piper. A new
-  downloaded engine is a new `Entry` in `downloads`, a worker and a pack.
+  downloaded engine is a new entry in `models.toml`, a `Runner` and a worker.
 - Vosk runs in `tts-worker <runtime> vosk`. The app streams the files to the
   worker (`write_load_from_files`), so the app never holds them. The Vosk front
   end is in `speech_out::vosk`, with no I/O: it ports `vosk-tts`. A test
@@ -100,10 +102,10 @@ trait in `speech-out-contract`.
 - Silero has no Rust runtime, and the model is a `torch.package` with Python
   code. The pack also holds a pinned `python-build-standalone` (CPython 3.12)
   and pinned wheels (torch, numpy, scipy and their needs). It is 0.4 GB to
-  download and 1.1 GB on disk. Every file has a SHA-256 in `pins.rs`. Delete
+  download and 1.1 GB on disk. Every file has a SHA-256 in `models.toml`. Delete
   removes all of it.
-- `Unpack` in `RemoteFile` unpacks an archive after its checksum is right.
-  `Pack::finish` byte-compiles the libraries, because the sandbox is
+- `unpack` of a file unpacks an archive after its checksum is right.
+  `finish` of an entry byte-compiles the libraries, because the sandbox is
   read-only.
 - The worker is `apps/app/silero/worker.py`. `/bin/sh` runs
   `Resources/silero/launch.sh`, a resource that the bundle seal covers.

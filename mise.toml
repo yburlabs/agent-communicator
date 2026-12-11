@@ -227,22 +227,21 @@ description = "Download the pinned speech models to target/models/ and check the
 run = '''
 set -eu
 mkdir -p target/models target/runtime
-# An entry has a `url`, or a `repo` and a `rev` on GitHub. The ONNX Runtime
-# archive goes to target/downloads/ and its `member` to target/runtime/.
-yq --input-format toml --output-format yaml '.model[] | (.url // (.repo + "/" + .rev + "/" + .file)) + " " + .role + " " + .file + " " + .sha256' models.toml | while read -r url role file sha; do
+# Only the `bundled` entries. The ONNX Runtime archive (kind `runtime`) goes to
+# target/downloads/ and its `member` to target/runtime/.
+yq --input-format toml --output-format yaml '.model[] | select(.backend == "bundled") | .kind as $kind | .file[] | .url + " " + $kind + " " + .path + " " + .sha256' models.toml | while read -r url role file sha; do
   case "$role" in
     runtime) dest="target/downloads/$(basename "$file")" ;;
     *) dest="target/models/$(basename "$file")" ;;
   esac
   mkdir -p "$(dirname "$dest")"
   if ! echo "$sha  $dest" | shasum -a 256 -c - >/dev/null 2>&1; then
-    url="$(echo "$url" | sed 's|^https://github.com/\(dkaraush/[^/]*\)/|https://raw.githubusercontent.com/\1/|')"
     curl --fail --silent --show-error --location --output "$dest" "$url"
   fi
   echo "$sha  $dest" | shasum -a 256 -c -
 done
-member="$(yq --input-format toml --output-format yaml '.model[] | select(.role == "runtime") | .member' models.toml)"
-archive="target/downloads/$(basename "$(yq --input-format toml --output-format yaml '.model[] | select(.role == "runtime") | .file' models.toml)")"
+member="$(yq --input-format toml --output-format yaml '.model[] | select(.kind == "runtime") | .file[0].member' models.toml)"
+archive="target/downloads/$(basename "$(yq --input-format toml --output-format yaml '.model[] | select(.kind == "runtime") | .file[0].path' models.toml)")"
 tar -xzf "$archive" -C target/runtime --strip-components=2 "$member"
 '''
 
@@ -329,8 +328,6 @@ mkdir -p "$bundle/Contents/Resources/silero"
 cp apps/app/silero/launch.sh apps/app/silero/worker.py apps/app/silero/profile.sb "$bundle/Contents/Resources/silero/"
 mkdir -p "$bundle/Contents/Resources/models"
 cp target/models/* "$bundle/Contents/Resources/models/"
-# The app reads the voice table from models.toml next to the models.
-cp models.toml "$bundle/Contents/Resources/models/models.toml"
 cp CREDITS.md "$bundle/Contents/Resources/CREDITS.md"
 # The speech worker loads ONNX Runtime from here. Its Microsoft signature is
 # replaced below, because the hardened runtime checks that every library has

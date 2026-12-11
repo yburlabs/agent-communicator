@@ -8,8 +8,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use button_look_adapters::appkit::{ChoiceConfirm, ChoiceEntry, ChoiceMenu};
+use model_registry_contract::InstallState;
 use speech_out::{Choice, Preferences, Quality, ReadLanguage, SystemVoice};
-use speech_out_adapters::{ChoiceStore, EngineSwitch, PackState};
+use speech_out_adapters::{ChoiceStore, EngineSwitch};
 use speech_out_contract::Speaker;
 
 use crate::speech::{Downloaded, Downloads};
@@ -84,16 +85,18 @@ fn download_lines(
         title,
         checked: false,
     };
-    let title = engine.title;
-    match downloads.packs.state(&engine.pack) {
-        PackState::Ready => {
+    let title = engine.entry.title.as_str();
+    match downloads.store.state(&engine.entry.id) {
+        InstallState::Ready => {
             let mut lines: Vec<ChoiceEntry> = engine
-                .voices
+                .entry
+                .variants
                 .iter()
-                .map(|(voice, name)| {
+                .map(|variant| {
+                    let (voice, name) = (&variant.id, &variant.title);
                     let own = Choice::Extra {
-                        engine: engine.id.to_owned(),
-                        voice: (*voice).to_owned(),
+                        engine: engine.id.clone(),
+                        voice: voice.clone(),
                     };
                     ChoiceEntry::Item {
                         id: format!("voice:{code}:{}", own.to_line()),
@@ -105,24 +108,24 @@ fn download_lines(
             lines.push(item("delete", format!("Удалить голоса {title}…")));
             lines
         }
-        PackState::Missing => vec![item(
+        InstallState::Absent => vec![item(
             "get",
             format!(
                 "Скачать голоса {title} ({} МБ)…",
-                megabytes(engine.pack.size)
+                megabytes(engine.entry.size())
             ),
         )],
-        PackState::Downloading { done, total } => vec![item(
+        InstallState::Downloading { done, total } => vec![item(
             "cancel",
             format!(
                 "{title}: загрузка {} %. Отменить",
                 done.saturating_mul(100) / total.max(1)
             ),
         )],
-        PackState::Unpacking => vec![ChoiceEntry::Heading(format!(
+        InstallState::Unpacking => vec![ChoiceEntry::Heading(format!(
             "{title}: проверка и распаковка…"
         ))],
-        PackState::Failed(reason) => vec![item(
+        InstallState::Failed(reason) => vec![item(
             "get",
             format!("{title}: не скачалось ({reason}). Повторить"),
         )],
@@ -193,7 +196,7 @@ pub(crate) fn entries(switch: &EngineSwitch, downloads: Option<&Downloads>) -> V
             ));
         }
         for engine in downloads.iter().flat_map(|d| &d.engines) {
-            if engine.languages.contains(&code)
+            if engine.entry.languages.iter().any(|l| l == code)
                 && let Some(downloads) = downloads
             {
                 lines.extend(download_lines(engine, downloads, code, &choice));
@@ -273,19 +276,19 @@ fn confirm(id: &str, downloads: Option<&Downloads>) -> Option<ChoiceConfirm> {
         return None;
     };
     let engine = downloads?.engine(&engine)?;
-    let size = megabytes(engine.pack.size);
-    let title = engine.title;
+    let size = megabytes(engine.entry.size());
+    let title = engine.entry.title.as_str();
     match action {
         PackAction::Get => Some(ChoiceConfirm {
             text: format!(
                 "Скачать голоса {title}? Скачивание идёт из интернета и весит {size} МБ. {} \
                  Лицензия: {}.",
-                if engine.notice.is_empty() {
+                if engine.entry.notice.is_empty() {
                     "Файлы займут столько же места на диске."
                 } else {
-                    engine.notice
+                    engine.entry.notice.as_str()
                 },
-                engine.license
+                engine.entry.license
             ),
             agree: "Скачать".to_owned(),
             cancel: "Отмена".to_owned(),
@@ -306,14 +309,14 @@ fn run_pack(action: PackAction, engine: &str, downloads: Option<&Downloads>) {
         return;
     };
     let result = match action {
-        PackAction::Get => downloads.packs.start(&engine.pack),
+        PackAction::Get => downloads.store.install(&engine.entry.id),
         PackAction::Cancel => {
-            downloads.packs.cancel(&engine.pack);
+            downloads.store.cancel(&engine.entry.id);
             Ok(())
         }
         PackAction::Delete => {
             engine.speaker.release();
-            downloads.packs.remove(&engine.pack)
+            downloads.store.remove(&engine.entry.id)
         }
     };
     if let Err(error) = result {

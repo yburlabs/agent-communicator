@@ -10,15 +10,13 @@ publish.workspace = true
 [dependencies]
 block2 = "0.6.2"
 cpal = "0.18.2"
+model-registry-contract = { path = "../../model-registry/contract", version = "0.1.0" }
 objc2 = "0.6.5"
 objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["AVAudioBuffer", "AVAudioFormat", "AVAudioTypes", "AVSpeechSynthesis", "block2", "std"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSObject", "NSString", "std"] }
 rtrb = "0.4.1"
-serde = { version = "1.0.230", features = ["derive"] }
-sha2 = "0.11.3"
 speech-out = { path = "../core", version = "0.1.0" }
 speech-out-contract = { path = "../contract", version = "0.1.0" }
-toml = "1.2.3"
 
 [dev-dependencies]
 tempfile = "3.27.0"
