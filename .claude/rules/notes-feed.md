@@ -24,10 +24,22 @@ The notes feed is a Liquid Glass panel next to the button. The module is
 - Hover on the orb for 0.2 s, or a click on it, grows the full panel out of
   the orb. The satellite hides 0.4 s after the pointer leaves both the
   button and the orb.
-- The menu item «Лента заметок» and the shortcut ⌃⌥N open the full panel.
-  The dash in the corner, Escape and a click outside the panel collapse it.
-  The dash has a 28 pt hit target, a soft circle under the pointer and the
-  hand cursor.
+- The full panel is small, like a notification group: 340 × 440 pt, at
+  least 300 × 280 pt. It has no title bar, so no traffic lights.
+- The panel grows in 0.2 s and never blocks the app's thread. It lays out
+  its content at full size first, and it builds 10 rows before it shows and
+  the rest in batches after. It builds the cards again only when the notes,
+  the filter, the note taker or the day changed. Measure the open time
+  before and after a change to this path.
+- The full panel hides 0.4 s after the pointer leaves it and a 16 pt
+  margin. The button beside it counts as on it, and a pressed mouse button,
+  as in a resize, keeps it. A panel that the menu item «Лента заметок» or
+  the shortcut ⌃⌥N opened waits until the pointer has been on it once.
+- The dash in the corner, Escape and a click outside the panel collapse it.
+  The dash and the magnifier have a 28 pt hit target, a heavy glyph on a
+  soft circle that grows stronger under the pointer, and the hand cursor.
+- The search shows only when it is needed: the magnifier, ⌘F or any typed
+  text opens it in place of the heading. Escape closes it, then the panel.
 - The feed shows the newest notes first, in day groups. Search uses the
   full-text index. The chips filter by kind, by source and by pin.
 - A card starts folded: the title, the source line, the play button and the
