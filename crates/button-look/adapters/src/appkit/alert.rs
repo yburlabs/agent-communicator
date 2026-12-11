@@ -25,7 +25,7 @@ pub struct Alert {
     pub buttons: Vec<String>,
     /// Runs on the main thread with the index of the button that the user
     /// chose. It can give another message, which shows at once.
-    pub answered: Box<dyn FnOnce(usize) -> Option<Alert>>,
+    pub answered: Box<dyn FnOnce(usize) -> Option<Self>>,
 }
 
 impl core::fmt::Debug for Alert {
@@ -38,8 +38,8 @@ impl core::fmt::Debug for Alert {
 
 /// Show `alert` in `seconds`, once. The panel never activates the app, so the
 /// app activates first, or the alert would open behind the front app.
-pub(crate) fn show_later(mtm: MainThreadMarker, seconds: f64, alert: Alert) {
-    let waiting = RefCell::new(Some(alert));
+pub(crate) fn show_later(mtm: MainThreadMarker, seconds: f64, first: Alert) {
+    let waiting = RefCell::new(Some(first));
     let block = RcBlock::new(move |_timer: NonNull<NSTimer>| {
         let mut next = waiting.take();
         while let Some(alert) = next {

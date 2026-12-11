@@ -70,10 +70,12 @@ fn record(data_dir: &Path, answer: &str) {
 /// a few seconds later. A test copy never asks.
 pub(crate) fn schedule(
     button: &FloatingButton,
-    data_dir: &Path,
-    downloads: &Downloads,
-    switch: &Arc<EngineSwitch>,
+    data_dir: Option<&PathBuf>,
+    models: Option<&(Arc<EngineSwitch>, Downloads)>,
 ) {
+    let (Some(data_dir), Some((switch, downloads))) = (data_dir, models) else {
+        return;
+    };
     if crate::test_copy::is_test_copy() || data_dir.join(FILE).exists() {
         return;
     }
@@ -85,11 +87,7 @@ pub(crate) fn schedule(
     };
     let language = engine.entry.languages.first().cloned().unwrap_or_default();
     let (id, text) = (engine.entry.id.clone(), question(&engine.entry, &voice));
-    let (dir, downloads, switch) = (
-        data_dir.to_path_buf(),
-        downloads.clone(),
-        Arc::clone(switch),
-    );
+    let (dir, downloads, switch) = (data_dir.clone(), downloads.clone(), Arc::clone(switch));
     button.alert_later(
         DELAY,
         Alert {
