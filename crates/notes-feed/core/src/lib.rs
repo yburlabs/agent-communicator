@@ -26,7 +26,7 @@ pub use activity::{
 pub use mark::{FEED_MARK, Mark};
 pub use orbit::{ORBIT_SECONDS, Orbit, badge, on_orb};
 pub use place::{GAP, Rect, place};
-pub use reveal::{DWELL_SECONDS, Event, GRACE_SECONDS, Reveal, Stage, Step};
+pub use reveal::{DWELL_SECONDS, Event, GRACE_SECONDS, PANEL_MARGIN, Reveal, Stage, Step};
 pub use store::NotesFeed;
 
 use notes_feed_contract::{Day, FeedNote, Filter, Turn};
@@ -191,7 +191,8 @@ const MONTHS: [&str; 12] = [
 
 /// The local day number of `ms`: whole days since 1970-01-01 in a time
 /// zone `offset_s` seconds east of UTC.
-fn local_day(ms: i64, offset_s: i32) -> i64 {
+#[must_use]
+pub fn local_day(ms: i64, offset_s: i32) -> i64 {
     (ms + i64::from(offset_s) * 1000).div_euclid(DAY_MS)
 }
 

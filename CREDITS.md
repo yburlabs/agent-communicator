@@ -49,6 +49,7 @@ Each license below is the license of the training data.
 - Silero v5 Russian, by Silero Team (<https://github.com/snakers4/silero-models>),
   license CC BY-NC-SA 4.0: non-commercial use only. The app does not
   distribute the model. It downloads `v5_ru.pt` from Silero when the user asks.
-- CPython (PSF license) from `python-build-standalone` (MPL-2.0), and PyTorch
+- uv by Astral (MIT OR Apache-2.0) installs them. CPython (PSF license) from
+  `python-build-standalone` (MPL-2.0), and PyTorch
   (BSD-3-Clause), NumPy (BSD-3-Clause) and SciPy (BSD-3-Clause), downloaded
   with the model.

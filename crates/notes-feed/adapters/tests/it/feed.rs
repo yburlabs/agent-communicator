@@ -42,6 +42,14 @@ pub(crate) fn trials() -> Vec<Trial> {
             "a_click_outside_collapses_the_feed",
             a_click_outside_collapses_the_feed,
         ),
+        trial(
+            "a_feed_from_the_menu_waits_for_the_pointer",
+            a_feed_from_the_menu_waits_for_the_pointer,
+        ),
+        trial(
+            "the_search_hides_until_it_is_needed",
+            the_search_hides_until_it_is_needed,
+        ),
         trial("the_dash_is_easy_to_hit", the_dash_is_easy_to_hit),
         trial(
             "an_empty_day_shows_zero_on_the_satellite",
@@ -226,17 +234,90 @@ fn a_rest_on_the_satellite_expands_the_feed() -> Result<(), String> {
         panel.stage() == Stage::Full && !panel.satellite_shows(),
         "a rest on the orb expands it into the feed",
     )?;
-    check(panel.frame().size.width >= 320.0, "the full feed is wide")?;
-    panel.pointer_on_panel(false);
+    let size = panel.placed_frame().size;
+    check(
+        (size.width - 340.0).abs() < 0.5 && (size.height - 440.0).abs() < 0.5,
+        &format!("the feed is small: {}×{}", size.width, size.height),
+    )?;
+    let frame = panel.placed_frame();
+    let inside = NSPoint::new(frame.origin.x + 20.0, frame.origin.y + 20.0);
+    panel.pointer_at(inside, false);
+    let margin = NSPoint::new(frame.origin.x - 10.0, frame.origin.y + 20.0);
+    panel.pointer_at(margin, false);
     panel.finish_timers();
     check(
         panel.stage() == Stage::Full,
-        "the full feed stays when the pointer leaves",
+        "a pointer just past the edge keeps the feed",
     )?;
+    panel.pointer_at(NSPoint::new(frame.origin.x - 200.0, 40.0), false);
+    panel.pointer_at(inside, false);
+    panel.finish_timers();
+    check(
+        panel.stage() == Stage::Full,
+        "a pointer back in the grace time keeps the feed",
+    )?;
+    panel.pointer_at(NSPoint::new(frame.origin.x - 200.0, 40.0), false);
+    panel.finish_timers();
+    check(
+        panel.stage() == Stage::Hidden && !panel.is_visible(),
+        "the feed hides when the pointer leaves it",
+    )
+}
+
+fn a_feed_from_the_menu_waits_for_the_pointer() -> Result<(), String> {
+    let (panel, _store) = open_feed()?;
+    let frame = panel.placed_frame();
+    let far = NSPoint::new(frame.origin.x - 300.0, 40.0);
+    panel.pointer_at(far, false);
+    panel.finish_timers();
+    check(
+        panel.stage() == Stage::Full,
+        "the feed stays until the pointer comes onto it",
+    )?;
+    panel.pointer_at(
+        NSPoint::new(frame.origin.x + 30.0, frame.origin.y + 30.0),
+        false,
+    );
+    panel.pointer_at(far, false);
+    panel.finish_timers();
+    check(
+        panel.stage() == Stage::Hidden,
+        "then it hides when the pointer leaves",
+    )?;
+    panel.open();
     panel.click_dash();
     check(
         panel.stage() == Stage::Hidden && !panel.is_visible(),
         "the dash collapses the feed",
+    )
+}
+
+fn the_search_hides_until_it_is_needed() -> Result<(), String> {
+    let (panel, _store) = open_feed()?;
+    check(panel.search_text().is_none(), "the search starts hidden")?;
+    panel.type_text("р");
+    panel.type_text("е");
+    check(
+        panel.search_text().as_deref() == Some("ре"),
+        &format!("typing opens the search: {:?}", panel.search_text()),
+    )?;
+    check(
+        panel.key(KeyCommand::Escape) && panel.search_text().is_none(),
+        "Escape closes the search",
+    )?;
+    check(
+        panel.stage() == Stage::Full && panel.rows().len() > 3,
+        "and shows every note again",
+    )?;
+    panel.click_finder();
+    check(
+        panel.search_text().as_deref() == Some(""),
+        "the magnifier opens an empty search",
+    )?;
+    check(panel.key(KeyCommand::Escape), "Escape is handled")?;
+    check(
+        panel.key(KeyCommand::Escape) && panel.stage() == Stage::Hidden,
+        "Escape with no search collapses the feed",
     )
 }
 

@@ -15,14 +15,18 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAppearanceCustomization, NSBackingStoreType,
-    NSBox, NSColor, NSControl, NSControlTextEditingDelegate, NSCursor, NSEvent, NSImage,
-    NSImageView, NSPanel, NSResponder, NSSearchFieldDelegate, NSTextFieldDelegate, NSTextView,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask,
+    NSBox, NSColor, NSControl, NSControlTextEditingDelegate, NSCursor, NSEvent,
+    NSEventModifierFlags, NSImage, NSImageView, NSPanel, NSResponder, NSSearchFieldDelegate,
+    NSTextFieldDelegate, NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow,
+    NSWindowStyleMask,
 };
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    NSArray, NSNotification, NSObject, NSObjectProtocol, NSRect, NSSize, NSString,
+};
 
-/// The seconds of the morph between the orb and the full panel.
-pub(crate) const MORPH_SECONDS: f64 = 0.3;
+/// The seconds of the morph between the orb and the full panel: short,
+/// since the panel is small and the content fades in after it.
+pub(crate) const MORPH_SECONDS: f64 = 0.2;
 
 /// A closure that a view or a target calls.
 pub(crate) struct Hook<T: ?Sized>(RefCell<Option<Box<T>>>);
@@ -41,6 +45,14 @@ impl Hook<dyn Fn()> {
     pub(crate) fn call(&self) {
         if let Some(hook) = self.0.borrow().as_ref() {
             hook();
+        }
+    }
+}
+
+impl Hook<dyn Fn(&Key)> {
+    fn call(&self, key: &Key) {
+        if let Some(hook) = self.0.borrow().as_ref() {
+            hook(key);
         }
     }
 }
@@ -117,6 +129,17 @@ pub(crate) enum Command {
     Down,
     Enter,
     Escape,
+}
+
+/// A key that reaches the panel window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Key {
+    /// A command such as an arrow or Escape.
+    Command(Command),
+    /// Typed text.
+    Text(String),
+    /// Command-F.
+    Find,
 }
 
 impl Command {
@@ -502,13 +525,16 @@ impl DashButton {
             return;
         };
         layer.setCornerRadius(DASH_SIDE / 2.0);
-        if !on {
-            layer.setBackgroundColor(None);
-            return;
-        }
+        // A soft circle stays under the glyph, so the control reads as one
+        // at a glance, and grows stronger under the pointer.
         let color = Cell::new(None);
         let block = block2::StackBlock::new(|| {
-            color.set(Some(NSColor::quaternaryLabelColor().CGColor()));
+            let fill = if on {
+                NSColor::tertiaryLabelColor()
+            } else {
+                NSColor::quaternaryLabelColor()
+            };
+            color.set(Some(fill.CGColor()));
         });
         // The color follows the panel's light or dark mode.
         self.effectiveAppearance()
@@ -527,7 +553,7 @@ define_class!(
     #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "ACFeedWindow"]
-    #[ivars = Hook<dyn Fn()>]
+    #[ivars = Hook<dyn Fn(&Key)>]
     #[derive(Debug)]
     pub(crate) struct FeedWindow;
 
@@ -539,22 +565,54 @@ define_class!(
             true
         }
 
-        /// The morph between the orb and the full panel.
-        #[unsafe(method(animationResizeTime:))]
-        fn animation_resize_time(&self, _frame: NSRect) -> f64 {
-            MORPH_SECONDS
+        /// Keys that reach the window while no field has the focus: text
+        /// opens the search with it, and the arrows, Return and Escape act
+        /// on the feed.
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            let _alive = self.retain();
+            let find = event
+                .modifierFlags()
+                .contains(NSEventModifierFlags::Command)
+                && event
+                    .charactersIgnoringModifiers()
+                    .is_some_and(|keys| keys.to_string().eq_ignore_ascii_case("f"));
+            if find {
+                self.ivars().call(&Key::Find);
+            } else {
+                self.interpretKeyEvents(&NSArray::from_slice(&[event]));
+            }
+        }
+
+        #[unsafe(method(insertText:))]
+        fn insert_text(&self, text: &AnyObject) {
+            let _alive = self.retain();
+            let text = text
+                .downcast_ref::<NSString>()
+                .map_or_default(NSString::to_string);
+            if !text.trim().is_empty() {
+                self.ivars().call(&Key::Text(text));
+            }
+        }
+
+        #[unsafe(method(doCommandBySelector:))]
+        fn do_command_by_selector(&self, selector: Sel) {
+            let _alive = self.retain();
+            if let Some(command) = Command::of(selector) {
+                self.ivars().call(&Key::Command(command));
+            }
         }
 
         #[unsafe(method(cancelOperation:))]
         fn cancel_operation(&self, _sender: Option<&AnyObject>) {
             let _alive = self.retain();
-            self.ivars().call();
+            self.ivars().call(&Key::Command(Command::Escape));
         }
     }
 );
 
 impl FeedWindow {
-    /// A panel with `style`. Escape does nothing until [`Self::on_escape`].
+    /// A panel with `style`. Keys do nothing until [`Self::on_key`].
     pub(crate) fn new(
         mtm: MainThreadMarker,
         frame: NSRect,
@@ -567,8 +625,8 @@ impl FeedWindow {
         }
     }
 
-    /// Sets what Escape does.
-    pub(crate) fn on_escape(&self, hook: Box<dyn Fn()>) {
+    /// Sets what the keys do.
+    pub(crate) fn on_key(&self, hook: Box<dyn Fn(&Key)>) {
         self.ivars().set(hook);
     }
 }

@@ -6,7 +6,7 @@
 // A pure crate never needs unsafe code, so no #[expect] can let it in.
 #![forbid(unsafe_code)]
 
-use model_registry_contract::{Backend, Entry, Kind, Source};
+use model_registry_contract::{Backend, Entry, Kind, PythonEnv, Source};
 
 /// The models of the app: the entries of one catalog, checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,10 +88,18 @@ fn check(entry: &Entry) -> Result<(), String> {
     if entry.languages.is_empty() {
         return Err("no language".to_owned());
     }
+    match (entry.backend, entry.python.as_ref()) {
+        (Backend::Python, Some(python)) => check_python(python)?,
+        (Backend::Python, None) => return Err("a python entry needs [model.python]".to_owned()),
+        (_, Some(_)) => return Err("only a python entry has [model.python]".to_owned()),
+        (_, None) => {}
+    }
     match (&entry.backend, &entry.source) {
         (Backend::System, Source::None) => Ok(()),
         (Backend::System, _) => Err("a system model has no files".to_owned()),
-        (Backend::Bundled | Backend::Download, Source::None) => Err("no files".to_owned()),
+        (Backend::Bundled | Backend::Download | Backend::Python, Source::None) => {
+            Err("no files".to_owned())
+        }
         (backend, Source::Zip { url, sha256, .. }) => check_file(*backend, url, sha256),
         (backend, Source::Files(files)) => {
             if files.is_empty() {
@@ -109,11 +117,60 @@ fn check(entry: &Entry) -> Result<(), String> {
     }
 }
 
+/// Each line of the requirements pins one wheel by version and by SHA-256, so
+/// `uv pip install --require-hashes` takes nothing else: no URL, no index
+/// option and no editable path.
+fn check_python(python: &PythonEnv) -> Result<(), String> {
+    let version_ok = !python.version.is_empty()
+        && python
+            .version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    if !version_ok {
+        return Err("the Python version must look like 3.12.16".to_owned());
+    }
+    let mut lines = 0;
+    for line in python
+        .requirements
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        lines += 1;
+        let mut words = line.split_whitespace();
+        let pin = words.next().unwrap_or_default();
+        let named = pin.split_once("==").is_some_and(|(name, version)| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                && !version.is_empty()
+                && version
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".+!_-".contains(&b))
+        });
+        let pins: Vec<&str> = words.collect();
+        let sealed = !pins.is_empty()
+            && pins
+                .iter()
+                .all(|w| w.strip_prefix("--hash=sha256:").is_some_and(is_sha256));
+        if !named || !sealed {
+            return Err(format!(
+                "{line}: a wheel needs name==version and --hash=sha256:<hex>"
+            ));
+        }
+    }
+    if lines == 0 {
+        return Err("no wheels".to_owned());
+    }
+    Ok(())
+}
+
 fn check_file(backend: Backend, url: &str, sha256: &str) -> Result<(), String> {
     if !is_sha256(sha256) {
         return Err("the SHA-256 is not 64 hex digits".to_owned());
     }
-    if backend == Backend::Download && !url.starts_with("https://") {
+    if matches!(backend, Backend::Download | Backend::Python) && !url.starts_with("https://") {
         return Err("a download must use https".to_owned());
     }
     Ok(())
@@ -149,6 +206,7 @@ mod tests {
             notice: String::new(),
             default: false,
             backend: Backend::Download,
+            python: None,
             source: Source::Files(files),
             finish: Vec::new(),
             variants: Vec::new(),
@@ -197,6 +255,44 @@ mod tests {
         assert!(one.default_of(Kind::Asr).is_none());
         b.default = true;
         assert!(Catalog::new(vec![a, b]).unwrap_err().contains("default"));
+    }
+
+    #[test]
+    fn a_python_entry_pins_every_wheel_by_hash() {
+        let wheel = |text: &str| PythonEnv {
+            version: "3.12.16".to_owned(),
+            requirements: text.to_owned(),
+        };
+        let mut python = entry("p", vec![file("x", SHA, "https://h/x")]);
+        python.backend = Backend::Python;
+        let good = format!(
+            "# torch\ntorch==2.15.0 --hash=sha256:{SHA}\nnumpy==2.5.5 --hash=sha256:{SHA} --hash=sha256:{SHA}\n"
+        );
+        python.python = Some(wheel(&good));
+        Catalog::new(vec![python.clone()]).unwrap();
+        for bad in [
+            "torch==2.15.0",
+            "torch>=2 --hash=sha256:0123",
+            "https://h/x.whl --hash=sha256:0123",
+            "--index-url https://h",
+            "",
+        ] {
+            python.python = Some(wheel(bad));
+            Catalog::new(vec![python.clone()]).unwrap_err();
+        }
+        python.python = None;
+        assert!(
+            Catalog::new(vec![python.clone()])
+                .unwrap_err()
+                .contains("needs")
+        );
+        python.backend = Backend::Download;
+        python.python = Some(wheel(&good));
+        assert!(
+            Catalog::new(vec![python])
+                .unwrap_err()
+                .contains("only a python")
+        );
     }
 
     #[test]
