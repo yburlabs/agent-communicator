@@ -59,7 +59,8 @@ deny = [
   { crate = "dispatch2", wrappers = ["notes-feed-adapters", "objc2-core-foundation"] },
   # The notes feed panel is AppKit too.
   { crate = "objc2-app-kit", wrappers = ["button-look-adapters", "notes-feed-adapters"] },
-  { crate = "objc2-core-graphics", wrappers = ["button-look-adapters", "notes-feed-adapters", "objc2-app-kit", "objc2-quartz-core"] },
+  # The click helper posts mouse events with Core Graphics, and no other program does.
+  { crate = "objc2-core-graphics", wrappers = ["button-look-adapters", "notes-feed-adapters", "objc2-app-kit", "objc2-quartz-core", "screen-helper"] },
   { crate = "objc2-quartz-core", wrappers = ["button-look-adapters", "notes-feed-adapters", "objc2-app-kit"] },
   # SQLite reads and writes the journal file and the notes in it, so only the adapters crates of those modules use it.
   { crate = "rusqlite", wrappers = ["transcript-journal-adapters", "voice-commands-adapters", "voice-notes-adapters"] },

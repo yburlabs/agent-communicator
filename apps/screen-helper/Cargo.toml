@@ -1,0 +1,19 @@
+[package]
+name = "screen-helper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The click helper: it clicks and scrolls inside one window for the app, over stdin and stdout"
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "screen-helper"
+path = "src/main.rs"
+
+[dependencies]
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFCGTypes", "std"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGWindow", "std"] }
+
+[lints]
+workspace = true

@@ -281,6 +281,9 @@ cargo rustc --release --locked -p asr-worker --bin asr-worker -- \
   -C link-arg=-sectcreate -C link-arg=__TEXT -C link-arg=__info_plist -C link-arg=apps/asr-worker/Info.plist
 cargo rustc --release --locked -p tts-worker --bin tts-worker -- \
   -C link-arg=-sectcreate -C link-arg=__TEXT -C link-arg=__info_plist -C link-arg=apps/tts-worker/Info.plist
+# The click helper has its own bundle id, so macOS lists it by name in Accessibility.
+cargo rustc --release --locked -p screen-helper --bin screen-helper -- \
+  -C link-arg=-sectcreate -C link-arg=__TEXT -C link-arg=__info_plist -C link-arg=apps/screen-helper/Info.plist
 # The Qwen worker is Swift, because MLX has no Rust binding for Qwen3-TTS (see
 # swift/qwen-worker/Package.swift). Only this task builds it: `check` never does,
 # so the CI runner needs no Swift toolchain. The Metal shaders of MLX need
@@ -314,6 +317,7 @@ xcrun actool apps/app/AppIcon.icon --compile "$bundle/Contents/Resources" \
 cp target/release/agent-communicator "$bundle/Contents/MacOS/agent-communicator"
 cp target/release/asr-worker "$bundle/Contents/MacOS/asr-worker"
 cp target/release/tts-worker "$bundle/Contents/MacOS/tts-worker"
+cp target/release/screen-helper "$bundle/Contents/MacOS/screen-helper"
 cp "$qwen_build/release/qwen-worker" "$bundle/Contents/MacOS/qwen-worker"
 # MLX looks for mlx.metallib next to the executable.
 cp "$qwen_build/release/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib" "$bundle/Contents/MacOS/mlx.metallib"
@@ -378,6 +382,8 @@ sign "$sparkle"
 sign "$bundle"/Contents/Frameworks/libonnxruntime.*.dylib
 sign --entitlements apps/asr-worker/worker.entitlements "$bundle/Contents/MacOS/asr-worker"
 sign --entitlements apps/tts-worker/worker.entitlements "$bundle/Contents/MacOS/tts-worker"
+# No sandbox for the click helper: a sandboxed program cannot post mouse events.
+sign "$bundle/Contents/MacOS/screen-helper"
 sign "$bundle/Contents/MacOS/mlx.metallib"
 sign --entitlements swift/qwen-worker/worker.entitlements "$bundle/Contents/MacOS/qwen-worker"
 sign --entitlements apps/app/app.entitlements "$bundle"
