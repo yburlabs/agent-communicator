@@ -94,6 +94,7 @@ mod tests {
             license: String::new(),
             notice: String::new(),
             default: false,
+            offer: false,
             backend: Backend::Bundled,
             source: Source::Files(vec![
                 file("ru.onnx", "ru-v", "model"),

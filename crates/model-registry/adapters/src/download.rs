@@ -542,6 +542,7 @@ mod tests {
             license: "MIT".to_owned(),
             notice: String::new(),
             default: false,
+            offer: false,
             python: None,
             backend: Backend::Download,
             source,

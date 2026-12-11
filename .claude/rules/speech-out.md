@@ -38,6 +38,17 @@ trait in `speech-out-contract`.
   «готовится…». The open menu changes the line in place. A click on a cold
   voice loads only that voice and speaks the sample when it is ready. A
   worker that ends after 60 s makes its voices cold again.
+- No public API downloads an Apple voice. Apple says the user installs
+  Enhanced and Premium voices in Settings, and `AssetInventory` of macOS 26
+  serves speech recognition only. So `auto` uses the best voice that is
+  installed (Premium first), and the app never sends the user to Settings.
+- After the first launch, `onboarding` asks once if the user wants the model
+  that the catalog marks `offer = true` (Silero Ксения). «Скачать» downloads
+  it in the background, with the progress in the menu. When it is ready, it
+  becomes the voice of its language, unless the user picked another. «Не
+  сейчас» says that the menu «Голос озвучки» has the choice. The answer is in
+  `voice-offer` in the data folder, so the question never comes back. A test
+  copy never asks.
 - `tts-worker` is sandboxed like `asr-worker`: no network and no user files.
   It gets the voice files on stdin and writes sentence events and PCM on
   stdout. The bytes name no engine (`speech_out_adapters::framing`).

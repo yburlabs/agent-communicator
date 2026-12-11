@@ -30,6 +30,8 @@ struct Model {
     notice: String,
     #[serde(default)]
     default: bool,
+    #[serde(default)]
+    offer: bool,
     /// Read by `models:fetch`, not by the app.
     #[serde(default, rename = "fetch_for_tests")]
     _fetch_for_tests: bool,
@@ -153,6 +155,7 @@ fn entry(model: Model) -> Result<Entry, String> {
         license: model.license,
         notice: model.notice,
         default: model.default,
+        offer: model.offer,
         source,
         python: model.python.map(|python| PythonEnv {
             version: python.version,

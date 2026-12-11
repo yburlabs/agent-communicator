@@ -8,12 +8,16 @@
 # backend = "download" the app downloads the files after the user agrees. Each
 #                      file is pinned by its sha256, and an https address.
 #
+# backend = "python"   as "download", and the bundled uv builds a Python venv from
+#                      the pinned wheels of `[model.python]`.
+#
 # `[[model.voice]]` names what the user picks. A `[[model.file]]` has an
 # optional `variant` (the voice that it belongs to) and `role`. `unpack` is
 # `tar:<folder>` or `zip:<folder>`. `member` is read by models:fetch only.
 # `default = true` marks the default voice: the first run uses it until the user
 # picks another. It is one line, on one `tts` entry. The Apple voice ships with
 # macOS, so the default needs no download.
+# `offer = true` makes the app offer the model once, after the first launch.
 # `fetch_for_tests = true` makes models:fetch download a `download` entry to
 # target/fixtures/ for the worker tests.
 # To update a model, change its sha256 and size in one pull request.
@@ -315,6 +319,8 @@ id = "silero-v5-ru"
 engine = "silero"
 kind = "tts"
 title = "Silero (только некоммерческое использование)"
+# The app offers this voice once, after the first launch (the user can say no).
+offer = true
 backend = "python"
 languages = ["ru"]
 license = "CC BY-NC-SA 4.0, Silero Team, github.com/snakers4/silero-models. Коммерческое использование запрещено"

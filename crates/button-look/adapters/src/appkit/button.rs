@@ -1477,6 +1477,11 @@ impl FloatingButton {
         self.view.ivars().action_targets.borrow_mut().push(target);
     }
 
+    /// Shows `alert` once, in `seconds`.
+    pub fn alert_later(&self, seconds: f64, alert: super::alert::Alert) {
+        super::alert::show_later(self.view.mtm(), seconds, alert);
+    }
+
     /// Puts a submenu of choices at the top of the right-click menu. The lines
     /// are made again each time the menu opens.
     pub fn add_choice_menu(&self, choices: ChoiceMenu) {

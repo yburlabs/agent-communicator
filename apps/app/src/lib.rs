@@ -14,6 +14,7 @@ mod live_audio;
 mod looks;
 mod mcp;
 mod notes_agent;
+mod onboarding;
 mod remote;
 mod speech;
 mod test_copy;
@@ -199,6 +200,7 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         &relay,
     );
     let notes = open_notes(&app_id, &relay);
+    let offer_switch = switch.clone();
     let voice_choice = switch.zip(speaker.clone()).map(|(switch, speaker)| {
         let speaker = match &data_dir {
             Ok(dir) if voice_log::is_dev(dir) => commands::logged(speaker),
@@ -206,6 +208,7 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         };
         voice_menu::menu(switch, speaker, downloads.as_ref())
     });
+    let offer_to = offer_switch.zip(downloads.clone());
     let setup: Box<dyn FnOnce(&appkit::FloatingButton)> = Box::new(move |button| {
         // A test copy runs beside the user's copy, which the user sees.
         if test_copy::is_test_copy() {
@@ -220,6 +223,10 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         }
         if let Some(choice) = voice_choice {
             button.add_choice_menu(choice);
+        }
+        // After the first launch, the app offers a better voice once.
+        if let (Some((switch, downloads)), Ok(dir)) = (&offer_to, &data_dir) {
+            onboarding::schedule(button, dir, downloads, switch);
         }
         if let Some(voice) = voice {
             // `live-audio` drives a test copy with no click.

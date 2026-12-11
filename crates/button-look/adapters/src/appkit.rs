@@ -5,6 +5,7 @@
 //! button states to PNG files with no screen.
 
 mod action_menu;
+mod alert;
 mod aurora;
 mod button;
 mod choice_menu;
@@ -23,6 +24,7 @@ mod trace;
 mod updater;
 
 pub use action_menu::{ActionItem, ActionMenu};
+pub use alert::Alert;
 pub use button::FloatingButton;
 use button_look_contract::ButtonLook;
 pub use choice_menu::{ChoiceConfirm, ChoiceEntry, ChoiceMenu, Confirm};

@@ -139,6 +139,9 @@ pub struct Entry {
     /// The model that the app uses until the user picks another. At most one
     /// `Tts` entry has it.
     pub default: bool,
+    /// The app offers this model once, after the first launch. The offer is a
+    /// better voice for the language of the entry: the user can say no.
+    pub offer: bool,
     /// How the model gets onto this Mac.
     pub backend: Backend,
     /// The Python environment, for the `Python` backend.

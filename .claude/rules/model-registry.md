@@ -20,6 +20,8 @@ catalog is `models.toml`, and the app builds it in.
   the wheel cache (`uv-cache/`), so a second model downloads its wheels
   again. `uv` runs only during an install, outside the sandbox of the
   workers.
+- `default = true` marks the model that the first run uses. `offer = true`
+  marks the model that the app offers once after the first launch.
 - `ModelStore` in `model-registry-contract` is the API for other modules:
   `entries`, `state`, `install`, `cancel`, `remove` and `folder`. A module
   that needs a model asks the store, and never downloads by itself.
