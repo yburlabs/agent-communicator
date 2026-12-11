@@ -36,18 +36,20 @@ fn sample(language: &str) -> &'static str {
 #[derive(Debug)]
 pub(crate) struct FileChoice {
     file: PathBuf,
+    /// What the first run uses, before the user picks.
+    fallback: Preferences,
 }
 
 impl FileChoice {
-    pub(crate) const fn new(file: PathBuf) -> Self {
-        Self { file }
+    pub(crate) const fn new(file: PathBuf, fallback: Preferences) -> Self {
+        Self { file, fallback }
     }
 }
 
 impl ChoiceStore for FileChoice {
     fn load(&self) -> Preferences {
         std::fs::read_to_string(&self.file)
-            .map_or_else(|_| Preferences::default(), |t| Preferences::parse(&t))
+            .map_or_else(|_| self.fallback.clone(), |t| Preferences::parse(&t))
     }
 
     fn save(&self, preferences: &Preferences) -> Result<(), String> {
@@ -92,6 +94,7 @@ fn download_lines(
                 .entry
                 .variants
                 .iter()
+                .filter(|variant| variant.language.is_empty() || variant.language == code)
                 .map(|variant| {
                     let (voice, name) = (&variant.id, &variant.title);
                     let own = Choice::Extra {
@@ -186,13 +189,6 @@ pub(crate) fn entries(switch: &EngineSwitch, downloads: Option<&Downloads>) -> V
                 own.to_line(),
                 format!("{} ({})", voice.name, tag(voice.quality)),
                 choice == own,
-            ));
-        }
-        if switch.piper_speaks(code) {
-            lines.push(item(
-                Choice::Piper.to_line(),
-                "Piper (встроенный)".to_owned(),
-                choice == Choice::Piper,
             ));
         }
         for engine in downloads.iter().flat_map(|d| &d.engines) {
@@ -472,7 +468,7 @@ mod tests {
     #[test]
     fn the_preferences_are_kept_in_a_file() {
         let dir = tempfile::tempdir().unwrap();
-        let store = FileChoice::new(dir.path().join("tts-voice"));
+        let store = FileChoice::new(dir.path().join("tts-voice"), Preferences::default());
         assert_eq!(store.load(), Preferences::default(), "no file");
         let prefs = Preferences {
             language: ReadLanguage::En,
@@ -498,7 +494,14 @@ mod tests {
     }
 
     fn switch_in(dir: &std::path::Path) -> EngineSwitch {
-        EngineSwitch::new(None, None, Arc::new(FileChoice::new(dir.join("tts-voice"))))
+        EngineSwitch::new(
+            None,
+            None,
+            Arc::new(FileChoice::new(
+                dir.join("tts-voice"),
+                Preferences::default(),
+            )),
+        )
     }
 
     #[test]
