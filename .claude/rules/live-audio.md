@@ -19,6 +19,8 @@ from it (`apps/app/src/live_audio.rs`). The test takes about 45 s.
 1. Capture: a test copy listens to every channel. `afplay` plays speech
    from `say`, 10 s of silence and more speech, at volume 0.05.
    - The player has one channel, `output:pid:<pid>`, from open to close.
+   - The channel opens within 1.5 s of the start of the sound, and the
+     speech has no silent head, so the first words are heard.
    - No channel opens the aggregate of our own tap.
    - The turns hold at least 70 % of the words of each part.
    - Stop closes every channel.
@@ -44,5 +46,4 @@ from it (`apps/app/src/live_audio.rs`). The test takes about 45 s.
 
 - A tap that gets no frames while the app stays in the list, as Chrome
   does on a paused video. `afplay` sends silent frames while it lives.
-- The first words of a new app: its channel opens at the next scan, up to
-  2 s after the sound starts. The test speech starts after 3 s of silence.
+- A change that Core Audio does not report: the slow poll (10 s) finds it.
