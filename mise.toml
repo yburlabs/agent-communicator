@@ -227,12 +227,15 @@ description = "Download the pinned speech models to target/models/ and check the
 run = '''
 set -eu
 mkdir -p target/models target/runtime
-# Only the `bundled` entries. The ONNX Runtime archive (kind `runtime`) goes to
-# target/downloads/ and its `member` to target/runtime/.
-yq --input-format toml --output-format yaml '.model[] | select(.backend == "bundled") | .kind as $kind | .file[] | .url + " " + $kind + " " + .path + " " + .sha256' models.toml | while read -r url role file sha; do
+# The `bundled` entries go to target/models/, which app:bundle copies. The
+# ONNX Runtime archive (kind `runtime`) goes to target/downloads/ and its
+# `member` to target/runtime/. An entry with `fetch_for_tests` goes to
+# target/fixtures/, which only the worker tests read: the app downloads it.
+yq --input-format toml --output-format yaml '.model[] | select(.backend == "bundled" or .fetch_for_tests == true) | (.kind + "/" + .backend + "/" + (.fetch_for_tests // false | tostring)) as $class | .file[] | .url + " " + $class + " " + .path + " " + .sha256' models.toml | while read -r url role file sha; do
   case "$role" in
-    runtime) dest="target/downloads/$(basename "$file")" ;;
-    *) dest="target/models/$(basename "$file")" ;;
+    runtime/*) dest="target/downloads/$(basename "$file")" ;;
+    */bundled/*) dest="target/models/$(basename "$file")" ;;
+    *) dest="target/fixtures/$(basename "$file")" ;;
   esac
   mkdir -p "$(dirname "$dest")"
   if ! echo "$sha  $dest" | shasum -a 256 -c - >/dev/null 2>&1; then

@@ -26,6 +26,11 @@ struct Model {
     #[serde(default)]
     notice: String,
     #[serde(default)]
+    default: bool,
+    /// Read by `models:fetch`, not by the app.
+    #[serde(default, rename = "fetch_for_tests")]
+    _fetch_for_tests: bool,
+    #[serde(default)]
     finish: Vec<String>,
     #[serde(default)]
     voice: Vec<Voice>,
@@ -135,6 +140,7 @@ fn entry(model: Model) -> Result<Entry, String> {
         languages: model.languages,
         license: model.license,
         notice: model.notice,
+        default: model.default,
         source,
         finish: model.finish,
         variants: model

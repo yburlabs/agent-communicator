@@ -8,11 +8,11 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use model_registry_contract::ModelStore;
+use model_registry_contract::{Entry, ModelStore};
 use speech_out::{ExtraVoice, Voice};
 use speech_out_contract::{SpeechError, SpeechHandler};
 
-use crate::catalog::VoiceSource;
+use crate::catalog::{VoiceSource, voices_of};
 use crate::speaker::{ProcessSpeaker, SpeakerConfig};
 
 /// An engine whose voices can be missing from this Mac.
@@ -59,8 +59,8 @@ pub struct PackSpec {
     pub model: String,
     /// The languages that the voices speak.
     pub languages: Vec<String>,
-    /// The names of the voices.
-    pub voices: Vec<String>,
+    /// The voices, each with its language, or empty for all `languages`.
+    pub voices: Vec<(String, String)>,
     /// The speech worker executable.
     pub worker: PathBuf,
     /// The ONNX Runtime library.
@@ -71,6 +71,8 @@ pub struct PackSpec {
     pub by_path: bool,
     /// Where the files are inside the folder of the pack.
     pub files: Files,
+    /// If set, each voice of this entry has its own files, as `voices_of` finds them.
+    pub voice_files: Option<Entry>,
 }
 
 /// Runs the speech worker on the files of a downloaded pack. The worker starts
@@ -113,13 +115,10 @@ impl PackSpeaker {
             .store
             .folder(&self.spec.model)
             .ok_or(SpeechError::NotAvailable)?;
-        let (config, model, extra) = (self.spec.files)(&folder);
-        let speaker = Arc::new(
-            ProcessSpeaker::new(SpeakerConfig {
-                worker: self.spec.worker.clone(),
-                runtime: self.spec.runtime.clone(),
-                voices: self
-                    .spec
+        let sources = self.spec.voice_files.as_ref().map_or_else(
+            || {
+                let (config, model, extra) = (self.spec.files)(&folder);
+                self.spec
                     .languages
                     .iter()
                     .map(|language| VoiceSource {
@@ -133,7 +132,15 @@ impl PackSpeaker {
                         extra: extra.clone(),
                         by_path: self.spec.by_path,
                     })
-                    .collect(),
+                    .collect()
+            },
+            |entry| voices_of(entry, &folder),
+        );
+        let speaker = Arc::new(
+            ProcessSpeaker::new(SpeakerConfig {
+                worker: self.spec.worker.clone(),
+                runtime: self.spec.runtime.clone(),
+                voices: sources,
                 args: self
                     .spec
                     .arguments
@@ -164,10 +171,16 @@ impl ExtraSpeaker for PackSpeaker {
             return Vec::new();
         }
         self.spec
-            .languages
+            .voices
             .iter()
-            .flat_map(|language| {
-                self.spec.voices.iter().map(|voice| ExtraVoice {
+            .flat_map(|(voice, own)| {
+                let own = std::slice::from_ref(own);
+                let languages = if own.iter().all(String::is_empty) {
+                    self.spec.languages.as_slice()
+                } else {
+                    own
+                };
+                languages.iter().map(|language| ExtraVoice {
                     engine: self.spec.engine.clone(),
                     voice: voice.clone(),
                     language: language.clone(),

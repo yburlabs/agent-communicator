@@ -11,7 +11,7 @@ mod tests {
 
     fn models(file: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/models")
+            .join("../../target/fixtures")
             .join(file)
     }
 

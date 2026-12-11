@@ -29,6 +29,16 @@ impl Catalog {
             }
             check(entry).map_err(|reason| format!("{}: {reason}", entry.id))?;
         }
+        for kind in [Kind::Tts, Kind::Asr] {
+            if entries
+                .iter()
+                .filter(|e| e.kind == kind && e.default)
+                .count()
+                > 1
+            {
+                return Err(format!("{kind:?}: more than one default"));
+            }
+        }
         Ok(Self { entries })
     }
 
@@ -42,6 +52,14 @@ impl Catalog {
     #[must_use]
     pub fn get(&self, id: &str) -> Option<&Entry> {
         self.entries.iter().find(|entry| entry.id == id)
+    }
+
+    /// The default entry of a kind, if the catalog marks one.
+    #[must_use]
+    pub fn default_of(&self, kind: Kind) -> Option<&Entry> {
+        self.entries
+            .iter()
+            .find(|entry| entry.kind == kind && entry.default)
     }
 
     /// The entries of one kind, in catalog order.
@@ -129,6 +147,7 @@ mod tests {
             languages: vec!["ru".to_owned()],
             license: "MIT".to_owned(),
             notice: String::new(),
+            default: false,
             backend: Backend::Download,
             source: Source::Files(files),
             finish: Vec::new(),
@@ -166,6 +185,18 @@ mod tests {
             entry("a", vec![file("x", SHA, "https://h")]),
         ]);
         assert!(twice.unwrap_err().contains("twice"));
+    }
+
+    #[test]
+    fn one_default_for_a_kind_at_most() {
+        let mut a = entry("a", vec![file("x", SHA, "https://h/x")]);
+        let mut b = entry("b", vec![file("x", SHA, "https://h/x")]);
+        a.default = true;
+        let one = Catalog::new(vec![a.clone(), b.clone()]).unwrap();
+        assert_eq!(one.default_of(Kind::Tts).unwrap().id, "a");
+        assert!(one.default_of(Kind::Asr).is_none());
+        b.default = true;
+        assert!(Catalog::new(vec![a, b]).unwrap_err().contains("default"));
     }
 
     #[test]

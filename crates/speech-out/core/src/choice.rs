@@ -306,7 +306,15 @@ pub fn pick_engine(
                 engine: extra.engine.clone(),
                 voice: extra.voice.clone(),
             }),
-        Choice::Piper | Choice::Auto => None,
+        // An old file says `piper`: it means the Piper voices that the app downloaded.
+        Choice::Piper => extras
+            .iter()
+            .find(|extra| extra.engine == "piper" && extra.language == wanted)
+            .map(|extra| Engine::Extra {
+                engine: extra.engine.clone(),
+                voice: extra.voice.clone(),
+            }),
+        Choice::Auto => None,
     };
     if chosen.is_some() {
         return chosen;
@@ -322,6 +330,23 @@ pub fn pick_engine(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_piper_choice_picks_the_downloaded_piper_voice() {
+        let piper = vec![ExtraVoice {
+            engine: "piper".to_owned(),
+            voice: "ru_RU-dmitri-medium".to_owned(),
+            language: "ru".to_owned(),
+        }];
+        assert_eq!(
+            pick_engine(&Choice::Piper, "ru", &[], false, &piper),
+            Some(Engine::Extra {
+                engine: "piper".to_owned(),
+                voice: "ru_RU-dmitri-medium".to_owned()
+            })
+        );
+        assert_eq!(pick_engine(&Choice::Piper, "en", &[], false, &piper), None);
+    }
 
     fn voice(id: &str, name: &str, language: &str, quality: Quality) -> SystemVoice {
         SystemVoice {
