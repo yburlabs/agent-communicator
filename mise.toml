@@ -71,7 +71,9 @@ run = "zizmor --offline ."
 [tasks."check:secrets"]
 description = "Scan files and all git history for secrets (kingfisher)"
 # --no-validate: never send a found secret to its provider's API to test it.
-run = "kingfisher scan . --no-validate --no-update-check --quiet"
+# --exclude target: the build output holds no source, and rustdoc search
+# indexes in it look like keys.
+run = "kingfisher scan . --no-validate --no-update-check --quiet --exclude target"
 
 [tasks."check:deny"]
 description = "Audit Rust dependencies: advisories, licenses, bans, sources (cargo-deny)"
