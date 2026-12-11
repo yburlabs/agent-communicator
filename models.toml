@@ -80,6 +80,25 @@ sha256 = "8ddca23f532b9d4fbb279ba9b08dab6c0ac94fdc9aec2eb44a1db7049216c043"
 size = 38721388
 member = "onnxruntime-osx-arm64-1.32.0/lib/libonnxruntime.1.32.0.dylib"
 
+# uv, the tool that installs Python and the wheels of a `python` entry. It runs
+# in the app only while an install runs, outside the sandbox of the workers.
+# MIT OR Apache-2.0. models:fetch unpacks `member` to target/runtime/.
+[[model]]
+id = "uv"
+engine = "uv"
+kind = "runtime"
+title = "uv"
+backend = "bundled"
+languages = ["en"]
+license = "MIT OR Apache-2.0"
+
+[[model.file]]
+path = "uv-aarch64-apple-darwin.tar.gz"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.14/uv-aarch64-apple-darwin.tar.gz"
+sha256 = "698daab0890891db80485b6f400c1952b322c651f0a2a0213ce933da91e6a368"
+size = 14966628
+member = "uv-aarch64-apple-darwin/uv"
+
 # Piper, voices that the app downloads on request (speech-out). The order is
 # the choice when two voices speak one language. A voice file has no license of
 # its own: `license` is that of the training data, walked along the fine-tune
@@ -296,11 +315,10 @@ id = "silero-v5-ru"
 engine = "silero"
 kind = "tts"
 title = "Silero (только некоммерческое использование)"
-backend = "download"
+backend = "python"
 languages = ["ru"]
 license = "CC BY-NC-SA 4.0, Silero Team, github.com/snakers4/silero-models. Коммерческое использование запрещено"
 notice = "Приложение не распространяет модель: она скачивается с сервера Silero. Вместе с ней скачиваются Python и библиотеки: после распаковки всё займёт около 1,1 ГБ."
-finish = ["@folder@/python/bin/python3", "-I", "-m", "compileall", "-q", "@folder@/python/lib/python3.12"]
 
 [[model.voice]]
 id = "kseniya"
@@ -322,99 +340,27 @@ title = "Айдар"
 id = "eugene"
 title = "Евгений"
 
+[model.python]
+# uv installs this CPython and then these wheels (the macOS arm64 wheels of
+# PyPI) with --require-hashes: a wheel with another hash is refused.
+version = "3.12.16"
+requirements = """
+filelock==4.4.2 --hash=sha256:6387bd4d45630542a034e393a66e014c9b65a31c5f384b8bdbe383084d9ff55d
+fsspec==2026.9.0 --hash=sha256:8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f
+jinja2==3.1.6 --hash=sha256:85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67
+markupsafe==3.0.4 --hash=sha256:0930db9bdc62d22944e10b066448bb65dc9abe9112880c7cab8da54db4284d5f
+mpmath==1.3.0 --hash=sha256:a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c
+networkx==3.7 --hash=sha256:e3fd2c13a7814cee3746340d8d7f8598a67f16a58bf47fb7f8793fab6efca1b0
+numpy==2.5.5 --hash=sha256:b96e9ee49ccbdb5676359f852a4497f7a9c5df6c377d8877f5330d6fd3ff42e4
+scipy==1.18.1 --hash=sha256:e708533e8b2ae2497d65346538a7dcc92814410b25b81432eac66de0f2af8265
+setuptools==84.2.1 --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
+sympy==1.14.0 --hash=sha256:e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5
+torch==2.15.0 --hash=sha256:593e5fd0c204284890d1c3dff643be34e549e1d24523e13402510f960d4da438
+typing-extensions==4.16.0 --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
+"""
+
 [[model.file]]
 path = "v5_ru.pt"
 url = "https://models.silero.ai/models/tts/ru/v5_ru.pt"
 sha256 = "7ba04d42340fe0398042eed2e0d12d62e23096d626b1b9feff4dcb1309197ab4"
 size = 145382211
-
-[[model.file]]
-path = "python.tar.gz"
-url = "https://github.com/astral-sh/python-build-standalone/releases/download/20261210/cpython-3.12.16%2B20261210-aarch64-apple-darwin-install_only.tar.gz"
-sha256 = "09bc5cc10372eb947395743c722b3521c6e9d951cacda831522029e2d9b1ace7"
-size = 22862819
-unpack = "tar:"
-
-[[model.file]]
-path = "wheels/filelock-4.4.2-py3-none-any.whl"
-url = "https://files.pythonhosted.org/packages/9a/79/1d12bfbd90d57f163e456ee402d6624255077ad704484b03725dd0a84fa6/filelock-4.4.2-py3-none-any.whl"
-sha256 = "6387bd4d45630542a034e393a66e014c9b65a31c5f384b8bdbe383084d9ff55d"
-size = 248434
-unpack = "zip:python/lib/python3.12/site-packages"
-
-[[model.file]]
-path = "wheels/fsspec-2026.9.0-py3-none-any.whl"
-url = "https://files.pythonhosted.org/packages/6c/c0/a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e/fsspec-2026.9.0-py3-none-any.whl"
-sha256 = "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f"
-size = 221738
-unpack = "zip:python/lib/python3.12/site-packages"
-
-[[model.file]]
-path = "wheels/jinja2-3.1.6-py3-none-any.whl"
-url = "https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl"
-sha256 = "85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67"
-size = 134899
-unpack = "zip:python/lib/python3.12/site-packages"
-
-[[model.file]]
-path = "wheels/markupsafe-3.0.4-cp312-cp312-macosx_11_0_arm64.whl"
-url = "https://files.pythonhosted.org/packages/a2/f0/d6613774d86fbf6d145751d43c59875e47a6f9f17daee0aef173bd36d90e/markupsafe-3.0.4-cp312-cp312-macosx_11_0_arm64.whl"
-sha256 = "0930db9bdc62d22944e10b066448bb65dc9abe9112880c7cab8da54db4284d5f"
-size = 12050
-unpack = "zip:python/lib/python3.12/site-packages"
-
-[[model.file]]
-path = "wheels/mpmath-1.3.0-py3-none-any.whl"
-url = "https://files.pythonhosted.org/packages/43/e3/7d92a15f894aa0c9c4b49b8ee9ac9850d6e63b03c9c32c0367a13ae62209/mpmath-1.3.0-py3-none-any.whl"
-sha256 = "a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c"
-size = 536198
-unpack = "zip:python/lib/python3.12/site-packages"
-
-[[model.file]]
-path = "wheels/networkx-3.7-py3-none-any.whl"
-url = "https://files.pythonhosted.org/packages/7e/cd/fe58041e9011f307c490e3e17dd48cc516448f7c698a3f2d9d9d65d7e6a8/networkx-3.7-py3-none-any.whl"
-sha256 = "e3fd2c13a7814cee3746340d8d7f8598a67f16a58bf47fb7f8793fab6efca1b0"
-size = 2142205
-unpack = "zip:python/lib/python3.12/site-packages"
-
-[[model.file]]
-path = "wheels/numpy-2.5.5-cp312-cp312-macosx_11_0_arm64.whl"
-url = "https://files.pythonhosted.org/packages/5c/f4/06db317e93dd6d618786004c1761214b113832bb77294c8513776956702a/numpy-2.5.5-cp312-cp312-macosx_11_0_arm64.whl"
-sha256 = "b96e9ee49ccbdb5676359f852a4497f7a9c5df6c377d8877f5330d6fd3ff42e4"
-size = 10749920
-unpack = "zip:python/lib/python3.12/site-packages"
-
-[[model.file]]
-path = "wheels/scipy-1.18.1-cp312-cp312-macosx_12_0_arm64.whl"
-url = "https://files.pythonhosted.org/packages/05/4a/78c6285577c375e7cf27277ea8ee6961224327f1e1a0c44af5f17f23635c/scipy-1.18.1-cp312-cp312-macosx_12_0_arm64.whl"
-sha256 = "e708533e8b2ae2497d65346538a7dcc92814410b25b81432eac66de0f2af8265"
-size = 28733332
-unpack = "zip:python/lib/python3.12/site-packages"
-
-[[model.file]]
-path = "wheels/setuptools-84.2.1-py3-none-any.whl"
-url = "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl"
-sha256 = "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"
-size = 876263
-unpack = "zip:python/lib/python3.12/site-packages"
-
-[[model.file]]
-path = "wheels/sympy-1.14.0-py3-none-any.whl"
-url = "https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl"
-sha256 = "e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5"
-size = 6299353
-unpack = "zip:python/lib/python3.12/site-packages"
-
-[[model.file]]
-path = "wheels/torch-2.15.0-cp312-cp312-macosx_14_0_arm64.whl"
-url = "https://files.pythonhosted.org/packages/17/24/7b9b755e8c4dd2395c6a94bab6a4ed8aded1735ff2538bc63cbba8abeddd/torch-2.15.0-cp312-cp312-macosx_14_0_arm64.whl"
-sha256 = "593e5fd0c204284890d1c3dff643be34e549e1d24523e13402510f960d4da438"
-size = 138558517
-unpack = "zip:python/lib/python3.12/site-packages"
-
-[[model.file]]
-path = "wheels/typing_extensions-4.16.0-py3-none-any.whl"
-url = "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl"
-sha256 = "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
-size = 45571
-unpack = "zip:python/lib/python3.12/site-packages"

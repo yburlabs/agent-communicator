@@ -243,9 +243,11 @@ yq --input-format toml --output-format yaml '.model[] | select(.backend == "bund
   fi
   echo "$sha  $dest" | shasum -a 256 -c -
 done
-member="$(yq --input-format toml --output-format yaml '.model[] | select(.kind == "runtime") | .file[0].member' models.toml)"
-archive="target/downloads/$(basename "$(yq --input-format toml --output-format yaml '.model[] | select(.kind == "runtime") | .file[0].path' models.toml)")"
-tar -xzf "$archive" -C target/runtime --strip-components=2 "$member"
+# Each runtime archive gives one `member`, with no folder in front of its name.
+yq --input-format toml --output-format yaml '.model[] | select(.kind == "runtime") | .file[0] | .path + " " + .member' models.toml | while read -r file member; do
+  strip="$(echo "$member" | awk -F/ '{print NF-1}')"
+  tar -xzf "target/downloads/$(basename "$file")" -C target/runtime --strip-components="$strip" "$member"
+done
 '''
 
 [tasks."app:bundle"]
@@ -336,6 +338,8 @@ cp CREDITS.md "$bundle/Contents/Resources/CREDITS.md"
 # replaced below, because the hardened runtime checks that every library has
 # the team of the app (library validation stays on).
 cp target/runtime/*.dylib "$bundle/Contents/Frameworks/"
+# uv installs Python and the wheels of a `python` model, at the user's click.
+cp target/runtime/uv "$bundle/Contents/MacOS/uv"
 sparkle="$bundle/Contents/Frameworks/Sparkle.framework"
 ditto "$(./bin/mise where github:sparkle-project/Sparkle)/Sparkle.framework" "$sparkle"
 identity="${DEVELOPER_ID_IDENTITY:-}"
@@ -380,6 +384,7 @@ sign "$sparkle/Versions/B/Autoupdate"
 sign "$sparkle/Versions/B/Updater.app"
 sign "$sparkle"
 sign "$bundle"/Contents/Frameworks/libonnxruntime.*.dylib
+sign "$bundle/Contents/MacOS/uv"
 sign --entitlements apps/asr-worker/worker.entitlements "$bundle/Contents/MacOS/asr-worker"
 sign --entitlements apps/tts-worker/worker.entitlements "$bundle/Contents/MacOS/tts-worker"
 # No sandbox for the click helper: a sandboxed program cannot post mouse events.
