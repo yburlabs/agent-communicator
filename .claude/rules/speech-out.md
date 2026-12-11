@@ -124,5 +124,8 @@ trait in `speech-out-contract`.
   folder. `sandbox-exec` is deprecated but works, and no signing is needed for
   a Python that the app downloads. A test showed that network, DNS, home,
   writes and `exec` fail.
+- macOS checks each new library at its first run: the first `import torch`
+  took 17 s. The entry has a `finish` step that imports torch at the end of
+  the install, so the first voice load takes 3 s, not 18 s.
 - The worker holds about 0.85 GB and ends after 60 s of silence. The first
   speech after a start takes about 1.5 s.
