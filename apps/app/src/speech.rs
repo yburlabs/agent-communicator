@@ -53,16 +53,13 @@ fn default_preferences() -> Preferences {
     }
 }
 
-/// The models on this Mac: the catalog, the downloads in the data folder and
-/// the files in the bundle.
-pub(crate) fn model_store(data_dir: &Path) -> Option<Arc<dyn ModelStore>> {
-    let bundled = std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/models")));
+/// The store of models, with the tools of the bundle whose programs are in `macos`.
+fn model_store_in(macos: &Path, data_dir: &Path) -> Option<Arc<dyn ModelStore>> {
+    let bundled = macos
+        .parent()
+        .map(|contents| contents.join("Resources/models"));
     // uv is in the bundle. Python and the cache are shared by all `python` models.
-    let tools = std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.join("uv")))
+    let tools = Some(macos.join("uv"))
         .filter(|uv| uv.is_file())
         .map(|uv| Tools {
             uv,
@@ -203,7 +200,7 @@ pub(crate) fn downloads(data_dir: &Path) -> Option<Downloads> {
 fn downloads_in(macos: &Path, data_dir: &Path) -> Option<Downloads> {
     let runtime = find_runtime(&macos.parent()?.join("Frameworks"))?;
     let resources = macos.parent()?.join("Resources");
-    let store = model_store(data_dir)?;
+    let store = model_store_in(macos, data_dir)?;
     let mut engines = Vec::new();
     for entry in store.entries() {
         if entry.kind != Kind::Tts || !matches!(entry.backend, Backend::Download | Backend::Python)
