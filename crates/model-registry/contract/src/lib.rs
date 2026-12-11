@@ -123,6 +123,9 @@ pub struct Entry {
     pub license: String,
     /// What the confirm alert adds, such as the use that the license allows.
     pub notice: String,
+    /// The model that the app uses until the user picks another. At most one
+    /// `Tts` entry has it.
+    pub default: bool,
     /// How the model gets onto this Mac.
     pub backend: Backend,
     /// Where the files come from.

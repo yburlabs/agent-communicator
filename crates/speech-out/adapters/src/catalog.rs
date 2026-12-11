@@ -92,6 +92,7 @@ mod tests {
             languages: vec!["ru".to_owned(), "en".to_owned()],
             license: String::new(),
             notice: String::new(),
+            default: false,
             backend: Backend::Bundled,
             source: Source::Files(vec![
                 file("ru.onnx", "ru-v", "model"),

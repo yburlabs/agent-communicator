@@ -6,18 +6,20 @@ trait in `speech-out-contract`.
 
 - `EngineSwitch` is the speaker that the app gives to the feed and the
   commands. At each speech it reads `tts-voice` in the data folder and picks
-  the engine: a voice of macOS (`AppleSpeaker`) or Piper (`ProcessSpeaker`). The
+  the engine: a voice of macOS (`AppleSpeaker`) or a downloaded voice. The
   rules are `decide` in `speech-out` core. A voice that is gone, or a language
   with no voice, gives way to the best voice, so a speech never fails over the menu.
 - `tts-voice` holds 3 lines: `language: auto|ru|en`, `ru: <choice>` and
-  `en: <choice>`. A choice is `auto` (the best installed voice of the
-  language, else Piper), `piper`, `system:<identifier>` or
-  `<engine>:<voice>`, such as `vosk:female_0`. `auto` language reads the
+  `en: <choice>`. A choice is `auto` (the best installed voice of macOS for
+  the language), `system:<identifier>` or `<engine>:<voice>`, such as
+  `vosk:female_0` or `piper:ru_RU-dmitri-medium`. An old `piper` line means
+  the Piper voice that the app downloaded. `auto` language reads the
   language of the text. `ru` or `en` reads every text in that language.
 - The menu «Голос озвучки ▸» sets the file. It lists the language, then the
-  voices of each language (premium and enhanced first), Piper and «Скачать
-  голоса…», which opens Spoken Content in System Settings. The list is made
-  again each time the menu opens. A pick speaks a short sample at once.
+  voices of each language (premium and enhanced first), the voices that the
+  app downloaded and «Скачать голоса…», which opens Spoken Content in System
+  Settings. The list is made again each time the menu opens. A pick speaks a
+  short sample at once.
 - `AppleSpeaker` runs in the app, not in `tts-worker`: the speech service of
   macOS is not for a sandboxed worker. `AVSpeechSynthesizer` writes buffers
   and our own playback plays them, so the echo guard and stop work as for Piper.
@@ -33,7 +35,11 @@ trait in `speech-out-contract`.
 - `tts-worker` is sandboxed like `asr-worker`: no network and no user files.
   It gets the voice files on stdin and writes sentence events and PCM on
   stdout. The bytes name no engine (`speech_out_adapters::framing`).
-- The engine is Piper on ONNX Runtime. `espeak-ng`, a GPL-3.0-or-later Rust
+- Nothing is bundled but the speech recognizer. The default voice is the one
+  that the catalog marks `default = true`: the Apple voice, which needs no
+  download. The first run uses it until the user picks another. Piper is a
+  download entry (126 MB) that `tts-worker` runs, like Vosk.
+- Piper runs on ONNX Runtime. `espeak-ng`, a GPL-3.0-or-later Rust
   port, makes the phonemes in the worker only. It unpacks its data to the
   temporary folder of the sandbox container at start.
 - `models.toml` is the catalog of the `model-registry` module (see

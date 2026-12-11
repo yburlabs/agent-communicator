@@ -11,6 +11,11 @@
 # `[[model.voice]]` names what the user picks. A `[[model.file]]` has an
 # optional `variant` (the voice that it belongs to) and `role`. `unpack` is
 # `tar:<folder>` or `zip:<folder>`. `member` is read by models:fetch only.
+# `default = true` marks the default voice: the first run uses it until the user
+# picks another. It is one line, on one `tts` entry. The Apple voice ships with
+# macOS, so the default needs no download.
+# `fetch_for_tests = true` makes models:fetch download a `download` entry to
+# target/fixtures/ for the worker tests.
 # To update a model, change its sha256 and size in one pull request.
 
 [[model]]
@@ -21,6 +26,7 @@ title = "Голоса macOS"
 backend = "system"
 languages = ["ru", "en"]
 license = "Apple"
+default = true
 
 # en-ru-uk
 [[model]]
@@ -74,7 +80,7 @@ sha256 = "8ddca23f532b9d4fbb279ba9b08dab6c0ac94fdc9aec2eb44a1db7049216c043"
 size = 38721388
 member = "onnxruntime-osx-arm64-1.32.0/lib/libonnxruntime.1.32.0.dylib"
 
-# Piper, the voices of the app that read notes aloud (speech-out). The order is
+# Piper, voices that the app downloads on request (speech-out). The order is
 # the choice when two voices speak one language. A voice file has no license of
 # its own: `license` is that of the training data, walked along the fine-tune
 # chain as Piper's docs/LICENSING.md says. The CC BY 4.0 attribution for
@@ -84,7 +90,8 @@ id = "piper"
 engine = "piper"
 kind = "tts"
 title = "Piper"
-backend = "bundled"
+backend = "download"
+fetch_for_tests = true
 languages = ["ru", "en"]
 license = "CC0-1.0 (data), base hifi_tts_92 CC-BY-4.0 and rdh CC0-1.0"
 

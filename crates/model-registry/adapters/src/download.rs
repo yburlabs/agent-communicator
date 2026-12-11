@@ -421,6 +421,7 @@ mod tests {
             languages: vec!["ru".to_owned()],
             license: "MIT".to_owned(),
             notice: String::new(),
+            default: false,
             backend: Backend::Download,
             source,
             finish,

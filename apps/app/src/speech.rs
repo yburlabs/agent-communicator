@@ -6,11 +6,8 @@ use std::sync::{Arc, OnceLock};
 use model_registry::Catalog;
 use model_registry_adapters::Registry;
 use model_registry_contract::{Backend, Entry, Kind, ModelStore};
-use speech_out_adapters::{
-    AppleSpeaker, EngineSwitch, ExtraSpeaker, PackSpeaker, PackSpec, ProcessSpeaker, SpeakerConfig,
-    voices_of,
-};
-use speech_out_contract::Speaker;
+use speech_out::{Choice, Preferences};
+use speech_out_adapters::{AppleSpeaker, EngineSwitch, ExtraSpeaker, PackSpeaker, PackSpec};
 
 use crate::looks;
 
@@ -28,6 +25,32 @@ fn catalog() -> Option<&'static Catalog> {
             }
         })
         .as_ref()
+}
+
+/// What the first run uses: the default `tts` entry of the catalog. The Apple
+/// voice is `Auto`, the best voice of macOS for the language. A downloaded
+/// default is its first voice, and it gives way to the best voice of macOS
+/// until the files are on this Mac.
+fn default_preferences() -> Preferences {
+    let Some(entry) = catalog().and_then(|catalog| catalog.default_of(Kind::Tts)) else {
+        return Preferences::default();
+    };
+    let Some(variant) = entry
+        .variants
+        .first()
+        .filter(|_| entry.backend != Backend::System)
+    else {
+        return Preferences::default();
+    };
+    let own = Choice::Extra {
+        engine: entry.engine.clone(),
+        voice: variant.id.clone(),
+    };
+    Preferences {
+        ru: own.clone(),
+        en: own,
+        ..Preferences::default()
+    }
 }
 
 /// The models on this Mac: the catalog, the downloads in the data folder and
@@ -54,6 +77,8 @@ struct Runner {
     arguments: &'static [&'static str],
     by_path: bool,
     files: speech_out_adapters::Files,
+    /// Each voice of the entry has its own files (Piper).
+    per_voice: bool,
 }
 
 /// Where the files of the Vosk model are inside its folder.
@@ -84,9 +109,14 @@ fn silero_files(folder: &Path) -> (PathBuf, PathBuf, Vec<(String, PathBuf)>) {
     (folder.join("v5_ru.pt"), folder.join("v5_ru.pt"), Vec::new())
 }
 
+/// Piper has a model and a config for each voice: `voice_files` finds them.
+fn piper_files(folder: &Path) -> (PathBuf, PathBuf, Vec<(String, PathBuf)>) {
+    (folder.to_owned(), folder.to_owned(), Vec::new())
+}
+
 /// The engines that the app can run from a download. The menu line of an
 /// engine comes from its catalog entry.
-const RUNNERS: [Runner; 3] = [
+const RUNNERS: [Runner; 4] = [
     Runner {
         engine: "vosk",
         worker: "tts-worker",
@@ -94,6 +124,7 @@ const RUNNERS: [Runner; 3] = [
         arguments: &["vosk"],
         by_path: false,
         files: vosk_files,
+        per_voice: false,
     },
     Runner {
         engine: "qwen",
@@ -102,6 +133,7 @@ const RUNNERS: [Runner; 3] = [
         arguments: &[],
         by_path: true,
         files: qwen_files,
+        per_voice: false,
     },
     // The model is CC BY-NC-SA 4.0: the app never ships it. It downloads the
     // model from Silero after the user reads the license in the alert.
@@ -112,6 +144,17 @@ const RUNNERS: [Runner; 3] = [
         arguments: &["@folder@"],
         by_path: true,
         files: silero_files,
+        per_voice: false,
+    },
+    // Piper: one worker, with the model and the config of each voice.
+    Runner {
+        engine: "piper",
+        worker: "tts-worker",
+        script: None,
+        arguments: &[],
+        by_path: false,
+        files: piper_files,
+        per_voice: true,
     },
 ];
 
@@ -166,12 +209,17 @@ pub(crate) fn downloads(data_dir: &Path) -> Option<Downloads> {
                 engine: entry.engine.clone(),
                 model: entry.id.clone(),
                 languages: entry.languages.clone(),
-                voices: entry.variants.iter().map(|v| v.id.clone()).collect(),
+                voices: entry
+                    .variants
+                    .iter()
+                    .map(|v| (v.id.clone(), v.language.clone()))
+                    .collect(),
                 worker,
                 runtime,
                 arguments: runner.arguments.iter().map(|a| (*a).to_owned()).collect(),
                 by_path: runner.by_path,
                 files: runner.files,
+                voice_files: runner.per_voice.then(|| entry.clone()),
             },
             Arc::clone(&store),
         ));
@@ -184,9 +232,8 @@ pub(crate) fn downloads(data_dir: &Path) -> Option<Downloads> {
     (!engines.is_empty()).then_some(Downloads { store, engines })
 }
 
-/// The speaker of the app: it picks the voices of macOS or Piper at each speech,
-/// by the choice in the file `tts-voice` of `data_dir`. Piper is missing outside
-/// a bundle, or if the voices, the worker or the runtime are missing.
+/// The speaker of the app: it picks the voices of macOS or a downloaded engine at
+/// each speech, by the choice in the file `tts-voice` of `data_dir`.
 pub(crate) fn engine_switch(data_dir: &Path, downloads: Option<&Downloads>) -> Arc<EngineSwitch> {
     // The dev app with the file `dev-silent` plays no sound, so a test can run while nobody listens.
     let apple = if crate::voice_log::is_dev(data_dir) && data_dir.join("dev-silent").exists() {
@@ -197,9 +244,10 @@ pub(crate) fn engine_switch(data_dir: &Path, downloads: Option<&Downloads>) -> A
     Arc::new(
         EngineSwitch::new(
             Some(Arc::new(apple)),
-            bundle_piper(),
+            None,
             Arc::new(crate::voice_menu::FileChoice::new(
                 data_dir.join("tts-voice"),
+                default_preferences(),
             )),
         )
         .with_extras(
@@ -209,20 +257,6 @@ pub(crate) fn engine_switch(data_dir: &Path, downloads: Option<&Downloads>) -> A
                 .collect(),
         )
         .with_log(Box::new(crate::voice_log::trace)),
-    )
-}
-
-/// Piper and the languages of its voices, from the running bundle.
-fn bundle_piper() -> Option<(Arc<dyn Speaker>, Vec<String>)> {
-    let exe = std::env::current_exe().ok()?;
-    let macos = exe.parent()?;
-    let contents = macos.parent()?;
-    let piper = catalog()?.get("piper")?;
-    speaker_in(
-        &macos.join("tts-worker"),
-        &contents.join("Frameworks"),
-        &contents.join("Resources/models"),
-        piper,
     )
 }
 
@@ -241,52 +275,13 @@ fn find_runtime(frameworks: &Path) -> Option<PathBuf> {
         })
 }
 
-fn speaker_in(
-    worker: &Path,
-    frameworks: &Path,
-    models: &Path,
-    piper: &Entry,
-) -> Option<(Arc<dyn Speaker>, Vec<String>)> {
-    if !worker.is_file() {
-        return None;
-    }
-    let runtime = find_runtime(frameworks)?;
-    let voices = voices_of(piper, models);
-    if voices.is_empty() {
-        return None;
-    }
-    let languages = voices.iter().map(|v| v.voice.language.clone()).collect();
-    match ProcessSpeaker::new(SpeakerConfig {
-        worker: worker.to_owned(),
-        runtime,
-        voices,
-        args: Vec::new(),
-    }) {
-        Ok(speaker) => Some((Arc::new(speaker), languages)),
-        Err(error) => {
-            looks::log(&format!("reading notes aloud is off: {error}"));
-            None
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn outside_a_bundle_there_is_no_speaker() {
-        let dir = tempfile::tempdir().unwrap();
-        let piper = catalog().unwrap().get("piper").unwrap();
-        assert!(
-            speaker_in(
-                &dir.path().join("tts-worker"),
-                dir.path(),
-                dir.path(),
-                piper
-            )
-            .is_none()
-        );
+    fn the_first_run_uses_the_apple_voice() {
+        assert_eq!(default_preferences(), Preferences::default());
     }
 
     #[test]
@@ -299,6 +294,9 @@ mod tests {
                 .unwrap();
             assert_eq!(entry.backend, Backend::Download);
         }
-        assert_eq!(catalog.get("piper").unwrap().backend, Backend::Bundled);
+        assert_eq!(
+            catalog.default_of(Kind::Tts).unwrap().backend,
+            Backend::System
+        );
     }
 }
