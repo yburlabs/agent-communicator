@@ -198,36 +198,33 @@ pub trait ActivitySink: Send + Sync {
     fn tell(&self, happening: Happening);
 }
 
-/// The figure of the satellite in each of its states, as closed curves.
-///
-/// Each shape is a list of points inside the unit circle, with y up. Every
-/// shape has the same number of points, so one can morph into another.
+/// What the satellite takes from the button's look: its colors, its line
+/// and its tempo. The satellite's own mark never changes.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct MoonFigure {
-    /// The calm figure, at rest.
-    pub calm: Vec<(f64, f64)>,
-    /// The calm figure a little further on: the rest drifts to it and back.
-    pub calm_drift: Vec<(f64, f64)>,
-    /// The figure with more petals or loops, while the agent thinks.
-    pub busy: Vec<(f64, f64)>,
-    /// The busy figure a little further on.
-    pub busy_drift: Vec<(f64, f64)>,
-    /// The open figure that blooms when a note lands.
-    pub bloom: Vec<(f64, f64)>,
-    /// The button's own figure at rest. Snapshots draw it in the stand-in
-    /// of the button, so the two show side by side.
-    pub planet: Vec<(f64, f64)>,
-    /// The color of the line, as sRGB from 0 to 1.
+pub struct SatelliteLook {
+    /// The stops of the button's gradient at rest, as sRGB from 0 to 1, in
+    /// gradient order. The satellite's glass takes them as its tint.
+    pub colors: Vec<(f64, f64, f64)>,
+    /// The stops of the button's lit gradient, as sRGB: a pulse leaves the
+    /// button in the first and lands in the satellite in the last.
+    pub pulse_colors: Vec<(f64, f64, f64)>,
+    /// The direction of the gradient, in degrees.
+    pub angle_deg: f64,
+    /// The alpha of the tint over the glass.
+    pub tint_alpha: f64,
+    /// The color of the button's line, as sRGB from 0 to 1: the mark's.
     pub line: (f64, f64, f64),
-    /// The line width, as a share of the figure radius.
-    pub line_width: f64,
-    /// The button's own line width, as a share of its radius.
-    pub planet_line_width: f64,
     /// The soft shadow under the line: its sRGB color, its opacity, and its
     /// blur as a share of the radius.
     pub shadow: ((f64, f64, f64), f64, f64),
-    /// The tint over the glass: its sRGB color and its alpha.
-    pub tint: ((f64, f64, f64), f64),
+    /// The seconds of one cycle of the button's own loop: the satellite
+    /// beats in step with it.
+    pub loop_seconds: f64,
+    /// The button's own figure at rest, as a closed curve in the unit
+    /// circle. Snapshots draw it in the stand-in of the button.
+    pub planet: Vec<(f64, f64)>,
+    /// The button's own line width, as a share of its radius.
+    pub planet_line_width: f64,
 }
 
 #[cfg(test)]
