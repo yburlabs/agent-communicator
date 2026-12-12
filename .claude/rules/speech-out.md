@@ -49,7 +49,7 @@ trait in `speech-out-contract`.
   picks a voice in the menu. The pick sets it at once (`voice_menu::save`).
   `GatedSpeaker` in the app says `available() == false` and refuses to speak
   while it is off. The play buttons of the feed hide and the sample, the
-  warm-up and the spoken forecast do nothing. Nothing fails.
+  warm-up do nothing. Nothing fails.
 - Each add-on is a `Feature` with a menu toggle, off by default: voice
   commands («Голосовые команды») and computer control. The switches are in
   the file `features` of the data folder. «Заметки Claude» keeps its own

@@ -171,12 +171,7 @@ fn open_commands(
     switch: Option<Arc<speech_out_adapters::EngineSwitch>>,
 ) -> (Option<commands::Commands>, Option<appkit::ChoiceMenu>) {
     let computer = data_dir.and_then(|dir| computer::for_bundle(dir, features));
-    let commands = commands::for_app(
-        app_id,
-        speaker,
-        features,
-        computer.as_ref().map(|c| c.pilot.clone()),
-    );
+    let commands = commands::for_app(app_id, speaker, features);
     warm_on_listening(
         relay,
         switch,
@@ -279,8 +274,7 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         if let Some(menu) = computer_menu {
             button.add_choice_menu(menu);
         }
-        if let Some(commands) = commands {
-            button.add_text_menu(commands.city_menu);
+        if commands.is_some() {
             button.add_toggle_menu(features::commands_toggle(&features));
         }
         if let Some(choice) = voice_choice {

@@ -12,8 +12,8 @@ name = "screen-helper"
 path = "src/main.rs"
 
 [dependencies]
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFString", "std"] }
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGWindow", "std"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFCGTypes", "std"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "std"] }
 
 [lints]
 workspace = true

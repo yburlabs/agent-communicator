@@ -72,36 +72,19 @@ claude mcp add agent-communicator-dev -- "$app/agent-communicator" mcp
 
 ## Voice commands
 
-The app runs 2 commands, off until «Голосовые команды» is on (`voice-commands`).
+The app runs one command, off until «Голосовые команды» is on
+(`voice-commands`).
 
-- «Покажи погоду» («какая погода в Казани», "what's the weather in London"):
-  the app opens Chrome on a fixed Google weather address, gets the forecast
-  from Open-Meteo, and speaks one sentence in the request's language.
-- «Стоп» («остановись», «хватит», «не делай этого», "stop"): the app cancels
-  the running and waiting actions and silences the speaker. It reacts to
-  partial words in about 1 s. A second stop within 2 s is ignored.
+- «Стоп» («остановись», «хватит», «не делай этого», "stop"): the app silences
+  the speaker. It reacts to partial words in about 1 s. A second stop within
+  2 s is ignored.
 - A command comes only from an `input:*` channel. A video or a call never
-  starts or stops anything. The app decides this, not a model.
-- The place is the spoken one, else the city of the menu item «Город для
-  погоды…» (file `weather-city`). With neither, the app opens Chrome with
-  no place, so the browser shows its own local weather, and asks for a city.
-  There is no CoreLocation and no IP lookup.
-- Detection is local (`detect.rs`): at most 12 words, with a weather word and
-  a cue word, or at most 3 words. The weather waits for the final turn.
-  A forecast word needs a cue. A past word («была», "was") rejects.
-  A stop holds only a stop phrase and fillers («ну всё, хватит»).
-  No line of `tests/it/corpus.txt` may start a command: add each false accept.
-- The list of actions is the constant `ACTIONS` in the core crate, and a test
-  fails when it changes. A new action needs a review of what it can reach.
-  The browser adapter opens only `https://` addresses.
-- Each command is a row in `command_audit` of the journal file. A weather
-  request is also a note of kind `task`: `done` if the app spoke, else `archived`.
-- After the forecast, the app can walk the page (`screen.rs`). The model
-  only clicks. The app scrolls, because the model scrolled 0 of 5 times.
-  A point outside the window that the app opened is refused. A run has 30
-  actions and 2 minutes at most. `stop` ends it. Each action is an audit row.
-- The requests use `/usr/bin/curl` with fixed arguments, and a stop kills it.
-  The speaker is `Speaker` from `speech-out-contract`.
+  stops anything. The app decides this, not a model.
+- Detection is local (`detect.rs`). A stop holds only a stop phrase and
+  fillers («ну всё, хватит»). No line of `tests/it/corpus.txt` may start a
+  command: add each false accept.
+- Each command is a row in `command_audit` of the journal file.
+- The speaker is `Speaker` from `speech-out-contract`.
 
 ## Connect to Claude
 

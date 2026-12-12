@@ -10,7 +10,6 @@ publish.workspace = true
 [dependencies]
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json = "1.0.157"
-voice-commands = { path = "../core", version = "0.1.0" }
 voice-commands-contract = { path = "../contract", version = "0.1.0" }
 
 [dev-dependencies]
