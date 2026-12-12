@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 use dictation::{
     DuplicateFilter, Mic, MusicSpell, MusicTracker, TurnAssembler, is_music, level, wanted,
 };
-use dictation_adapters::{CpalAudioSource, ProcessRecognizer, available_channels};
+use dictation_adapters::{CpalAudioSource, available_channels};
 use dictation_contract::{
-    AudioSource, Channel, ChannelInfo, DictationError, EngineInfo, RecognitionSession, Recognizer,
+    AudioSource, Channel, ChannelInfo, DictationError, RecognitionSession, Recognizer,
     SAMPLE_RATE_HZ,
 };
 use notes_feed_contract::{ActivitySink, Happening};
@@ -598,6 +598,21 @@ impl Voice {
         }
     }
 
+    /// Move a running recording to the recognizer that the next session
+    /// asks for: close the channels and open them again. It does nothing
+    /// while the app does not listen. It waits for the last words.
+    pub fn restart(&self) {
+        let listening = self
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some();
+        if listening {
+            self.stop();
+            self.start();
+        }
+    }
+
     /// Stop listening and wait until the last words are in the journal.
     pub fn shutdown(&self) {
         self.stop();
@@ -645,6 +660,7 @@ impl Voice {
     /// `activity` hears that words come and turns commit, for the satellite.
     pub fn product(
         places: &Locations,
+        recognizer: Box<dyn Fn() -> Box<dyn Recognizer> + Send + Sync>,
         bluetooth_inputs: Arc<AtomicBool>,
         listener: Option<Arc<dyn Listener>>,
         speaking: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
@@ -658,26 +674,13 @@ impl Voice {
         dictation_adapters::set_tap_log(crate::voice_log::trace);
         let dev_mic = crate::dev_mic::folder(&places.data_dir);
         let data_dir = places.data_dir.clone();
-        let places = places.clone();
         let logged: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
         // Core Audio tells when an app starts to play or a device comes, so
         // the channel of a new video opens at once, not at the next poll.
         let audio = Arc::new(dictation_adapters::AudioChanges::new());
         let changed: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || audio.take());
         Ok(Self::new(Ports {
-            recognizer: Box::new(move || {
-                let info = EngineInfo {
-                    engine: "tinyasr".to_owned(),
-                    model: "en-ru-uk".to_owned(),
-                    model_sha256: String::new(),
-                };
-                Box::new(ProcessRecognizer::new(
-                    places.worker.clone(),
-                    places.model.clone(),
-                    places.vad.clone(),
-                    info,
-                ))
-            }),
+            recognizer,
             source: Box::new(move |channel| match &dev_mic {
                 Some(dir) if *channel == crate::dev_mic::channel() => {
                     Box::new(crate::dev_mic::DevMic::new(dir.clone()))
@@ -1002,7 +1005,7 @@ fn record_music(ports: &Ports, session: &SessionInfo, spells: &[MusicSpell]) {
 mod tests {
     use std::sync::atomic::AtomicUsize;
 
-    use dictation_contract::{AudioSink, TranscriptEvent, Word};
+    use dictation_contract::{AudioSink, EngineInfo, TranscriptEvent, Word};
     use transcript_journal_contract::Cursor;
 
     use super::*;

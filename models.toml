@@ -34,6 +34,7 @@ engine = "tinyasr"
 kind = "asr"
 title = "Распознавание речи (tinyasr)"
 backend = "bundled"
+default = true
 languages = ["en", "ru", "uk"]
 license = "GPL-3.0"
 

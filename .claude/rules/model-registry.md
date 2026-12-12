@@ -9,6 +9,9 @@ catalog is `models.toml`, and the app builds it in.
   and files with a SHA-256 each. A new model is a new entry.
 - `default = true` marks the model that a new install uses, one for each
   kind. No `tts` entry has it, so a new install reads nothing aloud.
+- A speech recognizer is an entry of the kind `asr`. A new one needs an
+  entry, a `Runner` in `apps/app/src/asr.rs` that names its worker, and the
+  worker. Its speech detector is the entry that the `Runner` names.
 - The backend is `system` (macOS has it, no files), `bundled`
   (`models:fetch` downloads it and `app:bundle` copies it) or `download` (the
   app downloads it after the user agrees, from an `https` address).

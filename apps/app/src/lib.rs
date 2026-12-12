@@ -5,6 +5,7 @@
 //! [`run_with`].
 
 mod activity;
+mod asr;
 mod commands;
 mod connect;
 mod dev_mic;
@@ -251,6 +252,8 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
 
 /// Connects the button to voice input: the click, the level and the Bluetooth item.
 fn wire_voice(button: &appkit::FloatingButton, voice: VoiceParts) {
+    let again = Arc::clone(&voice.voice);
+    button.add_choice_menu(asr::menu(&voice.asr, Arc::new(move || again.restart())));
     let starter = Arc::clone(&voice.voice);
     button.set_on_listening(Box::new(move |listening| {
         if listening {
@@ -286,6 +289,7 @@ const BLUETOOTH_TOOLTIP: &str =
 /// What the button needs from voice input.
 struct VoiceParts {
     voice: Arc<Voice>,
+    asr: Arc<asr::Asr>,
     bluetooth: Arc<AtomicBool>,
     bluetooth_file: PathBuf,
 }
@@ -344,8 +348,15 @@ fn open_voice(
     let heard = Arc::clone(echo);
     let speaking: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || heard.playing());
     let sink: Arc<dyn notes_feed_contract::ActivitySink> = Arc::<activity::Relay>::clone(relay);
+    let Some(store) = speech::model_store(&places.data_dir) else {
+        looks::log("voice input is off: no model catalog");
+        return None;
+    };
+    let macos = places.worker.parent().unwrap_or(&places.data_dir);
+    let asr = Arc::new(asr::Asr::new(store, macos, &places.data_dir));
     match Voice::product(
         &places,
+        asr.factory(),
         Arc::clone(&bluetooth),
         listener,
         Some(speaking),
@@ -358,6 +369,7 @@ fn open_voice(
             }
             Some(VoiceParts {
                 voice: Arc::new(voice),
+                asr,
                 bluetooth,
                 bluetooth_file,
             })
