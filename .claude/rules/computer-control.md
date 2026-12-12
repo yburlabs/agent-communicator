@@ -2,7 +2,7 @@
 
 The menu «Управление компьютером ▸» turns on Dexter, a small model that
 decides where to click in a browser window. Nothing runs it now, so the
-menu only installs, loads and removes it. The module is `dexter`, and the
+menu only installs and removes it. The module is `dexter`, and the
 menu is in `apps/app/src/computer.rs`. The feature `ComputerControl` of the
 `features` module holds the switch, and it is off until the user turns it on.
 
@@ -35,8 +35,7 @@ menu is in `apps/app/src/computer.rs`. The feature `ComputerControl` of the
   internet does not. `mach-lookup` allows only `com.apple.MTLCompilerService`.
   MLX needs the Metal cache folders of the user cache.
 - The worker loads in 7 to 17 s and decides in 2 to 5 s. It ends after 60 s
-  of silence. `Dexter::warm` loads it when the user starts to listen, only if
-  the switch is on and the model is ready.
+  of silence. Nothing loads it when the user starts to listen.
 
 ## The click helper
 

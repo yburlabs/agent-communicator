@@ -2,7 +2,7 @@
 //! `ComputerControl` is off until the user turns it on.
 //!
 //! Dexter is a model that decides where to click. No command uses it now, so
-//! the menu only installs, loads and removes it.
+//! the menu only installs and removes it.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -163,27 +163,21 @@ fn choose(id: &str, features: &dyn Features, store: &dyn ModelStore, release: &d
     }
 }
 
-/// The parts of computer control: the menu and the hook that loads the model when the user starts to listen.
-pub(crate) struct Computer {
-    pub(crate) menu: ChoiceMenu,
-    pub(crate) warm: Arc<dyn Fn() + Send + Sync>,
-}
-
-/// Builds computer control for the running bundle, if it has what it needs.
-pub(crate) fn for_bundle(data_dir: &Path, features: &Arc<dyn Features>) -> Option<Computer> {
+/// Builds the menu of computer control for the running bundle, if it has what it needs.
+pub(crate) fn for_bundle(data_dir: &Path, features: &Arc<dyn Features>) -> Option<ChoiceMenu> {
     let exe = std::env::current_exe().ok()?;
     let store = crate::speech::model_store(data_dir)?;
     open(exe.parent()?, data_dir, &store, features)
 }
 
-/// Builds computer control for the bundle whose programs are in `macos`.
+/// Builds the menu of computer control for the bundle whose programs are in `macos`.
 /// It is `None` where the bundle has no helper, no worker script or no catalog entry.
 pub(crate) fn open(
     macos: &Path,
     data_dir: &Path,
     store: &Arc<dyn ModelStore>,
     features: &Arc<dyn Features>,
-) -> Option<Computer> {
+) -> Option<ChoiceMenu> {
     let contents = macos.parent()?;
     let helper = contents.join("Helpers/AgentCommunicator Screen.app");
     let script = contents.join("Resources/dexter/launch.sh");
@@ -203,17 +197,7 @@ pub(crate) fn open(
         args,
         frames,
     }));
-    let menu = menu(store, features, &dexter, size);
-    let (gate, warmed) = (Arc::clone(features), Arc::clone(&dexter));
-    let ready = Arc::clone(store);
-    Some(Computer {
-        menu,
-        warm: Arc::new(move || {
-            if gate.is_on(Feature::ComputerControl) && ready.state(DEXTER) == InstallState::Ready {
-                warmed.warm();
-            }
-        }),
-    })
+    Some(menu(store, features, &dexter, size))
 }
 
 fn menu(

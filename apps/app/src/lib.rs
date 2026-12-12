@@ -164,13 +164,8 @@ pub fn run_with(args: &[String], ledgers: &dyn Ledgers) -> ExitCode {
 fn open_computer(
     data_dir: Option<&Path>,
     features: &Arc<dyn Features>,
-    relay: &activity::Relay,
 ) -> Option<appkit::ChoiceMenu> {
-    let computer = data_dir.and_then(|dir| computer::for_bundle(dir, features))?;
-    let warm = Arc::clone(&computer.warm);
-    // Dexter needs seconds to load: it loads while the user speaks.
-    relay.on_listening(Box::new(move || warm()));
-    Some(computer.menu)
+    data_dir.and_then(|dir| computer::for_bundle(dir, features))
 }
 
 /// The dev app logs what the speaker says.
@@ -216,11 +211,7 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
     });
     // The voice input and the note taker tell the satellite what they do.
     let relay = activity::Relay::new();
-    let computer_menu = open_computer(
-        data_dir.as_ref().ok().map(PathBuf::as_path),
-        &features,
-        &relay,
-    );
+    let computer_menu = open_computer(data_dir.as_ref().ok().map(PathBuf::as_path), &features);
     let voice = open_voice(&app_id, &echo, &relay);
     let notes = open_notes(&app_id, &relay);
     let voice_choice = switch.zip(speaker.clone()).map(|(switch, speaker)| {

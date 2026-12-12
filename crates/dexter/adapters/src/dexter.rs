@@ -82,19 +82,6 @@ impl Dexter {
         }
     }
 
-    /// Start the worker and load the model now, so the first command does not wait for it.
-    pub fn warm(&self) {
-        let this = self.clone();
-        // A failure shows at the first command, which starts the worker again.
-        drop(
-            thread::Builder::new()
-                .name("dexter-warm".to_owned())
-                .spawn(move || {
-                    drop(this.send(r#"{"op":"load"}"#, &Cancel::new(), LOAD));
-                }),
-        );
-    }
-
     /// Stop the worker now.
     pub fn stop(&self) {
         let taken = self
