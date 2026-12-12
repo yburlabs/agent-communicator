@@ -3,7 +3,7 @@
 //! module draws it, runs the timers and reads the store.
 #![expect(
     unsafe_code,
-    reason = "NSTimer blocks, event monitors, the pasteboard type and appearance names are bound as unsafe"
+    reason = "NSTimer blocks, event monitors and appearance names are bound as unsafe"
 )]
 
 use std::cell::{Cell, RefCell};
@@ -18,20 +18,19 @@ use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAccessibility, NSAnimatablePropertyContainer, NSAnimationContext, NSAppearance,
     NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSAutoresizingMaskOptions, NSBitmapImageFileType, NSBox, NSBoxType, NSButton, NSColor, NSEvent,
+    NSAutoresizingMaskOptions, NSBitmapImageFileType, NSBox, NSBoxType, NSColor, NSEvent,
     NSEventMask, NSEventType, NSFloatingWindowLevel, NSFontWeightHeavy, NSGlassEffectView,
-    NSImageSymbolConfiguration, NSLayoutAttribute, NSPasteboard, NSPasteboardTypeString,
-    NSScrollView, NSSearchField, NSStackView, NSTextField, NSTitlePosition,
-    NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowCollectionBehavior,
-    NSWindowStyleMask, NSWorkspace,
+    NSImageSymbolConfiguration, NSLayoutAttribute, NSScrollView, NSSearchField, NSStackView,
+    NSTextField, NSTitlePosition, NSUserInterfaceLayoutOrientation, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSTimer, NSUserDefaults};
 use objc2_quartz_core::CAMediaTimingFunction;
 
 use notes_feed::{
-    Activity, Change, Cue, DWELL_SECONDS, Emit, Event, GRACE_SECONDS, KINDS, LINGER_SECONDS, Mood,
-    Orbit, PANEL_MARGIN, Rect, Reveal, SOURCE_CHIPS, Scene, Stage, badge, copy_text, days,
-    empty_state, kind_style, mini_text, on_orb, place, speech_text, spoken_share, taker_off_line,
+    Activity, Change, Cue, DWELL_SECONDS, Emit, Event, GRACE_SECONDS, LINGER_SECONDS, Mood, Orbit,
+    PANEL_MARGIN, Rect, Reveal, Scene, Stage, days, empty_state, kind_style, newest_title, on_orb,
+    place, speech_text, spoken_share, taker_off_line,
 };
 use notes_feed_contract::{
     ActivitySink, FeedNote, FeedStore, Filter, Happening, SatelliteLook, Shed,
@@ -45,7 +44,7 @@ use super::views::{
     ActionTarget, Command, DashButton, FeedWindow, FlippedView, Key, MORPH_SECONDS, RootView,
     SearchDelegate,
 };
-use super::widgets::{Text, chip, fill, label, ns, set_chip, stack, symbol, tint_color};
+use super::widgets::{Text, fill, label, ns, stack, symbol, tint_color};
 
 /// What the feed needs from the app.
 pub struct FeedParts {
@@ -70,7 +69,7 @@ impl core::fmt::Debug for FeedParts {
 /// The size of the full panel before the user resizes it: about the size
 /// of a notification group, with room for 4 or 5 folded cards.
 const FULL: NSSize = NSSize::new(340.0, 440.0);
-/// The smallest size of the full panel: the chips and 2 cards.
+/// The smallest size of the full panel: the heading and 2 cards.
 const MIN_FULL: NSSize = NSSize::new(300.0, 280.0);
 /// The cards that the panel builds before it shows: more than fit in it.
 /// It builds the rest after the morph, a batch at a time.
@@ -110,28 +109,10 @@ struct Full {
     banner: Retained<NSTextField>,
     /// The dash that collapses the panel.
     dash_view: Retained<DashButton>,
-    pinned: Control,
-    sources: Vec<(&'static str, Control)>,
-    kinds: Vec<(&'static str, Control)>,
     list: Retained<NSStackView>,
     empty: Retained<NSStackView>,
     empty_title: Retained<NSTextField>,
     empty_detail: Retained<NSTextField>,
-}
-
-/// A filter chip: its button, the target that it runs and its capsule.
-#[derive(Debug)]
-struct Control {
-    button: Retained<NSButton>,
-    target: Retained<ActionTarget>,
-    capsule: Retained<NSBox>,
-    tint: Option<notes_feed::Tint>,
-}
-
-impl Control {
-    fn show(&self, on: bool) {
-        set_chip(&self.capsule, &self.button, self.tint, on);
-    }
 }
 
 /// What the feed shows and what the user chose.
@@ -142,7 +123,6 @@ struct State {
     /// The notes of the full panel, newest first.
     notes: Vec<FeedNote>,
     expanded: HashSet<String>,
-    sources_open: HashSet<String>,
     selected: Option<String>,
     revision: Option<i64>,
     /// The frame of the button on the screen.
@@ -200,8 +180,8 @@ pub(crate) struct Feed {
     /// The pointer is on the button, or on the orb.
     on_button: Cell<bool>,
     on_orb: Cell<bool>,
-    /// The count line and the newest title, as the satellite tells them.
-    mini_lines: RefCell<(String, String)>,
+    /// The newest title, as the satellite's tooltip tells it.
+    newest: RefCell<String>,
     full: Full,
     state: RefCell<State>,
     pub(crate) cards: RefCell<Vec<Card>>,
@@ -218,7 +198,6 @@ pub(crate) struct Feed {
     speech_queue: SpeechQueue,
     /// Reads the speech events. It runs only while a note plays.
     speech_timer: RefCell<Option<Retained<NSTimer>>>,
-    reduce_motion: Cell<Option<bool>>,
     /// The visible screen area that tests fix, in place of the real screens.
     screen: Cell<Option<Rect>>,
     /// The frame that the full feed last asked for. A session with no
@@ -238,7 +217,6 @@ pub(crate) struct Feed {
     /// The number of the last build: a newer one drops older batches.
     build: Cell<u64>,
     now: Cell<Option<i64>>,
-    pasteboard: RefCell<Retained<NSPasteboard>>,
 }
 
 impl core::fmt::Debug for Feed {
@@ -286,38 +264,6 @@ pub(crate) fn on_feed(
             }
         }),
     )
-}
-
-/// A row of chips that scrolls sideways when the panel is narrow.
-fn chip_strip(mtm: MainThreadMarker, chips: &[&NSView]) -> Retained<NSScrollView> {
-    let row = stack(
-        mtm,
-        NSUserInterfaceLayoutOrientation::Horizontal,
-        6.0,
-        chips,
-    );
-    let scroll = NSScrollView::new(mtm);
-    scroll.setDrawsBackground(false);
-    scroll.setHasHorizontalScroller(false);
-    scroll.setHasVerticalScroller(false);
-    scroll.setDocumentView(Some(&row));
-    row.setTranslatesAutoresizingMaskIntoConstraints(false);
-    let clip = scroll.contentView();
-    row.leadingAnchor()
-        .constraintEqualToAnchor(&clip.leadingAnchor())
-        .setActive(true);
-    row.topAnchor()
-        .constraintEqualToAnchor(&clip.topAnchor())
-        .setActive(true);
-    row.bottomAnchor()
-        .constraintEqualToAnchor(&clip.bottomAnchor())
-        .setActive(true);
-    scroll.setTranslatesAutoresizingMaskIntoConstraints(false);
-    scroll
-        .heightAnchor()
-        .constraintEqualToConstant(26.0)
-        .setActive(true);
-    scroll
 }
 
 /// The borderless floating panel of the feed.
@@ -400,7 +346,7 @@ impl Feed {
                 monitors: RefCell::new(Vec::new()),
                 on_button: Cell::new(false),
                 on_orb: Cell::new(false),
-                mini_lines: RefCell::new((String::new(), String::new())),
+                newest: RefCell::new(String::new()),
                 full,
                 state: RefCell::new(State::default()),
                 cards: RefCell::new(Vec::new()),
@@ -413,7 +359,6 @@ impl Feed {
                 speech: RefCell::new(Speech::default()),
                 speech_queue: Arc::new(Mutex::new(Vec::new())),
                 speech_timer: RefCell::new(None),
-                reduce_motion: Cell::new(None),
                 screen: Cell::new(None),
                 placed: Cell::new(NSRect::ZERO),
                 invisible: Cell::new(false),
@@ -424,7 +369,6 @@ impl Feed {
                 pending: RefCell::new(Vec::new()),
                 build: Cell::new(0),
                 now: Cell::new(None),
-                pasteboard: RefCell::new(NSPasteboard::generalPasteboard()),
             }
         })
     }
@@ -476,12 +420,6 @@ impl Feed {
 
     pub(crate) fn stage(&self) -> Stage {
         self.state.borrow().reveal.stage()
-    }
-
-    fn reduce_motion(&self) -> bool {
-        self.reduce_motion.get().unwrap_or_else(|| {
-            NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
-        })
     }
 
     fn now(&self) -> i64 {
@@ -655,15 +593,9 @@ impl Feed {
         self.fill.setCornerRadius(radius);
     }
 
-    /// Fades `view` to `alpha`, or sets it at once under Reduce Motion.
+    /// Fades `view` to `alpha`, or sets it at once in an invisible panel.
     fn fade(&self, view: &NSView, alpha: f64) {
-        if self.reduce_motion() && !self.invisible.get() {
-            // A crossfade is still calm under Reduce Motion, but short.
-            NSAnimationContext::beginGrouping();
-            NSAnimationContext::currentContext().setDuration(FADE_SECONDS / 2.0);
-            view.animator().setAlphaValue(alpha);
-            NSAnimationContext::endGrouping();
-        } else if self.invisible.get() {
+        if self.invisible.get() {
             view.setAlphaValue(alpha);
         } else {
             NSAnimationContext::beginGrouping();
@@ -707,14 +639,13 @@ impl Feed {
         self.start_poll();
     }
 
-    /// Circles the button while the pointer is on it. Off the button, or
-    /// under Reduce Motion, the orb rests where it is, so the pointer can
-    /// catch it.
+    /// Circles the button while the pointer is on it. Off the button the
+    /// orb rests where it is, so the pointer can catch it.
     fn follow_button(&self) {
         if self.stage() != Stage::Mini {
             return;
         }
-        if self.on_button.get() && !self.reduce_motion() {
+        if self.on_button.get() {
             self.satellite.start_orbit(self.visible());
         } else {
             self.satellite.freeze();
@@ -841,7 +772,7 @@ impl Feed {
         self.full.view.setHidden(false);
         self.full.view.layoutSubtreeIfNeeded();
         self.set_radius(FULL_RADIUS);
-        let morph = from == Stage::Mini && !self.reduce_motion() && !self.invisible.get();
+        let morph = from == Stage::Mini && !self.invisible.get();
         let start = if morph {
             self.satellite.freeze();
             ns_rect(self.satellite.orb_frame())
@@ -932,7 +863,7 @@ impl Feed {
         if from == Stage::Full {
             self.save_size();
         }
-        if from == Stage::Full && !self.reduce_motion() && !self.invisible.get() {
+        if from == Stage::Full && !self.invisible.get() {
             // The panel shrinks back into the orb's place by the button.
             self.fade(&self.full.view, 0.0);
             self.morph_to(ns_rect(self.park_frame()), |feed| {
@@ -987,7 +918,7 @@ impl Feed {
 
     fn show_scene(self: &Rc<Self>, scene: Scene, cued: bool) {
         let art = self.satellite.art();
-        art.set_mood(scene.mood, self.reduce_motion());
+        art.set_mood(scene.mood);
         art.set_trouble(scene.trouble);
         if self.stage() != Stage::Hidden {
             // The hover or the full feed owns the satellite now.
@@ -1010,16 +941,14 @@ impl Feed {
     }
 
     /// Shows the satellite by itself, from the side with free space. It
-    /// circles the button, unless Reduce Motion holds it there.
+    /// circles the button.
     fn park_satellite(&self) {
         self.render_mini();
         let button = self.state.borrow().button;
         let orbit = Orbit::around(button);
         self.satellite
             .place(button, orbit.park_angle(self.visible()));
-        if !self.reduce_motion() {
-            self.satellite.start_orbit(self.visible());
-        }
+        self.satellite.start_orbit(self.visible());
         if self.satellite.is_shown() {
             return;
         }
@@ -1146,13 +1075,10 @@ impl Feed {
         let revision = self.parts.store.revision().ok();
         self.state.borrow_mut().revision = revision;
         let notes = self.read(&Filter::default());
-        let taker_on = (self.parts.taker_on)();
-        let text = mini_text(&notes, self.now(), card::feed_offset(), taker_on);
-        let label = format!("{}. {}", text.count, text.newest);
-        self.satellite
-            .set_text(&badge(text.today), &text.newest, &label);
-        self.root.setAccessibilityLabel(Some(&ns(&label)));
-        self.mini_lines.replace((text.count, text.newest));
+        let newest = newest_title(&notes, (self.parts.taker_on)());
+        self.satellite.set_text(&newest);
+        self.root.setAccessibilityLabel(Some(&ns(&newest)));
+        self.newest.replace(newest);
     }
 
     /// What the cards would show now.
@@ -1310,10 +1236,6 @@ impl Feed {
         self.state.borrow().expanded.contains(id)
     }
 
-    pub(crate) fn is_source_open(&self, id: &str) -> bool {
-        self.state.borrow().sources_open.contains(id)
-    }
-
     /// Expands or folds note `id`, and selects it.
     pub(crate) fn toggle(&self, id: &str) {
         let expanded = {
@@ -1342,9 +1264,10 @@ impl Feed {
         self.show_selection();
     }
 
-    /// Runs `change` in an animation group, or at once under Reduce Motion.
+    /// Runs `change` in an animation group, or at once in an invisible
+    /// panel.
     fn animate(&self, change: impl FnOnce()) {
-        if self.reduce_motion() || self.invisible.get() {
+        if self.invisible.get() {
             change();
             self.full.view.layoutSubtreeIfNeeded();
             return;
@@ -1555,14 +1478,12 @@ impl Feed {
     }
 
     /// Shows the play button of each card: a stop button with a ring for the
-    /// note that plays, and a play button for the others. Under Reduce
-    /// Motion the ring stays hidden: the stop symbol alone shows the state.
+    /// note that plays, and a play button for the others.
     fn show_play(&self) {
         let (playing, share) = {
             let speech = self.speech.borrow();
             (speech.playing.clone(), speech.share)
         };
-        let reduce = self.reduce_motion();
         for card in self.cards.borrow().iter() {
             let Some(play) = &card.play else {
                 continue;
@@ -1578,7 +1499,7 @@ impl Feed {
             }
             play.button.setToolTip(Some(&ns(help)));
             play.button.setAccessibilityLabel(Some(&ns(help)));
-            play.ring.view.setHidden(!on || reduce);
+            play.ring.view.setHidden(!on);
             play.ring.paint();
             play.ring.set_share(if on { share } else { 0.0 });
         }
@@ -1590,135 +1511,10 @@ impl Feed {
         speech.playing.clone().map(|id| (id, speech.share))
     }
 
-    pub(crate) fn set_pinned(self: &Rc<Self>, id: &str) {
-        if let Some(note) = self.note(id) {
-            if let Err(error) = self.parts.store.set_pinned(id, !note.pinned) {
-                return self.show_failure(&error.to_string());
-            }
-            self.render_full();
-            self.render_mini();
-        }
-    }
-
-    pub(crate) fn set_done(self: &Rc<Self>, id: &str) {
-        if let Some(note) = self.note(id) {
-            if let Err(error) = self.parts.store.set_done(id, !note.done) {
-                return self.show_failure(&error.to_string());
-            }
-            self.render_full();
-            self.render_mini();
-        }
-    }
-
-    /// Shows why a change failed, in the line above the feed.
-    fn show_failure(&self, reason: &str) {
-        self.show_line(&format!("Не удалось изменить заметку: {reason}"));
-    }
-
     /// Shows `text` in the line above the feed until the next render.
     fn show_line(&self, text: &str) {
         self.full.banner.setStringValue(&ns(text));
         self.full.banner.setHidden(false);
-    }
-
-    pub(crate) fn copy(&self, id: &str) {
-        if let Some(note) = self.note(id) {
-            let pasteboard = self.pasteboard.borrow();
-            pasteboard.clearContents();
-            // SAFETY: the constant is the plain text type, which AppKit defines.
-            let kind = unsafe { NSPasteboardTypeString };
-            pasteboard.setString_forType(&ns(&copy_text(&note)), kind);
-        }
-    }
-
-    pub(crate) fn copied(&self) -> Option<String> {
-        // SAFETY: as in `copy`.
-        let kind = unsafe { NSPasteboardTypeString };
-        self.pasteboard
-            .borrow()
-            .stringForType(kind)
-            .map(|text| text.to_string())
-    }
-
-    /// Shows or hides the source turns of note `id`.
-    pub(crate) fn toggle_source(&self, id: &str) {
-        let open = {
-            let mut state = self.state.borrow_mut();
-            if state.sources_open.remove(id) {
-                false
-            } else {
-                state.sources_open.insert(id.to_owned());
-                true
-            }
-        };
-        if let Some(card) = self.cards.borrow().iter().find(|card| card.id == id) {
-            if open {
-                card::fill_turns(self, card);
-            }
-            self.animate(|| card.turns.setHidden(!open));
-        }
-    }
-
-    pub(crate) fn turns(&self, id: &str) -> Result<Vec<notes_feed_contract::Turn>, String> {
-        self.parts
-            .store
-            .turns(id)
-            .map_err(|error| error.to_string())
-    }
-
-    /// Jumps to note `id`: it clears the filters if they hide it, then
-    /// expands, selects and shows it.
-    pub(crate) fn jump(self: &Rc<Self>, id: &str) {
-        if self.index_of(id).is_none() {
-            self.state.borrow_mut().filter = Filter::default();
-            self.full.search.setStringValue(&ns(""));
-            self.show_chips();
-            self.render_full();
-        }
-        if self.index_of(id).is_some() {
-            if !self.is_expanded(id) {
-                self.toggle(id);
-            }
-            self.state.borrow_mut().selected = Some(id.to_owned());
-            self.show_selection();
-        }
-    }
-
-    fn flip_kind(self: &Rc<Self>, kind: &str) {
-        let mut state = self.state.borrow_mut();
-        let filter = &mut state.filter;
-        filter.kind = (filter.kind.as_deref() != Some(kind)).then(|| kind.to_owned());
-        drop(state);
-        self.show_chips();
-        self.render_full();
-    }
-
-    fn flip_source(self: &Rc<Self>, source: &str) {
-        let mut state = self.state.borrow_mut();
-        let filter = &mut state.filter;
-        filter.source = (filter.source.as_deref() != Some(source)).then(|| source.to_owned());
-        drop(state);
-        self.show_chips();
-        self.render_full();
-    }
-
-    fn flip_pinned(self: &Rc<Self>) {
-        let mut state = self.state.borrow_mut();
-        state.filter.pinned_only = !state.filter.pinned_only;
-        drop(state);
-        self.show_chips();
-        self.render_full();
-    }
-
-    fn show_chips(&self) {
-        let filter = self.state.borrow().filter.clone();
-        self.full.pinned.show(filter.pinned_only);
-        for (word, chip) in &self.full.sources {
-            chip.show(filter.source.as_deref() == Some(*word));
-        }
-        for (word, chip) in &self.full.kinds {
-            chip.show(filter.kind.as_deref() == Some(*word));
-        }
     }
 }
 
@@ -1783,26 +1579,16 @@ fn build_full(mtm: MainThreadMarker, weak: &Weak<Feed>) -> Full {
     top.setAlignment(NSLayoutAttribute::CenterY);
     let banner = label(mtm, "", Text::Meta, 0);
     banner.setTextColor(Some(&NSColor::systemOrangeColor()));
-    let Chips {
-        pinned,
-        source_strip,
-        sources,
-        kind_strip,
-        kinds,
-    } = build_chips(mtm, weak);
     let header = stack(
         mtm,
         NSUserInterfaceLayoutOrientation::Vertical,
         8.0,
-        &[&top, &banner, &source_strip, &kind_strip],
+        &[&top, &banner],
     );
     header.setAlignment(NSLayoutAttribute::Leading);
-    let wides: [&NSView; 3] = [&top, &source_strip, &kind_strip];
-    for wide in wides {
-        wide.widthAnchor()
-            .constraintEqualToAnchor(&header.widthAnchor())
-            .setActive(true);
-    }
+    top.widthAnchor()
+        .constraintEqualToAnchor(&header.widthAnchor())
+        .setActive(true);
     view.addSubview(&header);
     header.setTranslatesAutoresizingMaskIntoConstraints(false);
     header
@@ -1827,76 +1613,10 @@ fn build_full(mtm: MainThreadMarker, weak: &Weak<Feed>) -> Full {
         delegate,
         banner,
         dash_view,
-        pinned,
-        sources,
-        kinds,
         list,
         empty,
         empty_title,
         empty_detail,
-    }
-}
-
-/// The filter chips: pinned and the sources in the first strip, the kinds
-/// in the second.
-struct Chips {
-    pinned: Control,
-    source_strip: Retained<NSScrollView>,
-    sources: Vec<(&'static str, Control)>,
-    kind_strip: Retained<NSScrollView>,
-    kinds: Vec<(&'static str, Control)>,
-}
-
-fn build_chips(mtm: MainThreadMarker, weak: &Weak<Feed>) -> Chips {
-    let pinned_target = on_feed(mtm, weak, Feed::flip_pinned);
-    let (pinned_capsule, pinned) = chip(mtm, "Закреплённые", "pin", None, &pinned_target);
-    let mut sources = Vec::new();
-    let mut strip: Vec<Retained<NSView>> = vec![Retained::clone(&pinned_capsule).into_super()];
-    for source in SOURCE_CHIPS {
-        let target = on_feed(mtm, weak, move |owner| owner.flip_source(source.word));
-        let (capsule, button) = chip(mtm, source.label, source.symbol, None, &target);
-        strip.push(Retained::clone(&capsule).into_super());
-        sources.push((
-            source.word,
-            Control {
-                button,
-                target,
-                capsule,
-                tint: None,
-            },
-        ));
-    }
-    let first: Vec<&NSView> = strip.iter().map(|part| &**part).collect();
-    let source_strip = chip_strip(mtm, &first);
-    let mut kinds = Vec::new();
-    let mut kind_row: Vec<Retained<NSView>> = Vec::new();
-    for kind in KINDS {
-        let target = on_feed(mtm, weak, move |owner| owner.flip_kind(kind.word));
-        let (capsule, button) = chip(mtm, kind.label, kind.symbol, Some(kind.tint), &target);
-        kind_row.push(Retained::clone(&capsule).into_super());
-        kinds.push((
-            kind.word,
-            Control {
-                button,
-                target,
-                capsule,
-                tint: Some(kind.tint),
-            },
-        ));
-    }
-    let second: Vec<&NSView> = kind_row.iter().map(|part| &**part).collect();
-    let kind_strip = chip_strip(mtm, &second);
-    Chips {
-        pinned: Control {
-            button: pinned,
-            target: pinned_target,
-            capsule: pinned_capsule,
-            tint: None,
-        },
-        source_strip,
-        sources,
-        kind_strip,
-        kinds,
     }
 }
 
@@ -1989,8 +1709,8 @@ fn build_empty(
 /// The feed panel beside the floating button.
 ///
 /// It starts hidden. Hover on the button shows the satellite; a rest or a
-/// click on the orb, the menu item or the shortcut shows the full feed; the
-/// dash, Escape, a click outside or a pointer that leaves it hides it again.
+/// click on the orb shows the full feed; the dash, Escape, a click outside
+/// or a pointer that leaves it hides it again.
 #[derive(Debug)]
 pub struct FeedPanel {
     feed: Rc<Feed>,
@@ -2034,11 +1754,6 @@ impl FeedPanel {
     /// updates it too.
     pub fn set_button(&self, button: NSRect) {
         self.feed.state.borrow_mut().button = core_rect(button);
-    }
-
-    /// Opens the full feed beside the button.
-    pub fn open(&self) {
-        self.feed.send(Event::Open);
     }
 
     /// Hides the panel.
@@ -2089,6 +1804,18 @@ impl FeedPanel {
         self.feed.track_pointer(point, click);
     }
 
+    /// Clicks the middle of the orb, as the user does to open the full
+    /// feed. The satellite must show, and the pointer must be off the
+    /// button.
+    pub fn click_orb(&self) {
+        let orb = ns_rect(self.feed.satellite.orb_frame());
+        let center = NSPoint::new(
+            orb.origin.x + orb.size.width / 2.0,
+            orb.origin.y + orb.size.height / 2.0,
+        );
+        self.feed.track_pointer(center, true);
+    }
+
     /// A click landed in another app, as the event monitor tells it.
     pub fn click_outside(&self) {
         self.feed.click_elsewhere(None);
@@ -2110,12 +1837,6 @@ impl FeedPanel {
     #[must_use]
     pub fn is_orbiting(&self) -> bool {
         self.feed.satellite.is_orbiting()
-    }
-
-    /// The count inside the orb.
-    #[must_use]
-    pub fn badge(&self) -> String {
-        self.feed.satellite.badge()
     }
 
     /// Tells if the satellite is on the screen.
@@ -2249,11 +1970,6 @@ impl FeedPanel {
         self.feed.screen.set(Some(core_rect(visible)));
     }
 
-    /// Overrides the system Reduce Motion setting, for tests.
-    pub fn set_reduce_motion(&self, reduce: Option<bool>) {
-        self.feed.reduce_motion.set(reduce);
-    }
-
     /// Uses a fixed time as now, for snapshots and tests.
     pub fn set_now(&self, now_ms: i64) {
         self.feed.now.set(Some(now_ms));
@@ -2298,24 +2014,10 @@ impl FeedPanel {
         feed.satellite.use_solid(solid);
     }
 
-    /// Copies to a private pasteboard, so tests leave the user's alone.
-    pub fn use_private_pasteboard(&self) {
-        self.feed
-            .pasteboard
-            .replace(NSPasteboard::pasteboardWithUniqueName());
-    }
-
-    /// The text that the last copy put on the pasteboard.
+    /// The newest title, as the satellite tells it in its tooltip.
     #[must_use]
-    pub fn copied(&self) -> Option<String> {
-        self.feed.copied()
-    }
-
-    /// The count line and the newest title, as the satellite tells them
-    /// to a screen reader and in its tooltip.
-    #[must_use]
-    pub fn mini_lines(&self) -> (String, String) {
-        self.feed.mini_lines.borrow().clone()
+    pub fn newest(&self) -> String {
+        self.feed.newest.borrow().clone()
     }
 
     /// The day headings and the note titles of the feed, top to bottom.
@@ -2397,21 +2099,6 @@ impl FeedPanel {
         })
     }
 
-    /// Clicks the chip with `word`: a kind, a source, or `pinned`.
-    pub fn click_chip(&self, word: &str) {
-        let full = &self.feed.full;
-        let chip = full
-            .kinds
-            .iter()
-            .chain(&full.sources)
-            .find(|(known, _)| *known == word)
-            .map(|(_, chip)| chip)
-            .or_else(|| (word == "pinned").then_some(&full.pinned));
-        if let Some(chip) = chip {
-            chip.target.run();
-        }
-    }
-
     /// Clicks the dash in the corner of the full panel.
     pub fn click_dash(&self) {
         self.feed.full.dash_view.press();
@@ -2446,30 +2133,37 @@ impl FeedPanel {
             .is_some_and(|card| !card.detail.isHidden())
     }
 
-    /// Clicks the button `title` in the details of card `index`.
+    /// The texts in the details of card `index`, top to bottom. A part that
+    /// is no text, such as a button, shows as `<not text>`.
     #[must_use]
-    pub fn click_in_card(&self, index: usize, title: &str) -> bool {
-        let target = self.feed.cards.borrow().get(index).and_then(|card| {
-            card.buttons
-                .iter()
-                .find(|(known, _)| known.contains(title))
-                .map(|(_, target)| Retained::clone(target))
-        });
+    pub fn card_texts(&self, index: usize) -> Vec<String> {
+        self.feed.cards.borrow().get(index).map_or_default(|card| {
+            card.detail
+                .arrangedSubviews()
+                .into_iter()
+                .map(|part| {
+                    part.downcast::<NSTextField>().map_or_else(
+                        |_| "<not text>".to_owned(),
+                        |text| text.stringValue().to_string(),
+                    )
+                })
+                .collect()
+        })
+    }
+
+    /// Clicks the chevron of card `index`. Tells if there is such a card.
+    #[must_use]
+    pub fn click_chevron(&self, index: usize) -> bool {
+        let target = self
+            .feed
+            .cards
+            .borrow()
+            .get(index)
+            .map(|card| Retained::clone(&card.fold));
         target.is_some_and(|target| {
             target.run();
             true
         })
-    }
-
-    /// The text of the source turns of card `index`, if they show.
-    #[must_use]
-    pub fn source_text(&self, index: usize) -> Option<String> {
-        self.feed
-            .cards
-            .borrow()
-            .get(index)
-            .filter(|card| !card.turns.isHidden())
-            .map(|card| card.turns.stringValue().to_string())
     }
 
     /// Clicks the play button of card `index`. Tells if the card has one.

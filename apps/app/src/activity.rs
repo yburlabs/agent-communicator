@@ -17,9 +17,6 @@ use notes_feed_contract::{ActivitySink, Happening, SatelliteLook, Shed};
 /// The most happenings that the relay keeps before the feed exists.
 const EARLY_KEPT: usize = 8;
 
-/// What runs when the user starts to listen.
-pub(crate) type OnListening = Box<dyn Fn() + Send + Sync>;
-
 /// Forwards each happening to the feed's sink, after the feed is built.
 #[derive(Default)]
 pub(crate) struct Relay {
@@ -28,7 +25,6 @@ pub(crate) struct Relay {
     early: Mutex<Vec<Happening>>,
     heard: Mutex<Coalescer>,
     now_ms: Option<fn() -> i64>,
-    on_listening: Mutex<Option<OnListening>>,
 }
 
 impl std::fmt::Debug for Relay {
@@ -53,14 +49,6 @@ impl Relay {
         })
     }
 
-    /// Run `hook` each time the user starts to listen. It must not block.
-    pub(crate) fn on_listening(&self, hook: OnListening) {
-        *self
-            .on_listening
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(hook);
-    }
-
     /// From now on, each happening goes to `sink`.
     pub(crate) fn connect(&self, sink: Arc<dyn ActivitySink>) {
         let mut slot = self.sink.lock().unwrap_or_else(PoisonError::into_inner);
@@ -74,15 +62,6 @@ impl Relay {
 
 impl ActivitySink for Relay {
     fn tell(&self, happening: Happening) {
-        if happening == Happening::ListeningStarted {
-            let hook = self
-                .on_listening
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some(hook) = hook.as_ref() {
-                hook();
-            }
-        }
         if happening == Happening::Heard {
             let now = self.now_ms.map_or(0, |now| now());
             let open = self

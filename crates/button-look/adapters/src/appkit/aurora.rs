@@ -1,8 +1,7 @@
 //! The aurora: soft color blobs inside the glass circle, in 3 modes.
 //!
 //! Each blob is a radial gradient from its color to clear. The field
-//! layer turns, the swell layer inside it scales with the sound level, and
-//! the blobs inside that drift and breathe. A change of mode or look
+//! layer turns, and the blobs inside it drift and breathe. A change of mode or look
 //! springs every blob from where it is on screen, so nothing jumps.
 #![expect(
     unsafe_code,
@@ -19,13 +18,12 @@ use objc2_core_graphics::CGColor;
 use objc2_foundation::{NSArray, NSNumber, NSString, NSValue, ns_string};
 use objc2_quartz_core::{
     CAAnimation, CABasicAnimation, CAFrameRateRange, CAGradientLayer, CAKeyframeAnimation, CALayer,
-    CAMediaTiming, CAMediaTimingFunction, CASpringAnimation, CATransaction, CATransform3D,
-    CATransition, NSValueCATransform3DAdditions, kCAGradientLayerRadial,
-    kCAMediaTimingFunctionEaseInEaseOut, kCAMediaTimingFunctionEaseOut, kCATransitionFade,
+    CAMediaTiming, CASpringAnimation, CATransaction, CATransform3D, NSValueCATransform3DAdditions,
+    kCAGradientLayerRadial,
 };
 
 use super::render::ns_color;
-use super::style::{AuroraMotion, breath_scales, drift_offsets, swell_scale};
+use super::style::{AuroraMotion, breath_scales, drift_offsets};
 
 /// The key of the drift of a blob.
 const DRIFT_KEY: &str = "aurora-drift";
@@ -45,9 +43,6 @@ const BREATH_STEPS: u32 = 24;
 const PLACE_RESPONSE_S: f64 = 0.9;
 /// The bounce of that spring: a small one, as a liquid has.
 const PLACE_BOUNCE: f64 = 0.12;
-/// The time in which the swell follows a new sound level, in seconds. The
-/// level comes about 30 times a second, so this smooths the steps.
-const SWELL_SECONDS: f64 = 0.12;
 /// The highest frame rate of the idle drift. The idle motion is so slow
 /// that 15 frames a second look smooth, and the screen does less work.
 const IDLE_FRAME_RATE: f32 = 15.0;
@@ -63,22 +58,10 @@ pub(crate) enum Mode {
     Listening,
 }
 
-/// How a change moves the blobs.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Placement {
-    /// At once, as at launch.
-    Jump,
-    /// With a crossfade of `seconds`, for Reduce Motion.
-    Fade(f64),
-    /// With a soft spring from where each blob is on screen.
-    Spring,
-}
-
-/// The field, swell and blob layers.
+/// The field and blob layers.
 #[derive(Debug)]
 pub(crate) struct AuroraLayers {
     field: Retained<CALayer>,
-    swell: Retained<CALayer>,
     blobs: [Retained<CAGradientLayer>; AURORA_BLOBS],
 }
 
@@ -96,18 +79,6 @@ fn boxed(transform: CATransform3D) -> Retained<NSValue> {
     unsafe { NSValue::valueWithCATransform3D(transform) }
 }
 
-fn ease(out: bool) -> Retained<CAMediaTimingFunction> {
-    // SAFETY: the names are constants that Core Animation sets at load time.
-    let name = unsafe {
-        if out {
-            kCAMediaTimingFunctionEaseOut
-        } else {
-            kCAMediaTimingFunctionEaseInEaseOut
-        }
-    };
-    CAMediaTimingFunction::functionWithName(name)
-}
-
 /// Runs `body` with no implicit animations: only the explicit ones show.
 fn quietly(body: impl FnOnce()) {
     CATransaction::begin();
@@ -120,16 +91,6 @@ fn quietly(body: impl FnOnce()) {
 fn shown(layer: &CALayer) -> Option<Retained<CALayer>> {
     // SAFETY: the presentation layer is a read-only copy of what is on screen.
     unsafe { layer.presentationLayer() }
-}
-
-/// Animates `key_path` from `from` to its model value, under `key`.
-fn ease_from(layer: &CALayer, key_path: &NSString, from: &AnyObject, seconds: f64, key: &str) {
-    let animation = CABasicAnimation::animationWithKeyPath(Some(key_path));
-    animation.setDuration(seconds);
-    animation.setTimingFunction(Some(&ease(true)));
-    // SAFETY: each caller gives a value of the type that its key path takes.
-    unsafe { animation.setFromValue(Some(from)) };
-    layer.addAnimation_forKey(&animation, Some(&NSString::from_str(key)));
 }
 
 /// Springs `key_path` from `from` to its model value.
@@ -180,9 +141,6 @@ impl AuroraLayers {
         let frame = CGRect::new(CGPoint::ZERO, size);
         let field = CALayer::new();
         field.setFrame(frame);
-        let swell = CALayer::new();
-        swell.setFrame(frame);
-        field.addSublayer(&swell);
         let blobs = core::array::from_fn(|_| {
             let blob = CAGradientLayer::new();
             // SAFETY: the type is a constant that Core Animation sets at load time.
@@ -192,14 +150,10 @@ impl AuroraLayers {
             // A slow fall-off in the middle makes the edge soft, as a blur does.
             let locations = [0.0, 0.45, 1.0].map(NSNumber::new_f64);
             blob.setLocations(Some(&NSArray::from_retained_slice(&locations)));
-            swell.addSublayer(&blob);
+            field.addSublayer(&blob);
             blob
         });
-        Self {
-            field,
-            swell,
-            blobs,
-        }
+        Self { field, blobs }
     }
 
     /// The layer that holds the whole aurora.
@@ -253,7 +207,7 @@ impl AuroraLayers {
 
     /// Stops the flow of the last mode and moves each blob to its place
     /// for `mode`: its rest place, or near the center while listening.
-    pub(crate) fn place(&self, aurora: &Aurora, mode: Mode, placement: Placement) {
+    pub(crate) fn place(&self, aurora: &Aurora, mode: Mode) {
         let radius = self.field.bounds().size.width / 2.0;
         let turned = shown(&self.field).map_or_else(|| self.field.transform(), |s| s.transform());
         let on_screen: Vec<(CGRect, CGPoint, CATransform3D)> = self
@@ -266,14 +220,6 @@ impl AuroraLayers {
                 )
             })
             .collect();
-        if let Placement::Fade(seconds) = placement {
-            let fade = CATransition::animation();
-            // SAFETY: kCATransitionFade is a constant that Core Animation sets at load time.
-            fade.setType(unsafe { kCATransitionFade });
-            fade.setDuration(seconds);
-            self.field
-                .addAnimation_forKey(&fade, Some(ns_string!("aurora-crossfade")));
-        }
         let gather = if mode == Mode::Listening {
             aurora.gather
         } else {
@@ -294,11 +240,9 @@ impl AuroraLayers {
                     (blob.center.1 * gather).mul_add(radius, radius),
                 ));
                 layer.setTransform(CATransform3D::new_scale(1.0, 1.0, 1.0));
-                if placement == Placement::Spring {
-                    spring_from(layer, ns_string!("bounds"), &NSValue::new(bounds));
-                    spring_from(layer, ns_string!("position"), &NSValue::new(position));
-                    spring_from(layer, ns_string!("transform"), &boxed(transform));
-                }
+                spring_from(layer, ns_string!("bounds"), &NSValue::new(bounds));
+                spring_from(layer, ns_string!("position"), &NSValue::new(position));
+                spring_from(layer, ns_string!("transform"), &boxed(transform));
             }
         });
     }
@@ -362,33 +306,6 @@ impl AuroraLayers {
             layer.removeAnimationForKey(&NSString::from_str(DRIFT_KEY));
             layer.removeAnimationForKey(&NSString::from_str(BREATH_KEY));
         }
-    }
-
-    /// Swells the field to the scale of the sound `level`, 0 to 1. It
-    /// eases from the scale on screen, or jumps with `smooth` false.
-    pub(crate) fn swell(&self, level: f32, smooth: bool) {
-        let to = swell_scale(f64::from(level));
-        let from = shown(&self.swell).map_or_else(|| self.swell.transform(), |s| s.transform());
-        quietly(|| {
-            self.swell
-                .setTransform(CATransform3D::new_scale(to, to, 1.0));
-            if smooth {
-                ease_from(
-                    &self.swell,
-                    ns_string!("transform"),
-                    &boxed(from),
-                    SWELL_SECONDS,
-                    "aurora-swell",
-                );
-            } else {
-                self.swell.removeAnimationForKey(ns_string!("aurora-swell"));
-            }
-        });
-    }
-
-    /// Gives the scale that the swell goes to.
-    pub(crate) fn swell_target(&self) -> f64 {
-        self.swell.transform().m11
     }
 
     /// Counts the drift, breath and turn animations that run now.

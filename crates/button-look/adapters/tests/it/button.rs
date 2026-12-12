@@ -30,10 +30,6 @@ fn look_trials() -> Vec<Trial> {
             click_listens_with_the_next_look,
         ),
         trial(
-            "button::level_swells_only_while_listening",
-            level_swells_only_while_listening,
-        ),
-        trial(
             "button::the_figure_throbs_as_it_sheds",
             the_figure_throbs_as_it_sheds,
         ),
@@ -65,10 +61,6 @@ fn menu_trials() -> Vec<Trial> {
         trial(
             "button::notes_item_shows_status_and_asks_before_it_turns_on",
             notes_item_shows_status_and_asks_before_it_turns_on,
-        ),
-        trial(
-            "button::reduce_motion_only_crossfades",
-            reduce_motion_only_crossfades,
         ),
         trial(
             "button::drag_moves_the_panel_and_is_no_click",
@@ -113,7 +105,6 @@ fn button() -> Result<FloatingButton, String> {
     objc2_app_kit::NSApplication::sharedApplication(mtm);
     let button = FloatingButton::new(mtm, Box::new(TestLooks::default()));
     button.hide_from_user();
-    button.set_reduce_motion(Some(false));
     Ok(button)
 }
 
@@ -143,20 +134,6 @@ fn the_figure_throbs_as_it_sheds() -> Result<(), String> {
     check(
         button.figure_throbs() == 1,
         "the beat stops, and the one throb plays out",
-    )?;
-    let still = self::button()?;
-    still.set_reduce_motion(Some(true));
-    let still_throb = still.throb_hook();
-    still_throb(Throb::Repeat {
-        begin: 0.0,
-        every: 1.8,
-        rise: 0.2,
-        fall: 0.4,
-        strength: 0.5,
-    });
-    check(
-        still.figure_throbs() == 0,
-        "under Reduce Motion the figure holds still",
     )
 }
 
@@ -305,32 +282,6 @@ fn click_listens_with_the_next_look() -> Result<(), String> {
     )
 }
 
-fn level_swells_only_while_listening() -> Result<(), String> {
-    let button = button()?;
-    button.set_level(1.0);
-    check(
-        same(button.aurora_swell(), 1.0),
-        "a level outside listening does nothing",
-    )?;
-    click(&button);
-    button.set_level(1.0);
-    check(
-        button.aurora_swell() > 1.2 && button.figure_swell() > 1.2,
-        "a loud level swells the listening aurora and figure",
-    )?;
-    button.set_level(0.0);
-    check(
-        same(button.aurora_swell(), 1.0) && same(button.figure_swell(), 1.0),
-        "silence brings them back",
-    )?;
-    button.set_level(0.8);
-    click(&button);
-    check(
-        same(button.aurora_swell(), 1.0) && same(button.figure_swell(), 1.0),
-        "the end of listening brings the size back",
-    )
-}
-
 fn listening_hook_hears_each_click() -> Result<(), String> {
     let button = button()?;
     let heard = std::rc::Rc::new(core::cell::RefCell::new(Vec::new()));
@@ -342,36 +293,6 @@ fn listening_hook_hears_each_click() -> Result<(), String> {
         *heard.borrow() == [true, false, true],
         &format!("the hook hears on, off, on: {:?}", heard.borrow()),
     )
-}
-
-fn reduce_motion_only_crossfades() -> Result<(), String> {
-    let button = button()?;
-    button.set_reduce_motion(Some(true));
-    button.set_hovered(true);
-    check(button.is_glass_regular(), "the hover look still shows")?;
-    check(button.running_loops() == 0, "Reduce Motion runs no loops")?;
-    check(
-        button.aurora_flows() == 0 && button.figure_flows() == 0,
-        "Reduce Motion keeps the aurora and the figure still",
-    )?;
-    check(button.has_figure(), "Reduce Motion still draws the figure")?;
-    click(&button);
-    check(
-        button.burst_particles() == 0,
-        "Reduce Motion fires no burst",
-    )?;
-    check(
-        button.is_listening() && button.aurora_flows() == 0 && button.figure_flows() == 0,
-        "Reduce Motion listens with a still aurora and figure",
-    )?;
-    button.set_level(1.0);
-    check(
-        same(button.aurora_swell(), 1.0) && same(button.figure_swell(), 1.0),
-        "Reduce Motion does not pulse with the level",
-    )?;
-    click(&button);
-    button.set_hovered(false);
-    check(!button.is_glass_regular(), "the rest look comes back")
 }
 
 fn drag_moves_the_panel_and_is_no_click() -> Result<(), String> {
@@ -434,13 +355,6 @@ fn hover_melts_into_another_family() -> Result<(), String> {
     check(
         button.figure_steps() == 2 && button.figure_name() != first,
         "the next hover melts on",
-    )?;
-    button.set_hovered(false);
-    button.set_reduce_motion(Some(true));
-    button.set_hovered(true);
-    check(
-        button.figure_steps() == 2,
-        "Reduce Motion keeps the figure still on hover",
     )
 }
 
@@ -460,11 +374,6 @@ fn a_click_freezes_the_figure() -> Result<(), String> {
     check(
         button.figure_steps() == steps && button.figure_flows() == 3,
         "listening holds the shape: only the comet and the turn run",
-    )?;
-    button.set_level(1.0);
-    check(
-        button.figure_swell() > 1.2,
-        "the frozen figure swells with the level",
     )?;
     click(&button);
     button.set_hovered(false);
@@ -704,7 +613,6 @@ fn no_other_copy_to_bring_forward() -> Result<(), String> {
 /// no loop runs.
 fn closing_the_menu_rechecks_the_hover() -> Result<(), String> {
     let button = button()?;
-    button.set_reduce_motion(Some(false));
     button.set_hovered(true);
     check(button.running_loops() > 0, "loops run while hovered")?;
     button.close_menu();

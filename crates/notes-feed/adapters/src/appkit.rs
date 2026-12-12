@@ -5,7 +5,6 @@
 mod art;
 mod card;
 mod draw;
-mod hotkey;
 mod packet;
 mod panel;
 mod ring;
@@ -15,7 +14,6 @@ mod snapshot;
 mod views;
 mod widgets;
 
-pub use hotkey::{SHORTCUT_KEY, SHORTCUT_TEXT, register_shortcut};
 pub use notes_feed::Stage;
 pub use panel::{FeedPanel, FeedParts, KeyCommand};
 pub use snapshot::{snapshot_feed, snapshot_satellite};

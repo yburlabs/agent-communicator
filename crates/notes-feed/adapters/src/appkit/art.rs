@@ -14,8 +14,6 @@
 //!   step. The render server runs them; the app runs no timer.
 //! - Every value comes from a curve of `notes_feed` core, so a snapshot
 //!   draws any frame as still values.
-//! - Under Reduce Motion nothing moves: no beat, no turn, no packet and no
-//!   throb. A signal is a short tint of the mark.
 #![expect(
     unsafe_code,
     reason = "CA values, the completion block and the presentation clock are bound as unsafe"
@@ -171,11 +169,10 @@ pub(crate) struct SatelliteArt {
     button: Cell<NSRect>,
     look: RefCell<SatelliteLook>,
     mood: Cell<Mood>,
-    still: Cell<bool>,
     side: Cell<f64>,
     /// The way of a packet, in the arm's space.
     flight: Cell<Flight>,
-    /// The satellite shows, so the beat runs unless it is still.
+    /// The satellite shows, so the beat runs.
     beating: Cell<bool>,
     /// The one-shot motions that still play.
     motions: Rc<Cell<usize>>,
@@ -247,7 +244,6 @@ impl SatelliteArt {
             button: Cell::new(NSRect::ZERO),
             look: RefCell::new(SatelliteLook::default()),
             mood: Cell::new(Mood::Calm),
-            still: Cell::new(false),
             side: Cell::new(orb.bounds().size.width),
             flight: Cell::new(Flight::default()),
             beating: Cell::new(false),
@@ -313,8 +309,8 @@ impl SatelliteArt {
     }
 
     /// Shapes the orb's edge from the look's frames for the orb's size now,
-    /// and lets it wobble in step with the button, unless it is still. With
-    /// no frames, the orb stays a circle.
+    /// and lets it wobble in step with the button. With no frames, the orb
+    /// stays a circle.
     fn shape_edge(&self) {
         let side = self.side.get();
         let look = self.look.borrow();
@@ -344,7 +340,7 @@ impl SatelliteArt {
             self.edge.setPath(paths.first().map(|path| &***path));
             self.edge.removeAnimationForKey(&key);
         });
-        if self.still.get() || paths.len() < 2 {
+        if paths.len() < 2 {
             return;
         }
         let values: Vec<_> = paths.iter().map(|path| path_object(path)).collect();
@@ -452,7 +448,7 @@ impl SatelliteArt {
     fn rest(&self) {
         let line = self.look.borrow().line;
         let trouble = !self.dot.isHidden();
-        let colors = self.tint_colors(if self.still.get() { 1.0 } else { breath(0.0) });
+        let colors = self.tint_colors(breath(0.0));
         self.beat_packet.clear();
         quietly(|| {
             self.ring.setPath(None);
@@ -542,9 +538,6 @@ impl SatelliteArt {
     /// Turns the arm once in [`ORBIT_SECONDS`], again and again, with the
     /// orb. Call it in the transaction that starts the orbit.
     pub(crate) fn turn(&self) {
-        if self.still.get() {
-            return;
-        }
         let spin = CABasicAnimation::animationWithKeyPath(Some(ns_string!("transform.rotation.z")));
         // SAFETY: a rotation takes a number, in radians.
         unsafe {
@@ -562,9 +555,6 @@ impl SatelliteArt {
     /// in `seconds`, again and again, with an orb that bounces off a screen
     /// edge. Call it in the transaction that starts the orb's swing.
     pub(crate) fn swing(&self, turns: &[f64], seconds: f64) {
-        if self.still.get() {
-            return;
-        }
         let values: Vec<_> = turns.iter().map(|&turn| number(turn)).collect();
         let swing = keyframes(ns_string!("transform.rotation.z"), &values, seconds);
         swing.setRepeatCount(f32::INFINITY);
@@ -579,17 +569,13 @@ impl SatelliteArt {
             .removeAnimationForKey(&NSString::from_str(TURN_KEY));
     }
 
-    /// Sets the tempo. `still` holds everything: Reduce Motion.
-    pub(crate) fn set_mood(&self, mood: Mood, still: bool) {
-        let was_still = self.still.replace(still);
-        if self.mood.replace(mood) == mood && was_still == still {
+    /// Sets the tempo.
+    pub(crate) fn set_mood(&self, mood: Mood) {
+        if self.mood.replace(mood) == mood {
             return;
         }
         self.rest();
         self.restart();
-        if was_still != still {
-            self.shape_edge();
-        }
     }
 
     pub(crate) const fn mood(&self) -> Mood {
@@ -644,7 +630,7 @@ impl SatelliteArt {
     /// time, so all of them stay in step.
     fn restart(&self) {
         self.remove_beat();
-        if !self.beating.get() || self.still.get() {
+        if !self.beating.get() {
             return;
         }
         let seconds = self.beat_length();
@@ -764,18 +750,10 @@ impl SatelliteArt {
 
     /// The figure sheds one pulse of `emit`, in the color of a note if one
     /// is given: the figure throbs, the packet flies, and it enters the
-    /// orb. Under Reduce Motion only the mark takes the color for a moment.
+    /// orb.
     pub(crate) fn shed(&self, emit: Emit, note: Option<&NSColor>) {
         let hues = self.hues(note.map(parts));
         let seconds = emit.seconds(self.beat_length());
-        if self.still.get() {
-            if emit != Emit::Heard {
-                let poses = samples(STEPS, |p| landing_of(emit, p));
-                let alphas: Vec<f64> = poses.iter().map(|&(_, _, glow)| glow / 0.7).collect();
-                self.flash(hues.to, &alphas, seconds);
-            }
-            return;
-        }
         let begin = self.now();
         let cached = self.cached(emit, note.map(parts), hues, seconds);
         let packet = Packets::new(self.arm.bounds());

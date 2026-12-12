@@ -141,17 +141,6 @@ pub(crate) fn morph_steps(reach: f64, steps: u32) -> Vec<f64> {
         .collect()
 }
 
-/// The scale of the aurora and the figure for a sound level, 0 to 1. The power below 1
-/// lifts quiet speech, so the field answers a normal voice.
-pub(crate) fn swell_scale(level: f64) -> f64 {
-    let level = if level.is_finite() {
-        level.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    0.3f64.mul_add(level.powf(0.6), 1.0)
-}
-
 /// The particle burst of one click: a count, a life in seconds and a reach
 /// in points. The serial varies it, so bursts differ from click to click.
 pub(crate) fn burst_shape(serial: u64) -> (u32, f64, f64) {
@@ -166,7 +155,7 @@ mod tests {
 
     use super::{
         AuroraMotion, FigureMotion, breath_scales, burst_shape, drift_offsets, gradient_points,
-        morph_steps, swell_scale,
+        morph_steps,
     };
 
     fn close(a: f64, b: f64) -> bool {
@@ -249,24 +238,6 @@ mod tests {
         assert!(
             scales.iter().all(|s| (0.9 - 1e-9..=1.1 + 1e-9).contains(s)),
             "a breath stays within 1 ± breath"
-        );
-    }
-
-    #[test]
-    fn the_swell_follows_the_level() {
-        assert!(close(swell_scale(0.0), 1.0), "silence keeps the size");
-        assert!(
-            close(swell_scale(1.0), 1.3),
-            "the loudest level grows by 30 %"
-        );
-        assert!(close(swell_scale(7.0), 1.3), "a level above 1 counts as 1");
-        assert!(
-            close(swell_scale(f64::NAN), 1.0),
-            "a broken level counts as silence"
-        );
-        assert!(
-            swell_scale(0.2) > swell_scale(0.1),
-            "a louder voice swells more"
         );
     }
 

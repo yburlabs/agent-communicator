@@ -164,16 +164,8 @@ pub fn run_with(args: &[String], ledgers: &dyn Ledgers) -> ExitCode {
 fn open_computer(
     data_dir: Option<&Path>,
     features: &Arc<dyn Features>,
-    relay: &activity::Relay,
-    switch: Option<Arc<speech_out_adapters::EngineSwitch>>,
 ) -> Option<appkit::ChoiceMenu> {
-    let computer = data_dir.and_then(|dir| computer::for_bundle(dir, features));
-    warm_on_listening(
-        relay,
-        switch,
-        computer.as_ref().map(|c| Arc::clone(&c.warm)),
-    );
-    computer.map(|c| c.menu)
+    data_dir.and_then(|dir| computer::for_bundle(dir, features))
 }
 
 /// The dev app logs what the speaker says.
@@ -193,25 +185,6 @@ fn hand_over(app_id: &str) {
     looks::log(&format!(
         "another copy runs, so this one ends (brought forward: {found})"
     ));
-}
-
-/// A downloaded voice and Dexter need seconds to load: both load while the user speaks.
-fn warm_on_listening(
-    relay: &activity::Relay,
-    switch: Option<Arc<speech_out_adapters::EngineSwitch>>,
-    dexter: Option<Arc<dyn Fn() + Send + Sync>>,
-) {
-    if switch.is_none() && dexter.is_none() {
-        return;
-    }
-    relay.on_listening(Box::new(move || {
-        if let Some(switch) = &switch {
-            switch.warm();
-        }
-        if let Some(warm) = &dexter {
-            warm();
-        }
-    }));
 }
 
 /// Shows the button until the user quits. If another copy holds the
@@ -238,12 +211,7 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
     });
     // The voice input and the note taker tell the satellite what they do.
     let relay = activity::Relay::new();
-    let computer_menu = open_computer(
-        data_dir.as_ref().ok().map(PathBuf::as_path),
-        &features,
-        &relay,
-        switch.clone(),
-    );
+    let computer_menu = open_computer(data_dir.as_ref().ok().map(PathBuf::as_path), &features);
     let voice = open_voice(&app_id, &echo, &relay);
     let notes = open_notes(&app_id, &relay);
     let voice_choice = switch.zip(speaker.clone()).map(|(switch, speaker)| {
@@ -283,7 +251,6 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         if let Some(notes) = &notes {
             button.add_notes_menu(notes_agent::menu(notes));
         }
-        // Added last, so «Лента заметок» is the first item of the menu.
         if let Ok(data_dir) = &data_dir {
             feed::wire(button, data_dir, notes, speaker, &relay);
         }
@@ -291,7 +258,7 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
     appkit::run_with_setup(Box::new(LedgerLooks::new(ledger)), trace, setup).map(|()| Vec::new())
 }
 
-/// Connects the button to voice input: the click, the level and the Bluetooth item.
+/// Connects the button to voice input: the click and the Bluetooth item.
 fn wire_voice(button: &appkit::FloatingButton, voice: VoiceParts) {
     let again = Arc::clone(&voice.voice);
     button.add_choice_menu(asr::menu(&voice.asr, Arc::new(move || again.restart())));
@@ -303,8 +270,6 @@ fn wire_voice(button: &appkit::FloatingButton, voice: VoiceParts) {
             starter.stop();
         }
     }));
-    let level = Arc::clone(&voice.voice);
-    button.set_level_source(Box::new(move || level.take_level()));
     let flag = Arc::clone(&voice.bluetooth);
     let file = voice.bluetooth_file;
     button.add_toggle_menu(appkit::ToggleMenu {

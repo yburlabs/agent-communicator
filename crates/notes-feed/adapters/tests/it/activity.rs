@@ -36,10 +36,6 @@ pub(crate) fn trials() -> Vec<Trial> {
             a_failure_shows_a_dot_until_a_batch_lands,
         ),
         trial(
-            "reduce_motion_keeps_the_satellite_still",
-            reduce_motion_keeps_the_satellite_still,
-        ),
-        trial(
             "hover_while_listening_lets_the_pointer_catch_the_orb",
             hover_while_listening_lets_the_pointer_catch_the_orb,
         ),
@@ -91,7 +87,7 @@ fn look() -> SatelliteLook {
     }
 }
 
-fn panel(reduce: bool) -> Result<FeedPanel, String> {
+fn panel() -> Result<FeedPanel, String> {
     let panel = FeedPanel::new(
         main_thread()?,
         FeedParts {
@@ -103,7 +99,6 @@ fn panel(reduce: bool) -> Result<FeedPanel, String> {
     );
     panel.set_invisible();
     panel.set_now(NOW);
-    panel.set_reduce_motion(Some(reduce));
     // A fixed screen, so the places are the same with no window server.
     panel.set_screen(NSRect::new(
         NSPoint::new(0.0, 0.0),
@@ -121,7 +116,7 @@ fn tell(panel: &FeedPanel, happening: &Happening) -> Change {
 }
 
 fn listening_shows_the_satellite_and_stopping_hides_it() -> Result<(), String> {
-    let panel = panel(false)?;
+    let panel = panel()?;
     check(!panel.satellite_shows(), "the satellite starts hidden")?;
     let change = tell(&panel, &Happening::ListeningStarted);
     check(change.scene.held, "listening holds the satellite")?;
@@ -170,7 +165,7 @@ fn same(a: f64, b: f64) -> bool {
 }
 
 fn the_figure_sheds_each_pulse_in_step() -> Result<(), String> {
-    let panel = panel(false)?;
+    let panel = panel()?;
     let kept = sheds(&panel);
     tell(&panel, &Happening::ListeningStarted);
     let beat = kept.borrow().last().copied();
@@ -217,7 +212,7 @@ fn the_figure_sheds_each_pulse_in_step() -> Result<(), String> {
 }
 
 fn the_beat_quickens_lands_and_settles() -> Result<(), String> {
-    let panel = panel(false)?;
+    let panel = panel()?;
     tell(&panel, &Happening::ListeningStarted);
     check(panel.satellite_mood() == Mood::Calm, "it starts calm")?;
     tell(&panel, &Happening::BatchSent);
@@ -259,7 +254,7 @@ fn the_beat_quickens_lands_and_settles() -> Result<(), String> {
 }
 
 fn a_failure_shows_a_dot_until_a_batch_lands() -> Result<(), String> {
-    let panel = panel(false)?;
+    let panel = panel()?;
     tell(&panel, &Happening::ListeningStarted);
     tell(&panel, &Happening::BatchSent);
     tell(&panel, &Happening::BatchFailed);
@@ -284,34 +279,8 @@ fn a_failure_shows_a_dot_until_a_batch_lands() -> Result<(), String> {
     )
 }
 
-fn reduce_motion_keeps_the_satellite_still() -> Result<(), String> {
-    let panel = panel(true)?;
-    tell(&panel, &Happening::ListeningStarted);
-    check(
-        panel.satellite_shows() && !panel.is_orbiting() && panel.satellite_beat().is_none(),
-        "a still satellite neither circles nor beats",
-    )?;
-    tell(&panel, &Happening::BatchSent);
-    check(
-        panel.satellite_mood() == Mood::Busy && panel.satellite_beat().is_none(),
-        "busy, with no motion",
-    )?;
-    tell(&panel, &Happening::Committed);
-    check(panel.motions() == 0, "no pulse flies")?;
-    tell(&panel, &Happening::Heard);
-    check(panel.motions() == 0, "no faint pulse either")?;
-    tell(&panel, &Happening::BatchWrote { notes: Vec::new() });
-    check(panel.motions() == 0, "a bloom is only a tint")?;
-    let kept = sheds(&panel);
-    tell(&panel, &Happening::Committed);
-    check(
-        kept.borrow().iter().all(|shed| matches!(shed, Shed::Stop)),
-        &format!("the figure never throbs: {:?}", kept.borrow()),
-    )
-}
-
 fn hover_while_listening_lets_the_pointer_catch_the_orb() -> Result<(), String> {
-    let panel = panel(false)?;
+    let panel = panel()?;
     tell(&panel, &Happening::ListeningStarted);
     panel.button_hover(true, button());
     check(
@@ -354,7 +323,7 @@ fn near(a: (f64, f64), b: (f64, f64)) -> bool {
 }
 
 fn the_satellite_follows_a_moving_button() -> Result<(), String> {
-    let panel = panel(false)?;
+    let panel = panel()?;
     panel.button_hover(true, button());
     check(panel.is_orbiting(), "the orb circles the button")?;
     let before = offset(&panel, button());
@@ -376,14 +345,15 @@ fn the_satellite_follows_a_moving_button() -> Result<(), String> {
         ),
     )?;
     panel.collapse();
-    // Under Reduce Motion the satellite rests, so it parks again.
-    let still = self::panel(true)?;
-    still.button_moved(moved);
-    tell(&still, &Happening::ListeningStarted);
-    let parked = offset(&still, moved);
+    // Off the button the orb rests, so it parks again.
+    let resting = self::panel()?;
+    resting.button_moved(moved);
+    resting.button_hover(true, moved);
+    resting.button_hover(false, moved);
+    let parked = offset(&resting, moved);
     let left = NSRect::new(NSPoint::new(20.0, 420.0), button().size);
-    still.button_moved(left);
-    let at_left = offset(&still, left);
+    resting.button_moved(left);
+    let at_left = offset(&resting, left);
     check(
         at_left.0 > 0.0 && parked.0 < 0.0,
         &format!("at the left edge the orb parks on the right: {parked:?} then {at_left:?}"),
@@ -391,8 +361,10 @@ fn the_satellite_follows_a_moving_button() -> Result<(), String> {
 }
 
 fn the_full_feed_follows_a_moving_button() -> Result<(), String> {
-    let panel = panel(false)?;
-    panel.open();
+    let panel = panel()?;
+    panel.button_hover(true, button());
+    panel.button_hover(false, button());
+    panel.click_orb();
     let before = panel.placed_frame();
     check(
         before.origin.x > 0.0 && before.origin.y > 0.0,
@@ -409,7 +381,7 @@ fn the_full_feed_follows_a_moving_button() -> Result<(), String> {
 }
 
 fn the_sink_brings_happenings_to_the_main_thread() -> Result<(), String> {
-    let panel = panel(false)?;
+    let panel = panel()?;
     let heard = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&heard);
     let sink = panel.sink(Box::new(move |happening, change| {

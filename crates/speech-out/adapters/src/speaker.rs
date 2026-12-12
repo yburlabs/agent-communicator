@@ -621,14 +621,10 @@ impl ProcessSpeaker {
             .map_err(|_e| SpeechError::Failed("the speaker is closed".to_owned()))
     }
 
-    /// Start the worker and load `voice` for `language` now, without a speech.
-    /// The worker still ends after the idle time.
-    pub fn warm(&self, voice: &str, language: &str) {
-        self.warm_then(voice, language, None);
-    }
-
-    /// As [`Self::warm`], and `done` runs when the worker holds the voice
-    /// (`true`), or when it cannot load it (`false`). It runs on another thread.
+    /// Start the worker and load `voice` for `language` now, without a
+    /// speech. `done` runs when the worker holds the voice (`true`), or when
+    /// it cannot load it (`false`). It runs on another thread. The worker
+    /// still ends after the idle time.
     pub fn warm_then(&self, voice: &str, language: &str, done: Option<Done>) {
         let wanted = language_base(language);
         if voice_for(&self.voices, &wanted).is_none() {

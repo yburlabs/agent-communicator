@@ -65,8 +65,6 @@ pub fn self_test(source: Box<dyn LookSource>, seen: bool) -> Result<Report, Stri
     if !seen {
         button.hide_from_user();
     }
-    // Test the full motion, whatever the system setting.
-    button.set_reduce_motion(Some(false));
     button.show();
     let mut report = Report {
         passed: true,

@@ -5,7 +5,7 @@
 //!
 //! It turns feed notes into what the panel shows: day groups with their
 //! headings, the label, symbol and tint of each kind, the source labels,
-//! the times, the text to copy and the empty states. All texts are
+//! the times and the empty states. All texts are
 //! Russian, as the rest of the app.
 
 // A pure crate never needs unsafe code, so no #[expect] can let it in.
@@ -26,12 +26,12 @@ pub use activity::{
     settle, tail, throb,
 };
 pub use mark::{FEED_MARK, Mark};
-pub use orbit::{ORBIT_SECONDS, Orbit, badge, bounce, on_orb};
+pub use orbit::{ORBIT_SECONDS, Orbit, bounce, on_orb};
 pub use place::{GAP, Rect, place};
 pub use reveal::{DWELL_SECONDS, Event, GRACE_SECONDS, PANEL_MARGIN, Reveal, Stage, Step};
 pub use store::NotesFeed;
 
-use notes_feed_contract::{Day, FeedNote, Filter, Turn};
+use notes_feed_contract::{Day, FeedNote, Filter};
 
 /// A system tint. The panel draws each one with the matching system color,
 /// which follows light and dark mode and Increase Contrast.
@@ -66,52 +66,42 @@ pub enum Tint {
 pub struct KindStyle {
     /// The word of the kind in the `voice-notes` contract.
     pub word: &'static str,
-    /// The label on the chip and the card, in Russian.
+    /// The label on the card, in Russian.
     pub label: &'static str,
     /// The SF Symbol of the card.
     pub symbol: &'static str,
-    /// The tint of the symbol and the chip.
+    /// The tint of the symbol.
     pub tint: Tint,
-    /// True if the user can mark a note of this kind as done.
-    pub can_be_done: bool,
 }
 
-/// Every kind of the `voice-notes` contract, in chip order.
+/// Every kind of the `voice-notes` contract.
 pub const KINDS: [KindStyle; 10] = [
-    style("task", "Задача", "checkmark.circle", Tint::Orange, true),
-    style("idea", "Идея", "lightbulb", Tint::Yellow, false),
-    style("insight", "Инсайт", "sparkles", Tint::Purple, false),
-    style("decision", "Решение", "signpost.right", Tint::Green, false),
-    style(
-        "question",
-        "Вопрос",
-        "questionmark.bubble",
-        Tint::Pink,
-        true,
-    ),
-    style("fact", "Факт", "text.book.closed", Tint::Blue, false),
-    style("person", "Человек", "person", Tint::Teal, false),
-    style("event", "Событие", "calendar", Tint::Red, false),
-    style("quote", "Цитата", "quote.opening", Tint::Indigo, false),
-    style("resource", "Ресурс", "link", Tint::Mint, false),
+    style("task", "Задача", "checkmark.circle", Tint::Orange),
+    style("idea", "Идея", "lightbulb", Tint::Yellow),
+    style("insight", "Инсайт", "sparkles", Tint::Purple),
+    style("decision", "Решение", "signpost.right", Tint::Green),
+    style("question", "Вопрос", "questionmark.bubble", Tint::Pink),
+    style("fact", "Факт", "text.book.closed", Tint::Blue),
+    style("person", "Человек", "person", Tint::Teal),
+    style("event", "Событие", "calendar", Tint::Red),
+    style("quote", "Цитата", "quote.opening", Tint::Indigo),
+    style("resource", "Ресурс", "link", Tint::Mint),
 ];
 
 /// The style of a kind that the feed does not know.
-const OTHER_KIND: KindStyle = style("note", "Заметка", "note.text", Tint::Gray, false);
+const OTHER_KIND: KindStyle = style("note", "Заметка", "note.text", Tint::Gray);
 
 const fn style(
     word: &'static str,
     label: &'static str,
     symbol: &'static str,
     tint: Tint,
-    can_be_done: bool,
 ) -> KindStyle {
     KindStyle {
         word,
         label,
         symbol,
         tint,
-        can_be_done,
     }
 }
 
@@ -137,17 +127,12 @@ pub struct SourceStyle {
     pub symbol: &'static str,
 }
 
-/// The source kinds that have a filter chip, in chip order.
-pub const SOURCE_CHIPS: [SourceStyle; 4] = [
+/// Every source kind, the last one for any word the feed does not know.
+const SOURCES: [SourceStyle; 6] = [
     source("self", "Я", "person.wave.2"),
     source("call", "Звонок", "phone"),
     source("video", "Видео", "play.rectangle"),
     source("music", "Музыка", "music.note"),
-];
-
-/// The source kinds with no chip, the last one for any word the feed does
-/// not know.
-const OTHER_SOURCES: [SourceStyle; 2] = [
     source("podcast", "Подкаст", "mic"),
     source("other", "Другое", "waveform"),
 ];
@@ -164,12 +149,12 @@ const fn source(word: &'static str, label: &'static str, symbol: &'static str) -
 /// shows as «Другое».
 #[must_use]
 pub fn source_style(word: &str) -> SourceStyle {
-    SOURCE_CHIPS
+    let other = source("other", "Другое", "waveform");
+    SOURCES
         .iter()
-        .chain(&OTHER_SOURCES)
         .copied()
         .find(|source| source.word == word)
-        .unwrap_or(OTHER_SOURCES[1])
+        .unwrap_or(other)
 }
 
 /// Milliseconds in a day.
@@ -288,55 +273,6 @@ pub fn source_line(note: &FeedNote, offset_s: i32) -> String {
         )
 }
 
-/// The text that «Копировать» puts on the clipboard: the title, the
-/// summary and the body, with the tags at the end.
-#[must_use]
-pub fn copy_text(note: &FeedNote) -> String {
-    let mut parts = vec![note.title.trim().to_owned()];
-    for text in [&note.summary, &note.body] {
-        let text = text.trim();
-        if !text.is_empty() && !parts.iter().any(|part| part == text) {
-            parts.push(text.to_owned());
-        }
-    }
-    if !note.tags.is_empty() {
-        let tags: Vec<String> = note.tags.iter().map(|tag| format!("#{tag}")).collect();
-        parts.push(tags.join(" "));
-    }
-    parts.join("\n\n")
-}
-
-/// One line of «Источник»: the time, who spoke and what.
-///
-/// Such as «14:05 Я: купить молоко». A turn of the user's microphone is «Я»;
-/// a turn of an app channel takes the note's `app` name, or «Звук» without one.
-#[must_use]
-pub fn turn_line(turn: &Turn, app: Option<&str>, offset_s: i32) -> String {
-    let speaker = if turn.channel.starts_with("input:") {
-        "Я"
-    } else {
-        app.filter(|name| !name.is_empty()).unwrap_or("Звук")
-    };
-    format!(
-        "{} {speaker}: {}",
-        time_label(turn.at_ms, offset_s),
-        turn.text.trim()
-    )
-}
-
-/// The Russian word for the relation of a link, such as «подтверждает»
-/// for `supports`. An unknown relation shows as «связано».
-#[must_use]
-pub fn relation_label(word: &str) -> &'static str {
-    match word {
-        "extends" => "развивает",
-        "supports" => "подтверждает",
-        "contradicts" => "противоречит",
-        "duplicates" => "повторяет",
-        _ => "связано",
-    }
-}
-
 /// The text that the play button reads aloud: the title, then the body,
 /// or the summary if the body is empty. The title gets an end mark, so
 /// the voice pauses after it.
@@ -380,14 +316,10 @@ pub struct EmptyState {
 /// the note taker runs.
 #[must_use]
 pub fn empty_state(filter: &Filter, taker_on: bool) -> EmptyState {
-    let filtered = !filter.text.trim().is_empty()
-        || filter.kind.is_some()
-        || filter.source.is_some()
-        || filter.pinned_only;
-    if filtered {
+    if !filter.text.trim().is_empty() {
         EmptyState {
             title: "Ничего не нашлось",
-            detail: "Попробуйте другие слова или снимите фильтры.",
+            detail: "Попробуйте другие слова.",
         }
     } else if taker_on {
         EmptyState {
@@ -413,50 +345,12 @@ pub const fn taker_off_line(taker_on: bool) -> Option<&'static str> {
     }
 }
 
-/// What the satellite tells: the count of today's notes and the title of
-/// the newest note.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MiniText {
-    /// The count line, such as «Сегодня 3 заметки».
-    pub count: String,
-    /// The title of the newest note, or a hint if there is none.
-    pub newest: String,
-    /// The number of today's notes.
-    pub today: usize,
-}
-
-/// The word «заметка» in the form that `count` needs.
+/// What the satellite's tooltip tells: the title of the newest of
+/// `notes`, or a hint if there is none. `taker_on` tells if the note taker
+/// runs.
 #[must_use]
-pub const fn notes_word(count: usize) -> &'static str {
-    let tens = count % 100;
-    let ones = count % 10;
-    if tens >= 11 && tens <= 14 {
-        "заметок"
-    } else if ones == 1 {
-        "заметка"
-    } else if ones >= 2 && ones <= 4 {
-        "заметки"
-    } else {
-        "заметок"
-    }
-}
-
-/// The text of the satellite for `notes`, newest first. `taker_on` tells if
-/// the note taker runs.
-#[must_use]
-pub fn mini_text(notes: &[FeedNote], now_ms: i64, offset_s: i32, taker_on: bool) -> MiniText {
-    let this_day = local_day(now_ms, offset_s);
-    let count = notes
-        .iter()
-        .filter(|note| local_day(note.created_at_ms, offset_s) == this_day)
-        .count();
-    let today = count;
-    let count = if count == 0 {
-        "Сегодня заметок нет".to_owned()
-    } else {
-        format!("Сегодня {count} {}", notes_word(count))
-    };
-    let newest = notes.first().map_or_else(
+pub fn newest_title(notes: &[FeedNote], taker_on: bool) -> String {
+    notes.first().map_or_else(
         || {
             if taker_on {
                 "Наведите, чтобы открыть ленту".to_owned()
@@ -465,22 +359,16 @@ pub fn mini_text(notes: &[FeedNote], now_ms: i64, offset_s: i32, taker_on: bool)
             }
         },
         |note| note.title.clone(),
-    );
-    MiniText {
-        count,
-        newest,
-        today,
-    }
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        KINDS, SOURCE_CHIPS, Tint, copy_text, day_label, days, empty_state, kind_style, mini_text,
-        notes_word, relation_label, source_line, source_style, speech_text, spoken_share,
-        taker_off_line, time_label, turn_line,
+        KINDS, Tint, day_label, days, empty_state, kind_style, newest_title, source_line,
+        source_style, speech_text, spoken_share, taker_off_line, time_label,
     };
-    use notes_feed_contract::{FeedNote, Filter, Source, Turn};
+    use notes_feed_contract::{FeedNote, Filter, Source};
     use std::collections::HashSet;
 
     /// 2026-12-10 12:00 UTC.
@@ -503,11 +391,6 @@ mod tests {
                 app: Some("Zoom".to_owned()),
                 at_ms: created_at_ms,
             },
-            entities: vec![],
-            tags: vec!["shopping".to_owned()],
-            done: false,
-            pinned: false,
-            links: vec![],
         }
     }
 
@@ -557,17 +440,9 @@ mod tests {
         let tints: HashSet<Tint> = KINDS.iter().map(|kind| kind.tint).collect();
         assert_eq!(symbols.len(), KINDS.len());
         assert_eq!(tints.len(), KINDS.len());
-        assert!(kind_style("task").can_be_done && kind_style("question").can_be_done);
-        assert!(!kind_style("fact").can_be_done);
         assert_eq!(kind_style("unknown").label, "Заметка");
         assert_eq!(source_style("podcast").label, "Подкаст");
         assert_eq!(source_style("radio").label, "Другое");
-        assert_eq!(relation_label("contradicts"), "противоречит");
-        assert_eq!(relation_label("about"), "связано");
-        assert_eq!(
-            SOURCE_CHIPS.map(|s| s.word),
-            ["self", "call", "video", "music"]
-        );
     }
 
     #[test]
@@ -580,53 +455,15 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_holds_the_title_summary_body_and_tags() {
-        assert_eq!(
-            copy_text(&note("a", NOW)),
-            "Купить молоко\n\nМолоко закончилось.\n\nМолоко закончилось, нужно купить две бутылки.\n\n#shopping"
-        );
-        let mut same = note("a", NOW);
-        same.body.clone_from(&same.summary);
-        same.tags.clear();
-        assert_eq!(copy_text(&same), "Купить молоко\n\nМолоко закончилось.");
-    }
-
-    #[test]
     fn an_empty_feed_says_why() {
         let all = Filter::default();
         assert_eq!(empty_state(&all, true).title, "Заметок пока нет");
         assert_eq!(empty_state(&all, false).title, "Заметки Claude выключены");
         let search = Filter {
             text: "молоко".to_owned(),
-            ..Filter::default()
         };
         assert_eq!(empty_state(&search, false).title, "Ничего не нашлось");
         assert!(taker_off_line(false).is_some() && taker_off_line(true).is_none());
-    }
-
-    #[test]
-    fn a_source_turn_names_who_spoke() {
-        let mine = Turn {
-            channel: "input:BuiltInMicrophoneDevice".to_owned(),
-            text: " купить молоко ".to_owned(),
-            at_ms: NOW,
-        };
-        assert_eq!(
-            turn_line(&mine, Some("Zoom"), BERLIN),
-            "13:00 Я: купить молоко"
-        );
-        let theirs = Turn {
-            channel: "output:us.zoom.xos".to_owned(),
-            ..mine
-        };
-        assert_eq!(
-            turn_line(&theirs, Some("Zoom"), BERLIN),
-            "13:00 Zoom: купить молоко"
-        );
-        assert_eq!(
-            turn_line(&theirs, None, BERLIN),
-            "13:00 Звук: купить молоко"
-        );
     }
 
     #[test]
@@ -645,36 +482,10 @@ mod tests {
     }
 
     #[test]
-    fn the_count_uses_the_right_russian_form() {
-        let forms: Vec<&str> = [1, 2, 5, 11, 12, 21, 22, 25, 101, 111]
-            .into_iter()
-            .map(notes_word)
-            .collect();
-        assert_eq!(
-            forms,
-            [
-                "заметка",
-                "заметки",
-                "заметок",
-                "заметок",
-                "заметок",
-                "заметка",
-                "заметки",
-                "заметок",
-                "заметка",
-                "заметок"
-            ]
-        );
-    }
-
-    #[test]
-    fn the_mini_card_counts_today_and_names_the_newest() {
+    fn the_tooltip_names_the_newest_note() {
         let notes = vec![note("b", NOW - HOUR), note("a", NOW - 30 * HOUR)];
-        let text = mini_text(&notes, NOW, BERLIN, true);
-        assert_eq!(text.count, "Сегодня 1 заметка");
-        assert_eq!(text.newest, "Купить молоко");
-        let empty = mini_text(&[], NOW, BERLIN, false);
-        assert_eq!(empty.count, "Сегодня заметок нет");
-        assert_eq!(empty.newest, "Заметки Claude выключены");
+        assert_eq!(newest_title(&notes, true), "Купить молоко");
+        assert_eq!(newest_title(&[], true), "Наведите, чтобы открыть ленту");
+        assert_eq!(newest_title(&[], false), "Заметки Claude выключены");
     }
 }

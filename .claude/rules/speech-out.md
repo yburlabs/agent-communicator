@@ -48,8 +48,8 @@ trait in `speech-out-contract`.
 - Voice is a feature (`features` module, `Feature::Voice`), off until the user
   picks a voice in the menu. The pick sets it at once (`voice_menu::save`).
   `GatedSpeaker` in the app says `available() == false` and refuses to speak
-  while it is off. The play buttons of the feed hide and the sample, the
-  warm-up do nothing. Nothing fails.
+  while it is off. The play buttons of the feed hide and the sample does
+  nothing. Nothing fails.
 - Each add-on is a `Feature`, off by default: voice and computer control.
   The switches are in the file `features` of the data folder. «Заметки
   Claude» keeps its own consent file.
@@ -69,10 +69,9 @@ trait in `speech-out-contract`.
   signs it with the identity of the app, before the workers. The hardened
   runtime keeps library validation on.
 - Without the worker, the library or a voice, the feed shows no play button.
-- When the user starts to listen, `EngineSwitch::warm` starts the worker of the
-  downloaded voice that the choice names and loads it, so the first speech does
-  not wait 15 s for Qwen. It warms one engine, never at app start. The worker
-  still ends after 60 s without speech.
+- A downloaded voice loads only when the user picks it in the menu. Its line
+  stays gray until it is ready. Listening loads no voice, and the app loads
+  none at start.
 - `check:asr` also runs the real voices through the real worker.
 
 ## Downloaded voices

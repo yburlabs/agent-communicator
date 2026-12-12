@@ -37,14 +37,10 @@ pub trait ExtraSpeaker: Send + Sync {
         events: SpeechHandler,
     ) -> Result<(), SpeechError>;
 
-    /// Start the worker and load `voice` now, so the next speech starts at once.
-    /// It does nothing if the files are not there.
-    fn warm(&self, voice: &str, language: &str) {
-        self.warm_then(voice, language, None);
-    }
-
-    /// As [`Self::warm`], and `done` runs on another thread when the worker
-    /// holds the voice (`true`) or cannot load it (`false`).
+    /// Start the worker and load `voice` now, so the next speech starts at
+    /// once. `done` runs on another thread when the worker holds the voice
+    /// (`true`) or cannot load it (`false`). It does nothing if the files are
+    /// not there.
     fn warm_then(&self, voice: &str, language: &str, done: Option<Done>);
 
     /// How ready the worker is to speak `voice`. It is `Cold` until the worker
