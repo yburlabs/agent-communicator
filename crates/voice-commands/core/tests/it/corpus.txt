@@ -14,19 +14,6 @@
 поезд не останавливается на этой станции
 стоп-кран находится над дверью
 стоп-слово мы выбрали заранее
-сегодня была отличная погода и мы гуляли весь день
-вчера погода испортилась после обеда
-в Казани сейчас холодная погода
-погода в этом году странная
-какая погода была в прошлую субботу
-прогноз погоды обычно ошибается на пару градусов
-я смотрел прогноз, но не запомнил цифры
-прогноз по продажам на квартал нужно пересчитать
-прогнозы аналитиков расходятся
-если погода позволит, поедем на дачу
-от погоды зависит весь наш план на выходные
-разговор о погоде заполнил паузу
-он всегда начинает разговор с погоды
 покажи мне, как это работает в коде
 покажи, пожалуйста, ту схему ещё раз
 расскажи, что было на встрече
@@ -54,16 +41,6 @@
 хватит, я понял, спасибо что объяснил
 ну хватит уже, мы все устали
 посмотрим, как будет дальше
-the weather was nice yesterday and we walked
-the weather in london is rarely sunny
-what was the weather like when you got there
-we checked the weather forecast before the trip
-the forecast says rain on friday
-the sales forecast for next quarter looks good
-forecasts are often wrong by a few degrees
-if the weather holds we will drive to the lake
-bad weather delayed the flight by three hours
-we talk about the weather all the time
 the bus stop is near the station
 we stopped at a gas station on the way
 don't stop believing, it is a great song

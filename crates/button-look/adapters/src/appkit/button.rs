@@ -64,7 +64,6 @@ use super::render::{
     stop_loops_from_shown,
 };
 use super::style::burst_shape;
-use super::text_menu::{self, TextMenu, TextTarget};
 use super::toggle_menu::{self, ToggleMenu, ToggleTarget, add_item};
 use super::trace;
 use super::updater::Updates;
@@ -227,7 +226,6 @@ struct Ivars {
     /// The targets of the command items in the menu. The items hold them weakly.
     command_targets: RefCell<Vec<Retained<CommandTarget>>>,
     /// The targets of the text items. The items hold them weakly.
-    text_targets: RefCell<Vec<Retained<TextTarget>>>,
     /// The target of the notes items in the menu. The items hold it weakly.
     notes_target: RefCell<Option<Retained<NotesTarget>>>,
     press: Cell<Option<Press>>,
@@ -464,7 +462,6 @@ impl ButtonView {
             action_targets: RefCell::new(Vec::new()),
             choice_targets: RefCell::new(Vec::new()),
             command_targets: RefCell::new(Vec::new()),
-            text_targets: RefCell::new(Vec::new()),
             notes_target: RefCell::new(None),
             press: Cell::new(None),
             reduce_motion: Cell::new(None),
@@ -1528,16 +1525,6 @@ impl FloatingButton {
             choice_menu::add_submenu(mtm, &menu, &target);
         }
         self.view.ivars().choice_targets.borrow_mut().push(target);
-    }
-
-    /// Puts an item at the top of the right-click menu that asks for one line of text.
-    pub fn add_text_menu(&self, item: TextMenu) {
-        let mtm = self.view.mtm();
-        let target = text_menu::target(mtm, item);
-        if let Some(menu) = self.view.menu() {
-            text_menu::add_item(mtm, &menu, &target);
-        }
-        self.view.ivars().text_targets.borrow_mut().push(target);
     }
 
     /// Gives the titles of the items of the submenu at `index` of the right-click menu.

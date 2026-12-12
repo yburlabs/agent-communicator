@@ -2,11 +2,11 @@
 //!
 //! `corpus.txt` holds one everyday sentence on each line, in Russian and in
 //! English. Many of them carry a trigger word in a way that is not a request,
-//! such as «хватит денег», "the bus stop" or "the weather was nice".
+//! such as «хватит денег», "the bus stop".
 
 #[cfg(test)]
 mod tests {
-    use voice_commands::{hear_stop, hear_weather};
+    use voice_commands::hear_stop;
 
     const CORPUS: &str = include_str!("corpus.txt");
 
@@ -16,10 +16,7 @@ mod tests {
 
     #[test]
     fn no_turn_of_the_corpus_is_a_command() {
-        let found: Vec<&str> = lines()
-            .into_iter()
-            .filter(|l| hear_stop(l) || hear_weather(l).is_some())
-            .collect();
+        let found: Vec<&str> = lines().into_iter().filter(|l| hear_stop(l)).collect();
         assert!(found.is_empty(), "false accepts: {found:#?}");
     }
 
@@ -30,7 +27,7 @@ mod tests {
         let found: Vec<String> = all
             .windows(3)
             .map(|w| w.join(" "))
-            .filter(|t| hear_stop(t) || hear_weather(t).is_some())
+            .filter(|t| hear_stop(t))
             .collect();
         assert!(found.is_empty(), "false accepts: {found:#?}");
     }

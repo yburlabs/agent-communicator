@@ -1,18 +1,16 @@
 //! The real mouse: it posts events with Core Graphics. They work only if the
 //! user gave this program the Accessibility permission. The program never asks.
 
-use std::path::Path;
-use std::process::Command;
 use std::thread::sleep;
 use std::time::Duration;
 
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{
     CGEvent, CGEventTapLocation, CGEventType, CGMouseButton, CGPreflightPostEventAccess,
-    CGPreflightScreenCaptureAccess, CGScrollEventUnit,
+    CGScrollEventUnit,
 };
 
-use crate::{Point, Sink, Window, windows};
+use crate::{Point, Sink};
 
 /// The pause between the events of one click, so an app sees a real press.
 const PRESS: Duration = Duration::from_millis(40);
@@ -71,53 +69,9 @@ impl Sink for System {
         }
     }
 
-    fn window(&self) -> Option<Window> {
-        windows::front_chrome()
-    }
-
-    fn capture(&mut self, window: Window, path: &Path) -> Result<(), String> {
-        // Without the permission `screencapture` writes a picture with no window.
-        if !CGPreflightScreenCaptureAccess() {
-            return Err("no screen recording permission".to_owned());
-        }
-        let shot = path.with_extension("raw.png");
-        let id = window.id.to_string();
-        let out = shot.to_string_lossy().into_owned();
-        // -o: no shadow, -x: no sound, -l: this window only.
-        run(SCREENCAPTURE, &["-x", "-o", "-t", "png", "-l", &id, &out])?;
-        let height = window.rect.height.to_string();
-        let width = window.rect.width.to_string();
-        let target = path.to_string_lossy().into_owned();
-        let resized = run(SIPS, &["-z", &height, &width, &out, "--out", &target]);
-        drop(std::fs::remove_file(&shot));
-        resized
-    }
-
     fn status(&self) -> String {
-        format!(
-            "access={} screen={}",
-            yes(CGPreflightPostEventAccess()),
-            yes(CGPreflightScreenCaptureAccess())
-        )
+        format!("access={}", yes(CGPreflightPostEventAccess()))
     }
-}
-
-/// The tools that make the picture. `screencapture` takes the window by its
-/// number, and its pixels follow the display. `sips` brings them to points,
-/// which is what the model reads. Both run as children of the helper, so the
-/// Screen Recording permission of the helper covers them.
-const SCREENCAPTURE: &str = "/usr/sbin/screencapture";
-const SIPS: &str = "/usr/bin/sips";
-
-fn run(program: &str, args: &[&str]) -> Result<(), String> {
-    let out = Command::new(program)
-        .args(args)
-        .output()
-        .map_err(|e| format!("{program}: {e}"))?;
-    out.status
-        .success()
-        .then_some(())
-        .ok_or_else(|| format!("{program} failed"))
 }
 
 const fn yes(flag: bool) -> &'static str {

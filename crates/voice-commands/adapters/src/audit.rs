@@ -1,11 +1,11 @@
-//! The audit table in the journal file, and the city of the menu.
+//! The audit table in the journal file.
 
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use rusqlite::Connection;
-use voice_commands_contract::{Audit, AuditEntry, Settings};
+use voice_commands_contract::{Audit, AuditEntry};
 
 /// Writes each command that the app recognized to the table `command_audit`.
 #[derive(Debug)]
@@ -93,46 +93,12 @@ impl Audit for SqliteAudit {
     }
 }
 
-/// The city of the menu «Город для погоды», kept in one file.
-#[derive(Clone, Debug)]
-pub struct FileSettings {
-    file: PathBuf,
-}
-
-impl FileSettings {
-    /// Settings in the file `file`.
-    #[must_use]
-    pub const fn new(file: PathBuf) -> Self {
-        Self { file }
-    }
-
-    /// Save the city. An empty text clears it.
-    ///
-    /// # Errors
-    ///
-    /// Gives an error if the file cannot be written.
-    pub fn set_city(&self, city: &str) -> Result<(), String> {
-        if let Some(folder) = self.file.parent() {
-            std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(&self.file, city.trim()).map_err(|e| e.to_string())
-    }
-}
-
-impl Settings for FileSettings {
-    fn city(&self) -> Option<String> {
-        let text = std::fs::read_to_string(&self.file).ok()?;
-        let city = text.trim();
-        (!city.is_empty()).then(|| city.to_owned())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn rows_survive_and_the_city_round_trips() {
+    fn rows_survive() {
         let dir = tempfile::tempdir().unwrap();
         let audit = SqliteAudit::open(dir.path().join("j.sqlite")).unwrap();
         let entry = AuditEntry {
@@ -145,12 +111,5 @@ mod tests {
         };
         audit.record(&entry);
         assert_eq!(audit.rows().unwrap(), [entry]);
-
-        let settings = FileSettings::new(dir.path().join("weather-city"));
-        assert_eq!(settings.city(), None);
-        settings.set_city(" Казань \n").unwrap();
-        assert_eq!(settings.city().as_deref(), Some("Казань"));
-        settings.set_city("").unwrap();
-        assert_eq!(settings.city(), None);
     }
 }

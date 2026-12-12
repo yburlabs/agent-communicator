@@ -15,9 +15,9 @@ pub enum Feature {
     /// Read aloud: the play buttons of the feed, the sample of a pick and the
     /// warm-up. It is on when the user picks a voice.
     Voice,
-    /// The voice commands «покажи погоду» and «стоп».
+    /// The voice command «стоп».
     Commands,
-    /// Clicks and scrolls on a page that the app opened.
+    /// Dexter, the model that decides where to click.
     ComputerControl,
 }
 

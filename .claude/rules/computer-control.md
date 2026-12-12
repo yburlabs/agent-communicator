@@ -1,7 +1,8 @@
 # Computer control
 
 The menu «Управление компьютером ▸» turns on Dexter, a small model that
-clicks in the browser window that a voice command opened. The code is
+decides where to click in a browser window. No voice command runs it now,
+so the menu only installs, loads and removes it. The code is
 `apps/app/src/computer.rs`. The feature `ComputerControl` of the `features`
 module holds the switch, and it is off until the user turns it on.
 
@@ -39,6 +40,5 @@ module holds the switch, and it is off until the user turns it on.
 
 ## The click helper
 
-The helper is `screen-helper` (see `screen-helper.md`). It finds the Chrome
-window, takes its picture and clicks inside it. It refuses any other point.
-Both permissions, Accessibility and Screen Recording, belong to the helper.
+The helper is `screen-helper` (see `screen-helper.md`). It clicks inside a
+window rectangle and refuses any other point. The app does not start it now.

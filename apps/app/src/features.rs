@@ -101,7 +101,7 @@ pub(crate) fn commands_toggle(features: &Arc<dyn Features>) -> ToggleMenu {
         features,
         Feature::Commands,
         "Голосовые команды",
-        "«Покажи погоду» и «стоп». Выключены, пока вы их не включите.",
+        "Команда «стоп». Выключена, пока вы её не включите.",
     )
 }
 
