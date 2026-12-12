@@ -1,0 +1,18 @@
+[package]
+name = "features-adapters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The I/O of the features module: trait implementations"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+features = { path = "../core", version = "0.1.0" }
+features-contract = { path = "../contract", version = "0.1.0" }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

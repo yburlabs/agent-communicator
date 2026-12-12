@@ -72,7 +72,7 @@ claude mcp add agent-communicator-dev -- "$app/agent-communicator" mcp
 
 ## Voice commands
 
-The app runs exactly 2 commands. The module is `voice-commands`.
+The app runs 2 commands, off until «Голосовые команды» is on (`voice-commands`).
 
 - «Покажи погоду» («какая погода в Казани», "what's the weather in London"):
   the app opens Chrome on a fixed Google weather address, gets the forecast

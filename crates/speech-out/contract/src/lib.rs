@@ -65,6 +65,12 @@ pub trait Speaker: Send + Sync {
 
     /// Stop the speech now. After `stop` returns, the old handler gets no more calls.
     fn stop(&self);
+
+    /// Whether the speaker can read now. It is false while the user has picked
+    /// no voice. A screen hides its play button then. It is true by default.
+    fn available(&self) -> bool {
+        true
+    }
 }
 
 /// Sound that an engine made: mono samples from -1 to 1.

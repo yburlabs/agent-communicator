@@ -7,6 +7,8 @@ catalog is `models.toml`, and the app builds it in.
 - An entry has an id (the folder name), an engine, a kind, a title, the
   languages, a license, an optional notice for the confirm alert, a backend,
   and files with a SHA-256 each. A new model is a new entry.
+- `default = true` marks the model that a new install uses, one for each
+  kind. No `tts` entry has it, so a new install reads nothing aloud.
 - The backend is `system` (macOS has it, no files), `bundled`
   (`models:fetch` downloads it and `app:bundle` copies it) or `download` (the
   app downloads it after the user agrees, from an `https` address).

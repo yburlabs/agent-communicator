@@ -31,6 +31,9 @@ connector-contract = { path = "../../crates/connector/contract", version = "0.1.
 dictation = { path = "../../crates/dictation/core", version = "0.1.0" }
 dictation-adapters = { path = "../../crates/dictation/adapters", version = "0.1.0" }
 dictation-contract = { path = "../../crates/dictation/contract", version = "0.1.0" }
+features = { path = "../../crates/features/core", version = "0.1.0" }
+features-adapters = { path = "../../crates/features/adapters", version = "0.1.0" }
+features-contract = { path = "../../crates/features/contract", version = "0.1.0" }
 model-registry = { path = "../../crates/model-registry/core", version = "0.1.0" }
 model-registry-adapters = { path = "../../crates/model-registry/adapters", version = "0.1.0" }
 model-registry-contract = { path = "../../crates/model-registry/contract", version = "0.1.0" }

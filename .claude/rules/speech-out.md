@@ -10,8 +10,8 @@ trait in `speech-out-contract`.
   rules are `decide` in `speech-out` core. A voice that is gone, or a language
   with no voice, gives way to the best voice, so a speech never fails over the menu.
 - `tts-voice` holds 3 lines: `language: auto|ru|en`, `ru: <choice>` and
-  `en: <choice>`. A choice is `auto` (the best installed voice of macOS for
-  the language), `system:<identifier>` or `<engine>:<voice>`, such as
+  `en: <choice>`. A choice is `off`, `auto` (the best installed voice of
+  macOS for the language), `system:<identifier>` or `<engine>:<voice>`, such as
   `vosk:female_0` or `piper:ru_RU-dmitri-medium`. An old `piper` line means
   the Piper voice that the app downloaded. `auto` language reads the
   language of the text. `ru` or `en` reads every text in that language.
@@ -41,10 +41,19 @@ trait in `speech-out-contract`.
 - `tts-worker` is sandboxed like `asr-worker`: no network and no user files.
   It gets the voice files on stdin and writes sentence events and PCM on
   stdout. The bytes name no engine (`speech_out_adapters::framing`).
-- Nothing is bundled but the speech recognizer. The default voice is the one
-  that the catalog marks `default = true`: the Apple voice, which needs no
-  download. The first run uses it until the user picks another. Piper is a
-  download entry (126 MB) that `tts-worker` runs, like Vosk.
+- Nothing is bundled but the speech recognizer. A new install has no voice:
+  a missing or unknown line of `tts-voice` is `off`, and no `tts` entry of the
+  catalog has `default = true`. Piper is a download entry (126 MB) that
+  `tts-worker` runs, like Vosk.
+- Voice is a feature (`features` module, `Feature::Voice`), off until the user
+  picks a voice in the menu. The pick sets it at once (`voice_menu::save`).
+  `GatedSpeaker` in the app says `available() == false` and refuses to speak
+  while it is off. The play buttons of the feed hide and the sample, the
+  warm-up and the spoken forecast do nothing. Nothing fails.
+- Each add-on is a `Feature` with a menu toggle, off by default: voice
+  commands («Голосовые команды») and computer control. The switches are in
+  the file `features` of the data folder. «Заметки Claude» keeps its own
+  consent file. The computer control has no menu item until its helper ships.
 - Piper runs on ONNX Runtime. `espeak-ng`, a GPL-3.0-or-later Rust
   port, makes the phonemes in the worker only. It unpacks its data to the
   temporary folder of the sandbox container at start.

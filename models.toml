@@ -11,9 +11,9 @@
 # `[[model.voice]]` names what the user picks. A `[[model.file]]` has an
 # optional `variant` (the voice that it belongs to) and `role`. `unpack` is
 # `tar:<folder>` or `zip:<folder>`. `member` is read by models:fetch only.
-# `default = true` marks the default voice: the first run uses it until the user
-# picks another. It is one line, on one `tts` entry. The Apple voice ships with
-# macOS, so the default needs no download.
+# `default = true` marks the model that the first run uses, one for each kind.
+# No `tts` entry has it: a new install reads nothing aloud until the user
+# picks a voice.
 # `fetch_for_tests = true` makes models:fetch download a `download` entry to
 # target/fixtures/ for the worker tests.
 # To update a model, change its sha256 and size in one pull request.
@@ -26,7 +26,6 @@ title = "Голоса macOS"
 backend = "system"
 languages = ["ru", "en"]
 license = "Apple"
-default = true
 
 # en-ru-uk
 [[model]]

@@ -84,6 +84,10 @@ impl Speaker for EchoSpeaker {
         self.inner.stop();
         self.echo.set(false);
     }
+
+    fn available(&self) -> bool {
+        self.inner.available()
+    }
 }
 
 #[cfg(test)]
