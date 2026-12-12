@@ -6,7 +6,6 @@ use std::sync::{Arc, OnceLock};
 use model_registry::Catalog;
 use model_registry_adapters::{Registry, Tools};
 use model_registry_contract::{Backend, Entry, Kind, ModelStore};
-use speech_out::{Choice, Preferences};
 use speech_out_adapters::{AppleSpeaker, EngineSwitch, ExtraSpeaker, PackSpeaker, PackSpec};
 
 use crate::looks;
@@ -25,32 +24,6 @@ fn catalog() -> Option<&'static Catalog> {
             }
         })
         .as_ref()
-}
-
-/// What the first run uses: the default `tts` entry of the catalog. The Apple
-/// voice is `Auto`, the best voice of macOS for the language. A downloaded
-/// default is its first voice, and it gives way to the best voice of macOS
-/// until the files are on this Mac.
-fn default_preferences() -> Preferences {
-    let Some(entry) = catalog().and_then(|catalog| catalog.default_of(Kind::Tts)) else {
-        return Preferences::default();
-    };
-    let Some(variant) = entry
-        .variants
-        .first()
-        .filter(|_| entry.backend != Backend::System)
-    else {
-        return Preferences::default();
-    };
-    let own = Choice::Extra {
-        engine: entry.engine.clone(),
-        voice: variant.id.clone(),
-    };
-    Preferences {
-        ru: own.clone(),
-        en: own,
-        ..Preferences::default()
-    }
 }
 
 /// The store of models, with the tools of the bundle whose programs are in `macos`.
@@ -260,7 +233,6 @@ pub(crate) fn engine_switch(data_dir: &Path, downloads: Option<&Downloads>) -> A
             None,
             Arc::new(crate::voice_menu::FileChoice::new(
                 data_dir.join("tts-voice"),
-                default_preferences(),
             )),
         )
         .with_extras(
@@ -293,11 +265,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_first_run_uses_the_apple_voice() {
-        assert_eq!(default_preferences(), Preferences::default());
-    }
-
-    #[test]
     fn the_catalog_parses_and_each_runner_has_an_entry() {
         let catalog = catalog().unwrap();
         for runner in &RUNNERS {
@@ -307,9 +274,9 @@ mod tests {
                 .unwrap();
             assert!(matches!(entry.backend, Backend::Download | Backend::Python));
         }
-        assert_eq!(
-            catalog.default_of(Kind::Tts).unwrap().backend,
-            Backend::System
+        assert!(
+            catalog.default_of(Kind::Tts).is_none(),
+            "a new install picks no voice"
         );
     }
 }

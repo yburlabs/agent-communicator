@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::features::GatedListener;
 use button_look_adapters::appkit::TextMenu;
+use features_contract::Features;
 use speech_out_contract::{Speaker, SpeechError, SpeechHandler};
 use transcript_journal_adapters::SqliteJournal;
 use transcript_journal_contract::{Cursor, Journal};
@@ -163,10 +165,18 @@ impl Speaker for LoggedSpeaker {
         crate::voice_log::trace("speaker stop");
         self.0.stop();
     }
+
+    fn available(&self) -> bool {
+        self.0.available()
+    }
 }
 
 /// The commands for the app `app_id`. Without them the button still works, so a failure only logs.
-pub(crate) fn for_app(app_id: &str, speaker: Option<Arc<dyn Speaker>>) -> Option<Commands> {
+pub(crate) fn for_app(
+    app_id: &str,
+    speaker: Option<Arc<dyn Speaker>>,
+    features: &Arc<dyn Features>,
+) -> Option<Commands> {
     let built = crate::voice::Locations::bundle(app_id).and_then(|places| {
         let file = places.data_dir.join("transcripts.sqlite");
         std::fs::create_dir_all(&places.data_dir).map_err(|e| e.to_string())?;
@@ -174,7 +184,11 @@ pub(crate) fn for_app(app_id: &str, speaker: Option<Arc<dyn Speaker>>) -> Option
             Arc::new(SqliteJournal::open(&file).map_err(|e| e.to_string())?);
         let store: Arc<dyn Notes> = Arc::new(SqliteNotes::open(&file).map_err(|e| e.to_string())?);
         let notes: Arc<dyn Notes> = Arc::new(ValidatedNotes::new(store, Arc::clone(&journal)));
-        open(&places.data_dir, notes, journal, speaker)
+        open(&places.data_dir, notes, journal, speaker).map(|mut commands| {
+            // The commands hear nothing until the user turns them on.
+            commands.listener = GatedListener::wrap(commands.listener, features);
+            commands
+        })
     });
     match built {
         Ok(commands) => Some(commands),

@@ -32,8 +32,10 @@ pub struct SystemVoice {
 /// What the user chose.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Choice {
-    /// The best system voice of the language, else Piper.
+    /// No voice: the app reads nothing aloud. A new install starts here.
     #[default]
+    Off,
+    /// The best system voice of the language, else Piper.
     Auto,
     /// The system voice with this identifier.
     System(String),
@@ -50,11 +52,13 @@ pub enum Choice {
 }
 
 impl Choice {
-    /// Read the line of the file. An unknown or empty line means [`Choice::Auto`].
+    /// Read the line of the file. An unknown or empty line means [`Choice::Off`].
     #[must_use]
     pub fn parse(text: &str) -> Self {
         let text = text.trim();
-        if text == "piper" {
+        if text == "auto" {
+            Self::Auto
+        } else if text == "piper" {
             Self::Piper
         } else if let Some(id) = text.strip_prefix("system:").map(str::trim)
             && !id.is_empty()
@@ -72,7 +76,7 @@ impl Choice {
                 voice: voice.trim().to_owned(),
             }
         } else {
-            Self::Auto
+            Self::Off
         }
     }
 
@@ -80,6 +84,7 @@ impl Choice {
     #[must_use]
     pub fn to_line(&self) -> String {
         match self {
+            Self::Off => "off".to_owned(),
             Self::Auto => "auto".to_owned(),
             Self::System(id) => format!("system:{id}"),
             Self::Piper => "piper".to_owned(),
@@ -129,7 +134,7 @@ impl ReadLanguage {
 }
 
 /// Everything the user chose about the voice: the language and a voice for
-/// each language. A language with no entry reads with [`Choice::Auto`].
+/// each language. A language with no entry has [`Choice::Off`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Preferences {
     /// The language to read in.
@@ -172,14 +177,21 @@ impl Preferences {
     }
 
     /// The choice for `language` (a code such as `ru`). Other languages read
-    /// with the best voice.
+    /// with the best voice, once the user has picked a voice for any language.
     #[must_use]
     pub fn choice_for(&self, language: &str) -> Choice {
         match language_base(language).as_str() {
             "ru" => self.ru.clone(),
             "en" => self.en.clone(),
+            _ if self.is_off() => Choice::Off,
             _ => Choice::Auto,
         }
+    }
+
+    /// True if the user has picked no voice for any language.
+    #[must_use]
+    pub fn is_off(&self) -> bool {
+        self.ru == Choice::Off && self.en == Choice::Off
     }
 
     /// The same preferences with a new choice for `language`. Other languages are not kept.
@@ -314,15 +326,16 @@ pub fn pick_engine(
                 engine: extra.engine.clone(),
                 voice: extra.voice.clone(),
             }),
-        Choice::Auto => None,
+        Choice::Off | Choice::Auto => None,
     };
-    if chosen.is_some() {
+    if chosen.is_some() || *choice == Choice::Off {
         return chosen;
     }
     let best = best_system(voices, language).map(|voice| Engine::System(voice.id.clone()));
     let piper = piper_speaks.then_some(Engine::Piper);
     match choice {
         Choice::Piper => piper.or(best),
+        Choice::Off => None,
         Choice::Auto | Choice::System(_) | Choice::Extra { .. } => best.or(piper),
     }
 }
@@ -395,15 +408,16 @@ mod tests {
     #[test]
     fn the_file_line_round_trips() {
         for choice in [
+            Choice::Off,
             Choice::Auto,
             Choice::Piper,
             Choice::System("com.apple.voice.compact.ru-RU.Milena".to_owned()),
         ] {
             assert_eq!(Choice::parse(&choice.to_line()), choice);
         }
-        assert_eq!(Choice::parse(""), Choice::Auto, "an empty file");
-        assert_eq!(Choice::parse("what\n"), Choice::Auto, "an unknown line");
-        assert_eq!(Choice::parse("system:"), Choice::Auto, "no identifier");
+        assert_eq!(Choice::parse(""), Choice::Off, "an empty file");
+        assert_eq!(Choice::parse("what\n"), Choice::Off, "an unknown line");
+        assert_eq!(Choice::parse("system:"), Choice::Off, "no identifier");
         assert_eq!(Choice::parse(" piper \n"), Choice::Piper);
     }
 
@@ -524,17 +538,30 @@ mod tests {
     }
 
     #[test]
+    fn no_voice_means_no_engine_even_with_system_voices() {
+        assert_eq!(
+            decide(&Preferences::default(), "ru", &installed(), &[], &[]),
+            None
+        );
+        assert_eq!(
+            pick_engine(&Choice::Off, "ru", &installed(), true, &[]),
+            None
+        );
+    }
+
+    #[test]
     fn each_language_has_its_own_choice() {
         let prefs = Preferences::default()
             .with_choice("ru-RU", Choice::Piper)
             .with_choice("de", Choice::Piper);
         assert_eq!(prefs.choice_for("ru"), Choice::Piper);
-        assert_eq!(prefs.choice_for("en"), Choice::Auto);
+        assert_eq!(prefs.choice_for("en"), Choice::Off);
         assert_eq!(
             prefs.choice_for("de"),
             Choice::Auto,
-            "other languages are not kept"
+            "other languages read with the best voice once a voice is picked"
         );
+        assert_eq!(Preferences::default().choice_for("de"), Choice::Off);
     }
 
     #[test]
@@ -560,6 +587,7 @@ mod tests {
     fn a_forced_language_reads_the_text_in_that_language() {
         let prefs = Preferences {
             language: ReadLanguage::Ru,
+            ru: Choice::Auto,
             ..Preferences::default()
         };
         let plan = decide(&prefs, "en", &installed(), &[], &[]);
@@ -601,12 +629,8 @@ mod extra_tests {
         };
         assert_eq!(choice.to_line(), "vosk:female_0");
         assert_eq!(Choice::parse("vosk:female_0"), choice);
-        assert_eq!(
-            Choice::parse("Vosk X:y"),
-            Choice::Auto,
-            "not an engine name"
-        );
-        assert_eq!(Choice::parse("vosk:"), Choice::Auto);
+        assert_eq!(Choice::parse("Vosk X:y"), Choice::Off, "not an engine name");
+        assert_eq!(Choice::parse("vosk:"), Choice::Off);
     }
 
     #[test]

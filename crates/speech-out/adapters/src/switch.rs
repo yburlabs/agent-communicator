@@ -320,6 +320,13 @@ mod tests {
         }
     }
 
+    /// The best voice for both languages: the old default.
+    fn auto() -> Preferences {
+        Preferences::default()
+            .with_choice("ru", Choice::Auto)
+            .with_choice("en", Choice::Auto)
+    }
+
     fn switch(prefs: Preferences, piper: &Arc<Counting>) -> EngineSwitch {
         let speaker: Arc<dyn Speaker> = Arc::<Counting>::clone(piper);
         EngineSwitch::new(
@@ -332,7 +339,7 @@ mod tests {
     #[test]
     fn without_a_system_voice_piper_speaks() {
         let piper = Arc::new(Counting::default());
-        let switch = switch(Preferences::default(), &piper);
+        let switch = switch(auto(), &piper);
         assert_eq!(
             switch.plan_for("ru-RU").map(|p| p.engine),
             Some(Engine::Piper)
@@ -344,7 +351,7 @@ mod tests {
     #[test]
     fn a_language_that_no_engine_speaks_is_not_available() {
         let piper = Arc::new(Counting::default());
-        let switch = switch(Preferences::default(), &piper);
+        let switch = switch(auto(), &piper);
         assert_eq!(
             switch.speak("Hallo.", "de", Box::new(|_| {})),
             Err(SpeechError::NotAvailable)
@@ -357,7 +364,7 @@ mod tests {
         let piper = Arc::new(Counting::default());
         let prefs = Preferences {
             language: ReadLanguage::Ru,
-            ..Preferences::default()
+            ..auto()
         };
         let switch = switch(prefs, &piper);
         switch.speak("Hello.", "en", Box::new(|_| {})).unwrap();
@@ -369,7 +376,7 @@ mod tests {
         let piper = Arc::new(Counting::default());
         let prefs = Preferences {
             language: ReadLanguage::Ru,
-            ..Preferences::default()
+            ..auto()
         };
         let switch = switch(prefs, &piper);
         switch.read_next_in("en");
@@ -409,7 +416,7 @@ mod tests {
     #[test]
     fn a_second_speech_stops_the_first() {
         let piper = Arc::new(Counting::default());
-        let switch = switch(Preferences::default(), &piper);
+        let switch = switch(auto(), &piper);
         switch.speak("Раз.", "ru", Box::new(|_| {})).unwrap();
         switch.speak("Два.", "ru", Box::new(|_| {})).unwrap();
         assert_eq!(piper.stopped.load(Ordering::SeqCst), 1);
@@ -474,7 +481,7 @@ mod tests {
                 engine: "fake".to_owned(),
                 voice: "v".to_owned(),
             },
-            ..Preferences::default()
+            ..auto()
         };
         let piper = Arc::new(Counting::default());
         switch(chosen, &piper).with_extras(extras.clone()).warm();
@@ -485,9 +492,7 @@ mod tests {
         // Auto picks no downloaded voice, so nothing loads.
         let idle = Arc::new(Fake::default());
         let none: Vec<Arc<dyn ExtraSpeaker>> = vec![Arc::<Fake>::clone(&idle)];
-        switch(Preferences::default(), &piper)
-            .with_extras(none)
-            .warm();
+        switch(auto(), &piper).with_extras(none).warm();
         assert!(idle.warmed.lock().unwrap().is_empty());
     }
 
@@ -496,7 +501,7 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let extras: Vec<Arc<dyn ExtraSpeaker>> = vec![Arc::<Fake>::clone(&fake)];
         let piper = Arc::new(Counting::default());
-        let switch = switch(Preferences::default(), &piper).with_extras(extras);
+        let switch = switch(auto(), &piper).with_extras(extras);
         assert_eq!(switch.extra_warm_state("fake", "v", "ru"), WarmState::Cold);
         let told = Arc::new(Mutex::new(None));
         let sink = Arc::clone(&told);

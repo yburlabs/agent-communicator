@@ -9,6 +9,7 @@ mod commands;
 mod connect;
 mod dev_mic;
 mod echo;
+mod features;
 mod feed;
 mod live_audio;
 mod looks;
@@ -180,12 +181,14 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         .as_ref()
         .ok()
         .map(|dir| speech::engine_switch(dir, downloads.as_ref()));
+    // Every add-on is off until the user turns it on.
+    let features = features::open(data_dir.as_ref().ok(), switch.as_deref());
     let speaker = switch.as_ref().map(|switch| {
         let engine: Arc<dyn speech_out_contract::Speaker> =
             Arc::<speech_out_adapters::EngineSwitch>::clone(switch);
-        echo::EchoSpeaker::wrap(engine, &echo)
+        echo::EchoSpeaker::wrap(features::GatedSpeaker::wrap(engine, &features), &echo)
     });
-    let commands = commands::for_app(&app_id, speaker.clone());
+    let commands = commands::for_app(&app_id, speaker.clone(), &features);
     // The voice input and the note taker tell the satellite what they do.
     let relay = activity::Relay::new();
     // A downloaded voice needs seconds to load, so it loads while the user speaks.
@@ -204,7 +207,7 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
             Ok(dir) if voice_log::is_dev(dir) => commands::logged(speaker),
             _ => speaker,
         };
-        voice_menu::menu(switch, speaker, downloads.as_ref())
+        voice_menu::menu(switch, speaker, Arc::clone(&features), downloads.as_ref())
     });
     let setup: Box<dyn FnOnce(&appkit::FloatingButton)> = Box::new(move |button| {
         // A test copy runs beside the user's copy, which the user sees.
@@ -217,6 +220,7 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         }
         if let Some(commands) = commands {
             button.add_text_menu(commands.city_menu);
+            button.add_toggle_menu(features::commands_toggle(&features));
         }
         if let Some(choice) = voice_choice {
             button.add_choice_menu(choice);

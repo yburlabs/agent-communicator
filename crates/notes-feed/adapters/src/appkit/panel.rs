@@ -175,6 +175,8 @@ struct Shown {
     revision: Option<i64>,
     filter: Filter,
     taker_on: bool,
+    /// Whether the cards have a play button.
+    speaker_on: bool,
     /// The day of now, so «Сегодня» moves on at midnight.
     day: i64,
 }
@@ -571,6 +573,12 @@ impl Feed {
     pub(crate) fn poll_now(self: &Rc<Self>) {
         let revision = self.parts.store.revision().ok();
         if revision.is_some() && revision == self.state.borrow().revision {
+            // A voice that the user picks shows the play buttons at once.
+            if self.stage() == Stage::Full
+                && self.shown.borrow().as_ref() != Some(&self.shown_now())
+            {
+                self.render_full();
+            }
             return;
         }
         self.render_mini();
@@ -1147,6 +1155,7 @@ impl Feed {
             revision: self.parts.store.revision().ok(),
             filter: self.state.borrow().filter.clone(),
             taker_on: (self.parts.taker_on)(),
+            speaker_on: self.has_speaker(),
             day: notes_feed::local_day(self.now(), card::feed_offset()),
         }
     }
@@ -1433,7 +1442,10 @@ impl Feed {
     }
 
     pub(crate) fn has_speaker(&self) -> bool {
-        self.parts.speaker.is_some()
+        self.parts
+            .speaker
+            .as_ref()
+            .is_some_and(|speaker| speaker.available())
     }
 
     /// Reads note `id` aloud, or stops it if it plays. Only one note plays
