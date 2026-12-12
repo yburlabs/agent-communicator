@@ -1,7 +1,6 @@
 //! Draws the feed panel to PNG files in light and dark mode, so a person
 //! or a test can see it with no screen. Liquid Glass does not draw
-//! offscreen, so the snapshots show the solid backdrop of Reduce
-//! Transparency in its place.
+//! offscreen, so the snapshots show a solid backdrop in its place.
 
 use std::path::{Path, PathBuf};
 
@@ -92,7 +91,8 @@ pub fn snapshot_feed(dir: &Path) -> Result<Vec<PathBuf>, String> {
         );
         feed.button_hover(true, button());
         paths.push(write(&feed, dir, &format!("feed-satellite-{mode}"))?);
-        feed.open();
+        feed.button_hover(false, button());
+        feed.click_orb();
         paths.push(write(&feed, dir, &format!("feed-full-{mode}"))?);
         feed.hover_dash(true);
         paths.push(write(&feed, dir, &format!("feed-dash-{mode}"))?);
@@ -103,9 +103,6 @@ pub fn snapshot_feed(dir: &Path) -> Result<Vec<PathBuf>, String> {
         speaker.send(SpeechEvent::Sentence { index: 1, count: 3 });
         feed.drain_speech();
         feed.click_card(0);
-        if !feed.click_in_card(0, "Источник") {
-            return Err("the sample card has no «Источник» button".to_owned());
-        }
         paths.push(write(&feed, dir, &format!("feed-expanded-{mode}"))?);
         feed.search("релиз");
         paths.push(write(&feed, dir, &format!("feed-search-{mode}"))?);
@@ -113,7 +110,8 @@ pub fn snapshot_feed(dir: &Path) -> Result<Vec<PathBuf>, String> {
         let off = panel(mtm, SampleStore::empty(), false, dark);
         off.button_hover(true, button());
         paths.push(write(&off, dir, &format!("feed-satellite-empty-{mode}"))?);
-        off.open();
+        off.button_hover(false, button());
+        off.click_orb();
         paths.push(write(&off, dir, &format!("feed-off-{mode}"))?);
         off.collapse();
     }
@@ -143,8 +141,8 @@ fn act(feed: &FeedPanel, happening: &Happening) -> Result<(), String> {
 /// - `satellite-note-1` to `-4`: a pulse in the color of an idea, which
 ///   blooms.
 ///
-/// The states are `satellite-rest`, `satellite-busy`, `satellite-settle`,
-/// `satellite-trouble` and `satellite-still`, under Reduce Motion.
+/// The states are `satellite-rest`, `satellite-busy`, `satellite-settle`
+/// and `satellite-trouble`.
 ///
 /// # Errors
 ///
@@ -195,13 +193,6 @@ pub fn snapshot_satellite(dir: &Path, look: &SatelliteLook) -> Result<Vec<PathBu
         feed.clear_poses();
         act(&feed, &Happening::BatchFailed)?;
         shot("trouble")?;
-        let still = panel(mtm, SampleStore::with_notes(NOW), true, dark);
-        still.set_reduce_motion(Some(true));
-        still.set_satellite_look(look.clone());
-        still.set_button(button());
-        act(&still, &Happening::ListeningStarted)?;
-        act(&still, &Happening::BatchSent)?;
-        paths.push(write(&still, dir, &format!("satellite-still-{mode}"))?);
     }
     Ok(paths)
 }

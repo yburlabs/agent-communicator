@@ -5,13 +5,13 @@ The notes feed is a Liquid Glass panel next to the button. The module is
 `notes-feed-adapters`.
 
 - Hover on the button shows the satellite: a glass orb, a third of the
-  button. It shows no number: its tooltip has the count for today and the
-  newest title. It parks on the side with more free screen space, a third
-  of a button side away from the glass, so a pulse still flies free.
+  button. It shows no number: its tooltip has the newest title. It parks
+  on the side with more free screen space, a third of a button side away
+  from the glass, so a pulse still flies free.
 - The orb circles the button while the pointer is on the button, and while
   it shows by itself. Off the button during a hover it rests where it is, so
-  the pointer can catch it. Under Reduce Motion it always rests. One Core
-  Animation keyframe animation moves it, so the app's thread stays idle.
+  the pointer can catch it. One Core Animation keyframe animation moves
+  it, so the app's thread stays idle.
 - The orb never leaves the visible screen. Where its circle would cross an
   edge, it swings on the part that stays on the screen and turns back
   softly at each end (`Orbit::free_arc` and `bounce` in core). The arm of
@@ -22,7 +22,7 @@ The notes feed is a Liquid Glass panel next to the button. The module is
   use the same frames and start their loop on the same beat of the clock,
   so they move as one family. The orb dips twice as deep, since it is a
   third of the size. A mask with one keyframe animation at 15 frames a
-  second moves each. Under Reduce Motion the edge holds its first frame.
+  second moves each.
 - The orb is the first of a family of satellites: the button's clear glass
   with the button's colors at rest as its tint, and a still mark in the
   button's white line with its shadow. Each satellite has its own mark
@@ -48,22 +48,21 @@ The notes feed is a Liquid Glass panel next to the button. The module is
   before and after a change to this path.
 - The full panel hides 0.4 s after the pointer leaves it and a 16 pt
   margin. The button beside it counts as on it, and a pressed mouse button,
-  as in a resize, keeps it. A panel that the menu item «Лента заметок» or
-  the shortcut ⌃⌥N opened waits until the pointer has been on it once.
+  as in a resize, keeps it.
+- The panel opens only from the satellite. The app has no menu item and no
+  shortcut for it.
 - The dash in the corner, Escape and a click outside the panel collapse it.
   The dash and the magnifier have a 28 pt hit target, a heavy glyph on a
   soft circle that grows stronger under the pointer, and the hand cursor.
 - The search shows only when it is needed: the magnifier, ⌘F or any typed
   text opens it in place of the heading. Escape closes it, then the panel.
 - The feed shows the newest notes first, in day groups. Search uses the
-  full-text index. The chips filter by kind, by source and by pin.
+  full-text index. The feed has no filter chips.
 - A card starts folded: the title, the source line, the play button and the
-  chevron. Expanded, it shows the summary, the body, the entities, the tags,
-  the links, «Источник» and the actions.
+  chevron. Expanded, it shows the summary and the body, and nothing more.
 - The play button reads the title and the body aloud through the `Speaker`
   trait of `speech-out-contract`. Only one note plays at a time. Without a
-  speaker the button hides. Under Reduce Motion the progress ring stays
-  hidden.
+  speaker the button hides.
 - The panel reads the revision of the store each second, only while it
   shows. A hidden panel runs no timer.
 - Liquid Glass does not draw offscreen. To draw the panel to a file, run
@@ -132,8 +131,5 @@ stays on screen: only the packet moves.
   Record with `xctrace` for a fixed time, then check that it has stopped.
 - The curves of every motion are in `notes-feed` core (`throb`, `packet`,
   `tail`, `edge_flash`, `landing`, `breath`, `bloom` and `settle`).
-- Under Reduce Motion the satellite stays still: no orbit, no beat, no
-  packet and no throb. The tint stays at the button's alpha, and a turn, a
-  bloom or a settle is a short tint of the mark.
 - The dev app logs each happening and its cues as `activity` lines in
   `voice.log`.

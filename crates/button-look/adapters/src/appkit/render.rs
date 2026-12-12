@@ -101,12 +101,6 @@ pub(crate) fn spring_to(layer: &CALayer, to: CATransform3D, spring: Spring) {
     layer.addAnimation_forKey(&animation, Some(&NSString::from_str(HOVER_KEY)));
 }
 
-/// Sets the transform at once, with no animation.
-pub(crate) fn jump_to(layer: &CALayer, to: CATransform3D) {
-    layer.removeAnimationForKey(&NSString::from_str(HOVER_KEY));
-    layer.setTransform(to);
-}
-
 /// Fades the layer opacity from what is on screen to `to` in `seconds`.
 pub(crate) fn fade_opacity(layer: &CALayer, to: f32, seconds: f64) {
     // SAFETY: the presentation layer is a read-only copy of what is on screen.

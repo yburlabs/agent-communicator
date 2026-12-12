@@ -7,9 +7,7 @@
 //! short rest on the mini card expands it into the full panel.
 //!
 //! The full panel hides when the pointer leaves it, after the same grace
-//! time. A panel that the menu or the shortcut opened waits until the
-//! pointer has been on it once, so it does not hide before the user
-//! reaches it. Escape, the dash and a click outside hide it at once.
+//! time. Escape, the dash and a click outside hide it at once.
 
 /// What the feed shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,8 +40,6 @@ pub enum Event {
     PanelIn,
     /// The pointer left the full panel and its margin.
     PanelOut,
-    /// The menu item or the shortcut asks for the full panel.
-    Open,
     /// A click on the orb opens the full panel under the pointer.
     OpenHere,
     /// The dash or Escape collapses the panel.
@@ -82,9 +78,6 @@ pub struct Reveal {
     /// The pointer is on what shows beside the button: the orb of the mini
     /// card, or the full panel and its margin.
     over_feed: bool,
-    /// The pointer has been on the full panel since it opened, so leaving
-    /// it hides the panel.
-    reached: bool,
 }
 
 impl Reveal {
@@ -126,7 +119,6 @@ impl Reveal {
             }
             Event::PanelIn => {
                 self.over_feed = true;
-                self.reached = matches!(self.stage, Stage::Full);
             }
             Event::PanelOut => {
                 self.over_feed = false;
@@ -139,11 +131,10 @@ impl Reveal {
             }
             Event::DwellOver => {
                 if matches!(self.stage, Stage::Mini) && self.over_feed {
-                    self.open(true);
+                    self.open();
                 }
             }
-            Event::Open => self.open(false),
-            Event::OpenHere => self.open(true),
+            Event::OpenHere => self.open(),
             Event::Collapse => self.hide(),
         }
         Step {
@@ -153,20 +144,16 @@ impl Reveal {
         }
     }
 
-    /// Shows the full panel. `here`: the pointer is on the orb, where the
-    /// panel grows from, so it counts as on the panel.
-    const fn open(&mut self, here: bool) {
-        if !matches!(self.stage, Stage::Full) {
-            self.reached = here;
-            self.over_feed = here;
-        }
+    /// Shows the full panel. The pointer is on the orb, where the panel
+    /// grows from, so it counts as on the panel.
+    const fn open(&mut self) {
+        self.over_feed = true;
         self.stage = Stage::Full;
     }
 
     const fn hide(&mut self) {
         self.stage = Stage::Hidden;
         self.over_feed = false;
-        self.reached = false;
     }
 
     /// True if the mini card shows and the pointer is on neither the button
@@ -175,10 +162,10 @@ impl Reveal {
         matches!(self.stage, Stage::Mini) && !self.over_button && !self.over_feed
     }
 
-    /// True if the full panel shows, the pointer has been on it, and it is
-    /// now on neither the panel nor the button.
+    /// True if the full panel shows and the pointer is on neither the
+    /// panel nor the button.
     const fn left_full(self) -> bool {
-        matches!(self.stage, Stage::Full) && self.reached && !self.over_feed && !self.over_button
+        matches!(self.stage, Stage::Full) && !self.over_feed && !self.over_button
     }
 }
 
@@ -229,16 +216,6 @@ mod tests {
     }
 
     #[test]
-    fn a_panel_from_the_menu_waits_for_the_pointer() {
-        let mut reveal = run(&[Event::Open, Event::PanelOut]);
-        assert_eq!(reveal.on(Event::GraceOver).stage, Stage::Full);
-        reveal.on(Event::PanelIn);
-        assert!(reveal.on(Event::PanelOut).start_grace);
-        assert_eq!(reveal.on(Event::GraceOver).stage, Stage::Hidden);
-        assert_eq!(reveal.on(Event::ButtonIn).stage, Stage::Mini);
-    }
-
-    #[test]
     fn a_panel_from_the_orb_hides_when_the_pointer_leaves() {
         let mut reveal = run(&[Event::ButtonIn, Event::ButtonOut, Event::MiniIn]);
         assert_eq!(reveal.on(Event::DwellOver).stage, Stage::Full);
@@ -250,7 +227,13 @@ mod tests {
 
     #[test]
     fn a_pointer_back_in_the_grace_time_keeps_the_panel() {
-        let mut reveal = run(&[Event::Open, Event::PanelIn, Event::PanelOut]);
+        let mut reveal = run(&[
+            Event::ButtonIn,
+            Event::OpenHere,
+            Event::ButtonOut,
+            Event::PanelIn,
+            Event::PanelOut,
+        ]);
         reveal.on(Event::PanelIn);
         assert_eq!(reveal.on(Event::GraceOver).stage, Stage::Full);
         // The button beside the panel counts as on it.

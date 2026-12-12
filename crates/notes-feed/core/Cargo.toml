@@ -9,7 +9,6 @@ publish.workspace = true
 
 [dependencies]
 notes-feed-contract = { path = "../contract", version = "0.1.0" }
-transcript-journal-contract = { path = "../../transcript-journal/contract", version = "0.1.0" }
 voice-notes-contract = { path = "../../voice-notes/contract", version = "0.1.0" }
 
 [lints]

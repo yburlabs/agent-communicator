@@ -8,9 +8,8 @@
 //! scales with a spring; the loops run, the aurora flows, a comet runs along
 //! the figure, and the figure melts into a new one of another family again
 //! and again. A click fires a particle burst, shows the next look and starts
-//! listening: the figure on screen freezes, turns and swells with the sound.
-//! Reduce Motion leaves only 0.2 s crossfades. A drag moves the panel. A
-//! right-click opens a menu.
+//! listening: the figure on screen freezes and turns. A drag moves the
+//! panel. A right-click opens a menu.
 #![expect(
     unsafe_code,
     reason = "an NSView subclass, its menu and its init have no safe binding"
@@ -35,9 +34,8 @@ use objc2_app_kit::{
     NSFloatingWindowLevel, NSGlassEffectView, NSGlassEffectViewStyle, NSMenu, NSMenuDelegate,
     NSPanel, NSResponder, NSScreen, NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView,
     NSWindowCollectionBehavior, NSWindowDidChangeScreenNotification, NSWindowDidMoveNotification,
-    NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
-    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
-    NSWorkspaceScreensDidSleepNotification, NSWorkspaceSessionDidResignActiveNotification,
+    NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace, NSWorkspaceScreensDidSleepNotification,
+    NSWorkspaceSessionDidResignActiveNotification,
 };
 use objc2_core_foundation::CGPoint;
 use objc2_foundation::{
@@ -48,9 +46,8 @@ use objc2_quartz_core::{CAGradientLayer, CALayer, CATransform3D};
 
 use super::LookSource;
 use super::action_menu::{self, ActionMenu, ActionTarget};
-use super::aurora::{AuroraLayers, Mode, Placement};
+use super::aurora::{AuroraLayers, Mode};
 use super::choice_menu::{self, ChoiceMenu, ChoiceTarget};
-use super::command_menu::{self, CommandItem, CommandTarget};
 use super::edge::LiveEdge;
 use super::figure::FigureLayers;
 use super::geometry::{
@@ -59,7 +56,7 @@ use super::geometry::{
 use super::menu::{add_check_for_updates, context_menu};
 use super::notes_menu::{self, NotesMenu, NotesTarget, add_items};
 use super::render::{
-    Burst, LoopTargets, animation_keys, burst, burst_size, fade_opacity, gradient_layer, jump_to,
+    Burst, LoopTargets, animation_keys, burst, burst_size, fade_opacity, gradient_layer,
     paint_gradient, paint_shadow, scale_about_center, shown_transform, spring_to, start_loop,
     stop_loops_from_shown,
 };
@@ -77,8 +74,6 @@ const ACCESSIBILITY_LABEL: &str = "Magic button";
 const REST_ALPHA: f64 = 0.6;
 /// The fade time of the tint and the gradient, in seconds.
 const FADE_SECONDS: f64 = 0.25;
-/// The crossfade time when Reduce Motion is on, in seconds.
-const REDUCED_FADE_SECONDS: f64 = 0.2;
 
 /// The code that hears when listening starts (`true`) or ends (`false`).
 #[derive(Default)]
@@ -134,26 +129,6 @@ impl core::fmt::Debug for HoverHook {
 
 /// The code that a [`ListenHook`] calls.
 type Listener = Box<dyn Fn(bool)>;
-
-/// The code that gives the sound level, from 0 to 1.
-type LevelSource = Box<dyn Fn() -> f32>;
-
-/// The code that gives the sound level, if there is any.
-#[derive(Default)]
-struct LevelHook(RefCell<Option<LevelSource>>);
-
-impl core::fmt::Debug for LevelHook {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(if self.0.borrow().is_some() {
-            "LevelHook(set)"
-        } else {
-            "LevelHook(none)"
-        })
-    }
-}
-
-/// How often the button reads the sound level while it listens, in seconds.
-const LEVEL_INTERVAL_SECONDS: f64 = 1.0 / 30.0;
 
 impl ListenHook {
     fn call(&self, listening: bool) {
@@ -211,30 +186,20 @@ struct Ivars {
     on_look: LookHook,
     /// Tells another module each move of the button, a drag included.
     on_move: MoveHook,
-    /// Gives the sound level while the button listens. It is read about 30 times a second.
-    level_source: LevelHook,
-    /// The timer that reads `level_source`. It runs only while the button listens.
-    level_timer: RefCell<Option<Retained<NSTimer>>>,
     /// The timer that melts the figure into the next one. It runs only on
-    /// hover, with Reduce Motion off.
+    /// hover.
     wander_timer: RefCell<Option<Retained<NSTimer>>>,
     /// The targets of the on/off items in the menu. The items hold them weakly.
     toggle_targets: RefCell<Vec<Retained<ToggleTarget>>>,
     /// The targets of the submenus of actions. The items hold them weakly.
     action_targets: RefCell<Vec<Retained<ActionTarget>>>,
     choice_targets: RefCell<Vec<Retained<ChoiceTarget>>>,
-    /// The targets of the command items in the menu. The items hold them weakly.
-    command_targets: RefCell<Vec<Retained<CommandTarget>>>,
     /// The targets of the text items. The items hold them weakly.
     /// The target of the notes items in the menu. The items hold it weakly.
     notes_target: RefCell<Option<Retained<NotesTarget>>>,
     press: Cell<Option<Press>>,
-    /// Overrides the system Reduce Motion setting, for tests.
-    reduce_motion: Cell<Option<bool>>,
     /// The living edge of the glass: a mask on the stage.
     edge: LiveEdge,
-    /// The edge holds still now, if it was shown.
-    edge_still: Cell<Option<bool>>,
     /// Writes every hover, click and look to stderr too.
     trace: Cell<bool>,
     /// A solid circle in place of the glass, for snapshots only.
@@ -304,13 +269,6 @@ define_class!(
             if let (Some(hook), Some(window)) = (ivars.on_move.0.borrow().as_ref(), self.window()) {
                 hook(glass_in(window.frame()));
             }
-        }
-
-        /// The user turned Reduce Motion on or off: the aurora stops or
-        /// starts to move.
-        #[unsafe(method(displayOptionsDidChange:))]
-        fn display_options_did_change(&self, _notification: &NSNotification) {
-            self.show_mode(self.mode(), false);
         }
 
         #[unsafe(method(mouseDragged:))]
@@ -455,18 +413,13 @@ impl ButtonView {
             on_hover: HoverHook::default(),
             on_look: LookHook::default(),
             on_move: MoveHook::default(),
-            level_source: LevelHook::default(),
-            level_timer: RefCell::new(None),
             wander_timer: RefCell::new(None),
             toggle_targets: RefCell::new(Vec::new()),
             action_targets: RefCell::new(Vec::new()),
             choice_targets: RefCell::new(Vec::new()),
-            command_targets: RefCell::new(Vec::new()),
             notes_target: RefCell::new(None),
             press: Cell::new(None),
-            reduce_motion: Cell::new(None),
             edge: LiveEdge::new(GLASS_SIDE),
-            edge_still: Cell::new(None),
             trace: Cell::new(false),
             fill: OnceCell::new(),
         });
@@ -488,7 +441,7 @@ impl ButtonView {
         // to it, so it lives as long as the view.
         unsafe { this.setMenu(Some(&menu)) };
         this.observe_screen();
-        this.show_mode(Mode::Idle, false);
+        this.show_mode(Mode::Idle);
         this
     }
 
@@ -554,12 +507,6 @@ impl ButtonView {
                     None,
                 );
             }
-            workspace.addObserver_selector_name_object(
-                observer,
-                sel!(displayOptionsDidChange:),
-                Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
-                None,
-            );
             distributed.addObserver_selector_name_object(
                 observer,
                 sel!(screenWillHide:),
@@ -588,12 +535,6 @@ impl ButtonView {
             1.0
         };
         (point.x - center).hypot(point.y - center) <= GLASS_SIDE / 2.0 * scale
-    }
-
-    fn reduce_motion(&self) -> bool {
-        self.ivars().reduce_motion.get().unwrap_or_else(|| {
-            NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
-        })
     }
 
     /// Runs `body` with the layers that the loops move.
@@ -629,18 +570,16 @@ impl ButtonView {
     }
 
     /// Stops the figure loops from where they are on screen, so nothing
-    /// snaps: the figure springs back, or jumps back with `reduce`.
-    fn stop_loops_smoothly(&self, reduce: bool) {
+    /// snaps: the figure springs back.
+    fn stop_loops_smoothly(&self) {
         let spring = self.ivars().look.get().animation.hover_out;
-        let seconds = if reduce { 0.0 } else { FADE_SECONDS };
         self.with_targets(|targets| {
-            stop_loops_from_shown(targets, seconds);
-            let rest = CATransform3D::new_scale(1.0, 1.0, 1.0);
-            if reduce {
-                jump_to(targets.figure, rest);
-            } else {
-                spring_to(targets.figure, rest, spring);
-            }
+            stop_loops_from_shown(targets, FADE_SECONDS);
+            spring_to(
+                targets.figure,
+                CATransform3D::new_scale(1.0, 1.0, 1.0),
+                spring,
+            );
         });
     }
 
@@ -672,30 +611,18 @@ impl ButtonView {
             return;
         }
         let from = if hovered { Mode::Idle } else { Mode::Hover };
-        self.show_mode(from, false);
+        self.show_mode(from);
     }
 
-    /// Shows the current mode after the button was in mode `from`. With
-    /// `new_look`, the look changed too, so the blobs move even if the mode
-    /// stays.
-    fn show_mode(&self, from: Mode, new_look: bool) {
+    /// Shows the current mode after the button was in mode `from`.
+    fn show_mode(&self, from: Mode) {
         let ivars = self.ivars();
         let mode = self.mode();
-        let reduce = self.reduce_motion();
-        let fade = if reduce {
-            REDUCED_FADE_SECONDS
-        } else {
-            FADE_SECONDS
-        };
         let look = ivars.look.get();
-        if ivars.edge_still.get() != Some(reduce) {
-            ivars.edge_still.set(Some(reduce));
-            ivars.edge.show(reduce);
-        }
         if from == Mode::Hover {
-            self.stop_loops_smoothly(reduce);
+            self.stop_loops_smoothly();
         }
-        self.paint_state(fade);
+        self.paint_state(FADE_SECONDS);
         let active = mode != Mode::Idle;
         let (style, alpha) = if active {
             (NSGlassEffectViewStyle::Regular, 1.0)
@@ -708,35 +635,18 @@ impl ButtonView {
         if active == (from != Mode::Idle) {
             ivars.glass.setAlphaValue(alpha);
         } else {
-            fade_alpha(&ivars.glass, alpha, fade);
+            fade_alpha(&ivars.glass, alpha, FADE_SECONDS);
         }
         let (scale, spring) = if active {
             (look.material.hover_scale, look.animation.hover_in)
         } else {
             (1.0, look.animation.hover_out)
         };
-        if reduce {
-            self.jump_glass(scale);
-        } else {
-            self.scale_glass(scale, spring);
-        }
-        let placement = match (reduce, new_look || from != mode) {
-            (false, _) => Placement::Spring,
-            (true, true) => Placement::Fade(REDUCED_FADE_SECONDS),
-            (true, false) => Placement::Jump,
-        };
-        ivars.aurora.place(&look.aurora, mode, placement);
-        if !reduce {
-            ivars.aurora.start_flow(&look.aurora, mode);
-        }
-        ivars
-            .figure
-            .show(&look.figure, mode, reduce, REDUCED_FADE_SECONDS);
-        if mode != Mode::Listening {
-            ivars.aurora.swell(0.0, !reduce);
-            ivars.figure.swell(0.0, !reduce);
-        }
-        if mode == Mode::Hover && !reduce {
+        self.scale_glass(scale, spring);
+        ivars.aurora.place(&look.aurora, mode);
+        ivars.aurora.start_flow(&look.aurora, mode);
+        ivars.figure.show(&look.figure, mode);
+        if mode == Mode::Hover {
             self.start_loops();
             self.wander();
             self.start_wander_timer();
@@ -747,10 +657,10 @@ impl ButtonView {
     }
 
     /// Melts the figure into the next one, while the pointer is on the
-    /// button and Reduce Motion is off.
+    /// button.
     fn wander(&self) {
         let ivars = self.ivars();
-        if self.mode() != Mode::Hover || self.reduce_motion() {
+        if self.mode() != Mode::Hover {
             return;
         }
         let look = ivars.look.get();
@@ -793,15 +703,6 @@ impl ButtonView {
                 &layer,
                 scale_about_center(self.ivars().glass.bounds().size, scale),
                 spring,
-            );
-        }
-    }
-
-    fn jump_glass(&self, scale: f64) {
-        if let Some(layer) = self.ivars().stage.layer() {
-            jump_to(
-                &layer,
-                scale_about_center(self.ivars().glass.bounds().size, scale),
             );
         }
     }
@@ -904,8 +805,7 @@ impl ButtonView {
         let serial = ivars.look.get().serial;
         if ivars.listening.replace(false) {
             trace::event(&format!("click, listening off, serial {serial}"), trace_on);
-            self.show_mode(from, false);
-            self.stop_level_timer();
+            self.show_mode(from);
             ivars.on_listening.call(false);
             return;
         }
@@ -934,10 +834,8 @@ impl ButtonView {
             }
         }
         ivars.listening.set(true);
-        self.show_mode(from, next.is_some());
-        if let Some(look) = next
-            && !self.reduce_motion()
-        {
+        self.show_mode(from);
+        if let Some(look) = next {
             let (particles, seconds, reach) = burst_shape(look.serial);
             let center = CGPoint::new(PANEL_SIDE / 2.0, PANEL_SIDE / 2.0);
             burst(
@@ -951,65 +849,12 @@ impl ButtonView {
                 &look.palette.hover_stops,
             );
         }
-        self.start_level_timer();
         ivars.on_listening.call(true);
     }
 
-    /// Starts to read the level source about 30 times a second, if there is one.
-    fn start_level_timer(&self) {
-        let ivars = self.ivars();
-        if ivars.level_source.0.borrow().is_none() || ivars.level_timer.borrow().is_some() {
-            return;
-        }
-        // The timer holds the block, so the block holds the view only weakly.
-        let view = objc2::rc::Weak::from_retained(&self.retain());
-        let block = RcBlock::new(move |_timer: core::ptr::NonNull<NSTimer>| {
-            if let Some(view) = view.load() {
-                let level = view
-                    .ivars()
-                    .level_source
-                    .0
-                    .borrow()
-                    .as_ref()
-                    .map(|source| source());
-                if let Some(level) = level {
-                    view.set_level(level);
-                }
-            }
-        });
-        // SAFETY: the block takes the timer, as the API says, and it runs on the main
-        // thread: this view and its timer live there.
-        let timer = unsafe {
-            NSTimer::scheduledTimerWithTimeInterval_repeats_block(
-                LEVEL_INTERVAL_SECONDS,
-                true,
-                &block,
-            )
-        };
-        ivars.level_timer.replace(Some(timer));
-    }
-
-    /// Stops the level timer.
-    fn stop_level_timer(&self) {
-        if let Some(timer) = self.ivars().level_timer.take() {
-            timer.invalidate();
-        }
-    }
-
-    /// Swells the aurora and the figure with the sound `level`, 0 to 1,
-    /// while the button listens. Reduce Motion keeps both still.
+    /// Makes the figure throb, for a satellite that sheds a pulse.
     fn throb(&self, throb: Throb) {
-        if self.reduce_motion() && throb != Throb::Stop {
-            return;
-        }
         self.ivars().figure.throb(throb);
-    }
-
-    fn set_level(&self, level: f32) {
-        if self.ivars().listening.get() && !self.reduce_motion() {
-            self.ivars().aurora.swell(level, true);
-            self.ivars().figure.swell(level, true);
-        }
     }
 
     /// Hides the glass and draws a solid circle under the content. Liquid
@@ -1241,12 +1086,6 @@ impl FloatingButton {
         );
     }
 
-    /// Overrides the system Reduce Motion setting; `None` follows the system.
-    pub fn set_reduce_motion(&self, reduce: Option<bool>) {
-        self.view.ivars().reduce_motion.set(reduce);
-        self.view.show_mode(self.view.mode(), false);
-    }
-
     /// Tells if the button listens: a click turned listening on, and no
     /// click has turned it off yet.
     #[must_use]
@@ -1267,22 +1106,8 @@ impl FloatingButton {
         self.view.ivars().on_hover.0.replace(Some(hook));
     }
 
-    /// Reads the sound level from `source`, about 30 times a second, while
-    /// the button listens: an RMS from 0 to 1. It replaces any earlier source.
-    pub fn set_level_source(&self, source: Box<dyn Fn() -> f32>) {
-        self.view.ivars().level_source.0.replace(Some(source));
-    }
-
-    /// Takes the sound level while the button listens: an RMS from 0 to 1,
-    /// about 30 times a second. The aurora and the figure swell with it. Outside
-    /// listening, or with Reduce Motion, it does nothing.
-    pub fn set_level(&self, level: f32) {
-        self.view.set_level(level);
-    }
-
     /// Gives a hook that makes the figure throb, for a satellite that
-    /// sheds its pulses from the figure. Under Reduce Motion it does
-    /// nothing.
+    /// sheds its pulses from the figure.
     pub fn throb_hook(&self) -> Box<dyn Fn(Throb)> {
         let view = self.view.clone();
         Box::new(move |throb| view.throb(throb))
@@ -1292,18 +1117,6 @@ impl FloatingButton {
     #[must_use]
     pub fn figure_throbs(&self) -> usize {
         self.view.ivars().figure.throbs()
-    }
-
-    /// Gives the scale that the aurora swells to now.
-    #[must_use]
-    pub fn aurora_swell(&self) -> f64 {
-        self.view.ivars().aurora.swell_target()
-    }
-
-    /// Gives the scale that the figure swells to now.
-    #[must_use]
-    pub fn figure_swell(&self) -> f64 {
-        self.view.ivars().figure.swell_target()
     }
 
     /// Sets the hover look, as when the mouse enters or leaves the button.
@@ -1482,16 +1295,6 @@ impl FloatingButton {
             add_item(mtm, &menu, &target);
         }
         self.view.ivars().toggle_targets.borrow_mut().push(target);
-    }
-
-    /// Puts an item that runs a command at the top of the right-click menu.
-    pub fn add_command_menu(&self, command: CommandItem) {
-        let mtm = self.view.mtm();
-        let target = command_menu::target(mtm, command);
-        if let Some(menu) = self.view.menu() {
-            command_menu::add_item(mtm, &menu, &target);
-        }
-        self.view.ivars().command_targets.borrow_mut().push(target);
     }
 
     /// Puts the notes switch, its status line and a separator at the top of

@@ -1,7 +1,6 @@
 //! One note card. Folded, it shows the kind symbol, the title, the source
 //! line, the play button and the chevron. A click or the chevron expands
-//! the details: the summary, the body, the entities, the tags, the links,
-//! «Источник» and the actions.
+//! the summary and the body.
 
 use std::rc::Rc;
 
@@ -12,13 +11,13 @@ use objc2_app_kit::{
 };
 use objc2_foundation::NSSize;
 
-use notes_feed::{kind_style, relation_label, source_line, turn_line};
+use notes_feed::{kind_style, source_line};
 use notes_feed_contract::FeedNote;
 
 use super::panel::{Feed, INSET, on_feed};
 use super::ring::Ring;
 use super::views::{ActionTarget, CardView};
-use super::widgets::{Text, icon_button, label, ns, stack, symbol, text_button, tint_color};
+use super::widgets::{Text, icon_button, label, ns, stack, symbol, tint_color};
 
 /// The points between the card edge and its content.
 const PAD: f64 = 12.0;
@@ -32,14 +31,13 @@ pub(crate) struct Card {
     pub(crate) title: String,
     pub(crate) view: Retained<CardView>,
     pub(crate) detail: Retained<NSStackView>,
-    pub(crate) turns: Retained<NSTextField>,
     /// The chevron that expands and folds the card.
     pub(crate) chevron: Retained<NSButton>,
+    /// The target of the chevron. The button holds it weakly, so the card
+    /// keeps it.
+    pub(crate) fold: Retained<ActionTarget>,
     /// The play button, if a speaker is there.
     pub(crate) play: Option<Play>,
-    /// The titles of the detail buttons and their targets. The buttons hold
-    /// the targets weakly, so the card keeps them.
-    pub(crate) buttons: Vec<(String, Retained<ActionTarget>)>,
 }
 
 /// The play button and its progress ring.
@@ -137,37 +135,23 @@ fn card_view(feed: &Rc<Feed>, id: &str) -> Retained<CardView> {
     view
 }
 
-/// The header: the kind symbol, the title, the pin, the play button and the
-/// chevron.
+/// The header: the kind symbol, the title, the play button and the chevron.
 fn header(feed: &Rc<Feed>, note: &FeedNote, expanded: bool) -> Header {
     let mtm = feed.mtm();
     let style = kind_style(&note.kind);
-    let (icon_name, icon_color) = if note.done {
-        ("checkmark.circle.fill", NSColor::systemGreenColor())
-    } else {
-        (style.symbol, tint_color(style.tint))
-    };
-    let icon = symbol(mtm, icon_name, style.label, &icon_color, ICON);
+    let icon = symbol(
+        mtm,
+        style.symbol,
+        style.label,
+        &tint_color(style.tint),
+        ICON,
+    );
     let title = label(mtm, &note.title, Text::Title, 2);
-    if note.done {
-        title.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    }
     let mut header_views: Vec<Retained<NSView>> = vec![
         Retained::clone(&icon).into_super().into_super(),
         Retained::clone(&title).into_super().into_super(),
     ];
     let mut title_takes = CARD_TAKES + ICON + 8.0;
-    if note.pinned {
-        let pin = symbol(
-            mtm,
-            "pin.fill",
-            "Закреплена",
-            &NSColor::systemOrangeColor(),
-            12.0,
-        );
-        header_views.push(pin.into_super().into_super());
-        title_takes += 12.0 + 8.0;
-    }
     let play = feed.has_speaker().then(|| {
         let (holder, play) = play_button(feed, &note.id);
         header_views.push(holder);
@@ -214,21 +198,14 @@ pub(crate) fn build(feed: &Rc<Feed>, note: &FeedNote, offset_s: i32) -> Card {
         fold,
         play,
     } = header(feed, note, expanded);
-    let state = if note.done { " · Сделано" } else { "" };
     let meta = label(
         mtm,
-        &format!("{}{state} · {}", style.label, source_line(note, offset_s)),
+        &format!("{} · {}", style.label, source_line(note, offset_s)),
         Text::Meta,
         1,
     );
 
-    let mut buttons = vec![("Развернуть".to_owned(), fold)];
-    let detail = details(feed, note, &mut buttons);
-    let turns = label(mtm, "", Text::Meta, 0);
-    turns.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    turns.setHidden(true);
-    let before_actions = isize::try_from(detail.arrangedSubviews().count()).unwrap_or(1) - 1;
-    detail.insertArrangedSubview_atIndex(&turns, before_actions.max(0));
+    let detail = details(feed, note);
     detail.setHidden(!expanded);
 
     let content = stack(
@@ -248,7 +225,7 @@ pub(crate) fn build(feed: &Rc<Feed>, note: &FeedNote, offset_s: i32) -> Card {
         super::widgets::fill(&content, &inner, PAD);
     }
 
-    wrap_labels(feed, [(&title, title_takes), (&turns, CARD_TAKES)], &detail);
+    wrap_labels(feed, &title, title_takes, &detail);
 
     view.setAccessibilityElement(true);
     view.setAccessibilityLabel(Some(&ns(&format!(
@@ -260,31 +237,23 @@ pub(crate) fn build(feed: &Rc<Feed>, note: &FeedNote, offset_s: i32) -> Card {
     ))));
     view.setAccessibilityHelp(Some(&ns("Нажмите, чтобы раскрыть заметку")));
 
-    let card = Card {
+    Card {
         id,
         title: note.title.clone(),
         view,
         detail,
-        turns,
         chevron,
+        fold,
         play,
-        buttons,
-    };
-    if feed.is_source_open(&card.id) {
-        fill_turns(feed, &card);
-        card.turns.setHidden(false);
     }
-    card
 }
 
 /// Sets the wrap width of the card's labels, and keeps them for a resize.
-fn wrap_labels(feed: &Feed, fields: [(&Retained<NSTextField>, f64); 2], detail: &NSStackView) {
+fn wrap_labels(feed: &Feed, title: &Retained<NSTextField>, takes: f64, detail: &NSStackView) {
     let width = feed.text_width();
     let mut wrapped = feed.wrapped.borrow_mut();
-    for (field, takes) in fields {
-        field.setPreferredMaxLayoutWidth((width - takes).max(60.0));
-        wrapped.push((Retained::clone(field), takes));
-    }
+    title.setPreferredMaxLayoutWidth((width - takes).max(60.0));
+    wrapped.push((Retained::clone(title), takes));
     for field in detail_labels(detail) {
         field.setPreferredMaxLayoutWidth((width - CARD_TAKES).max(60.0));
         wrapped.push((field, CARD_TAKES));
@@ -300,13 +269,8 @@ fn detail_labels(detail: &NSStackView) -> Vec<Retained<NSTextField>> {
         .collect()
 }
 
-/// The details of `note`: the body, the entities, the tags, the links,
-/// «Источник» and the actions.
-fn details(
-    feed: &Rc<Feed>,
-    note: &FeedNote,
-    buttons: &mut Vec<(String, Retained<ActionTarget>)>,
-) -> Retained<NSStackView> {
+/// The details of `note`: the summary and the body.
+fn details(feed: &Rc<Feed>, note: &FeedNote) -> Retained<NSStackView> {
     let mtm = feed.mtm();
     let detail = stack(mtm, NSUserInterfaceLayoutOrientation::Vertical, 6.0, &[]);
     detail.setAlignment(NSLayoutAttribute::Leading);
@@ -318,108 +282,7 @@ fn details(
         body.setTextColor(Some(&NSColor::labelColor()));
         detail.addArrangedSubview(&body);
     }
-    if !note.entities.is_empty() {
-        let line = format!("Про: {}", note.entities.join(", "));
-        detail.addArrangedSubview(&label(mtm, &line, Text::Meta, 0));
-    }
-    if !note.tags.is_empty() {
-        let tags: Vec<String> = note.tags.iter().map(|tag| format!("#{tag}")).collect();
-        detail.addArrangedSubview(&label(mtm, &tags.join(" "), Text::Meta, 0));
-    }
-    add_links(feed, note, &detail, buttons);
-    detail.addArrangedSubview(&actions(feed, note, buttons));
     detail
-}
-
-/// The buttons that open the linked notes.
-fn add_links(
-    feed: &Rc<Feed>,
-    note: &FeedNote,
-    detail: &NSStackView,
-    buttons: &mut Vec<(String, Retained<ActionTarget>)>,
-) {
-    let mtm = feed.mtm();
-    let weak = Rc::downgrade(feed);
-    for link in &note.links {
-        let arrow = if link.incoming { "←" } else { "→" };
-        let relation = relation_label(&link.relation);
-        let title = if link.relation == "about" {
-            format!("{arrow} {}", link.title)
-        } else {
-            format!("{arrow} {} · {relation}", link.title)
-        };
-        let to = link.note_id.clone();
-        let target = on_feed(mtm, &weak, move |owner| owner.jump(&to));
-        let button = text_button(mtm, &title, "", &target);
-        button.setBordered(false);
-        button.setContentTintColor(Some(&NSColor::linkColor()));
-        button.setToolTip(Some(&ns("Перейти к заметке")));
-        detail.addArrangedSubview(&button);
-        buttons.push((title, target));
-    }
-}
-
-/// What an action button does to the feed.
-type Run = Box<dyn Fn(&Rc<Feed>)>;
-
-/// The row of actions: «Источник», pin, done and copy.
-fn actions(
-    feed: &Rc<Feed>,
-    note: &FeedNote,
-    buttons: &mut Vec<(String, Retained<ActionTarget>)>,
-) -> Retained<NSStackView> {
-    let mtm = feed.mtm();
-    let weak = Rc::downgrade(feed);
-    let style = kind_style(&note.kind);
-    let mut actions: Vec<Retained<NSView>> = Vec::new();
-    let mut action = |title: &str, name: &str, run: Run| {
-        let target = on_feed(mtm, &weak, move |owner| run(owner));
-        let button = text_button(mtm, title, name, &target);
-        actions.push(button.into_super().into_super());
-        buttons.push((title.to_owned(), target));
-    };
-    let source_id = note.id.clone();
-    action(
-        "Источник",
-        "waveform",
-        Box::new(move |owner| owner.toggle_source(&source_id)),
-    );
-    let (pin_title, pin_symbol) = if note.pinned {
-        ("Открепить", "pin.slash")
-    } else {
-        ("Закрепить", "pin")
-    };
-    let pin_id = note.id.clone();
-    action(
-        pin_title,
-        pin_symbol,
-        Box::new(move |owner| owner.set_pinned(&pin_id)),
-    );
-    if style.can_be_done {
-        let (done_title, done_symbol) = if note.done {
-            ("Вернуть", "arrow.uturn.backward")
-        } else {
-            ("Сделано", "checkmark")
-        };
-        let done_id = note.id.clone();
-        action(
-            done_title,
-            done_symbol,
-            Box::new(move |owner| owner.set_done(&done_id)),
-        );
-    }
-    let copy_id = note.id.clone();
-    let copy = on_feed(mtm, &weak, move |owner| owner.copy(&copy_id));
-    let copy_button = icon_button(mtm, "doc.on.doc", "Копировать", &copy);
-    actions.push(copy_button.into_super().into_super());
-    buttons.push(("Копировать".to_owned(), copy));
-    let refs: Vec<&NSView> = actions.iter().map(|part| &**part).collect();
-    stack(
-        mtm,
-        NSUserInterfaceLayoutOrientation::Horizontal,
-        6.0,
-        &refs,
-    )
 }
 
 /// The symbol of the chevron: down to expand, up to fold.
@@ -429,21 +292,6 @@ pub(crate) const fn chevron_symbol(expanded: bool) -> &'static str {
     } else {
         "chevron.down"
     }
-}
-
-/// Reads the source turns of `card` into its turns label.
-pub(crate) fn fill_turns(feed: &Feed, card: &Card) {
-    let app = feed.note(&card.id).and_then(|note| note.source.app);
-    let text = match feed.turns(&card.id) {
-        Ok(turns) if turns.is_empty() => "Реплик не найдено.".to_owned(),
-        Ok(turns) => turns
-            .iter()
-            .map(|turn| turn_line(turn, app.as_deref(), feed_offset()))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Err(error) => format!("Не удалось прочитать реплики: {error}"),
-    };
-    card.turns.setStringValue(&ns(&text));
 }
 
 /// The local time zone offset, as the feed uses it.

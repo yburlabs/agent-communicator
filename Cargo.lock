@@ -1128,7 +1128,6 @@ name = "notes-feed"
 version = "0.1.0"
 dependencies = [
  "notes-feed-contract",
- "transcript-journal-contract",
  "voice-notes-contract",
 ]
 

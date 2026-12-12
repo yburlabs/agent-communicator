@@ -171,32 +171,6 @@ impl EngineSwitch {
         )
     }
 
-    /// Start the worker of the chosen downloaded voice, so the first speech does
-    /// not wait for the model. It warms one engine, the first that a language
-    /// (`ru`, then `en`) picks. An engine that the choice does not name stays cold.
-    pub fn warm(&self) {
-        let prefs = self.store.load();
-        for code in ["ru", "en"] {
-            let planned = decide(
-                &prefs,
-                code,
-                &self.system_voices(),
-                &[],
-                &self.extra_voices(),
-            );
-            if let Some(Plan {
-                language,
-                engine: Engine::Extra { engine, voice },
-            }) = planned
-            {
-                if let Some(extra) = self.extras.iter().find(|e| e.engine() == engine) {
-                    extra.warm(&voice, &language);
-                }
-                return;
-            }
-        }
-    }
-
     /// How ready a downloaded voice is. A voice of macOS needs no warm-up.
     #[must_use]
     pub fn extra_warm_state(&self, engine: &str, voice: &str, language: &str) -> WarmState {
@@ -470,30 +444,6 @@ mod tests {
         fn stop(&self) {}
 
         fn release(&self) {}
-    }
-
-    #[test]
-    fn warm_loads_only_the_downloaded_voice_that_the_choice_names() {
-        let fake = Arc::new(Fake::default());
-        let extras: Vec<Arc<dyn ExtraSpeaker>> = vec![Arc::<Fake>::clone(&fake)];
-        let chosen = Preferences {
-            ru: Choice::Extra {
-                engine: "fake".to_owned(),
-                voice: "v".to_owned(),
-            },
-            ..auto()
-        };
-        let piper = Arc::new(Counting::default());
-        switch(chosen, &piper).with_extras(extras.clone()).warm();
-        assert_eq!(
-            *fake.warmed.lock().unwrap(),
-            vec![("v".to_owned(), "ru".to_owned())]
-        );
-        // Auto picks no downloaded voice, so nothing loads.
-        let idle = Arc::new(Fake::default());
-        let none: Vec<Arc<dyn ExtraSpeaker>> = vec![Arc::<Fake>::clone(&idle)];
-        switch(auto(), &piper).with_extras(none).warm();
-        assert!(idle.warmed.lock().unwrap().is_empty());
     }
 
     #[test]

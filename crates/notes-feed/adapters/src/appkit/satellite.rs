@@ -19,9 +19,8 @@ use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAccessibility, NSAutoresizingMaskOptions, NSBackingStoreType, NSBox, NSBoxType, NSColor,
-    NSFloatingWindowLevel, NSFont, NSFontWeightSemibold, NSGlassEffectView, NSGlassEffectViewStyle,
-    NSPanel, NSTextAlignment, NSTextField, NSTitlePosition, NSView, NSWindowCollectionBehavior,
-    NSWindowStyleMask,
+    NSFloatingWindowLevel, NSGlassEffectView, NSGlassEffectViewStyle, NSPanel, NSTitlePosition,
+    NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_graphics::CGMutablePath;
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, ns_string};
@@ -45,7 +44,6 @@ pub(crate) struct Satellite {
     orb: Retained<NSView>,
     glass: Retained<NSGlassEffectView>,
     solid: Retained<NSBox>,
-    count: Retained<NSTextField>,
     /// A screen-like backdrop and the button's place, drawn only in
     /// snapshots.
     backdrop: Retained<NSBox>,
@@ -121,17 +119,6 @@ impl Satellite {
         }
         let art = SatelliteArt::new(mtm, &orb, &host);
         orb.addSubview(art.art_view());
-        let count = NSTextField::labelWithString(&ns(""), mtm);
-        count.setAlignment(NSTextAlignment::Center);
-        // SAFETY: the weight is a constant that AppKit defines.
-        let weight = unsafe { NSFontWeightSemibold };
-        count.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
-            11.0, weight,
-        )));
-        count.setTextColor(Some(&NSColor::labelColor()));
-        // The orb shows no number: the count is its tooltip and its label.
-        count.setHidden(true);
-        orb.addSubview(&count);
         host.addSubview(art.effects_view());
         host.addSubview(&orb);
         orb.setAccessibilityElement(true);
@@ -141,7 +128,6 @@ impl Satellite {
             orb,
             glass,
             solid,
-            count,
             backdrop,
             stand_in,
             orbit: Cell::new(Orbit::around(Rect::new(0.0, 0.0, 64.0, 64.0))),
@@ -185,11 +171,6 @@ impl Satellite {
         self.art.lay_out(side);
         self.art
             .show_planet(local(button), !self.stand_in.isHidden());
-        let text_height = 14.0;
-        self.count.setFrame(NSRect::new(
-            NSPoint::new(0.0, (side - text_height) / 2.0),
-            NSSize::new(side, text_height),
-        ));
         self.park(angle);
     }
 
@@ -239,18 +220,13 @@ impl Satellite {
         self.orbit.get().orb_at(self.angle.get())
     }
 
-    /// Sets the count in the orb, and the newest title as its tooltip.
-    pub(crate) fn set_text(&self, badge: &str, title: &str, label: &str) {
-        self.count.setStringValue(&ns(badge));
-        let size = if badge.len() > 2 { 8.5 } else { 11.0 };
-        // SAFETY: the weight is a constant that AppKit defines.
-        let weight = unsafe { NSFontWeightSemibold };
-        self.count
-            .setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
-                size, weight,
-            )));
+    /// Sets the newest title as the orb's tooltip and label.
+    pub(crate) fn set_text(&self, title: &str) {
         self.orb.setToolTip(Some(&ns(title)));
-        self.orb.setAccessibilityLabel(Some(&ns(label)));
+        self.orb.setAccessibilityLabel(Some(&ns(&format!(
+            "{}. {title}",
+            notes_feed::FEED_MARK.name
+        ))));
     }
 
     /// Starts to circle the button from where the orb rests: one turn in
@@ -395,11 +371,6 @@ impl Satellite {
     /// The content view, to draw it into a file.
     pub(crate) fn content(&self) -> Option<Retained<NSView>> {
         self.window.contentView()
-    }
-
-    /// The count that the orb shows.
-    pub(crate) fn badge(&self) -> String {
-        self.count.stringValue().to_string()
     }
 }
 

@@ -13,7 +13,7 @@ use crate::place::Rect;
 const GAP_SHARE: f64 = 1.0 / 3.0;
 /// The angles that [`Orbit::free_arc`] tries on one circle.
 const ARC_STEPS: u32 = 720;
-/// The smallest orb side, so the count stays readable.
+/// The smallest orb side, so the orb stays easy to hit.
 const MIN_ORB: f64 = 20.0;
 /// The seconds of one full circle: slow, so it never pulls the eye.
 pub const ORBIT_SECONDS: f64 = 14.0;
@@ -155,21 +155,11 @@ pub fn on_orb(orb: Rect, x: f64, y: f64, slop: f64) -> bool {
     (x - center_x).hypot(y - center_y) <= radius
 }
 
-/// The count inside the orb: the number of today's notes, at most «99+».
-#[must_use]
-pub fn badge(today: usize) -> String {
-    if today > 99 {
-        "99+".to_owned()
-    } else {
-        today.to_string()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use core::f64::consts::{FRAC_PI_4, PI};
 
-    use super::{Orbit, badge, bounce, on_orb};
+    use super::{Orbit, bounce, on_orb};
     use crate::place::Rect;
 
     const SCREEN: Rect = Rect::new(0.0, 0.0, 1440.0, 900.0);
@@ -273,12 +263,5 @@ mod tests {
             near(seconds, super::ORBIT_SECONDS),
             "as fast as an orbit at most"
         );
-    }
-
-    #[test]
-    fn the_badge_caps_at_99() {
-        assert_eq!(badge(0), "0");
-        assert_eq!(badge(7), "7");
-        assert_eq!(badge(120), "99+");
     }
 }

@@ -1,15 +1,14 @@
-//! Small builders for the views of the feed: labels, symbols, buttons,
-//! chips and Auto Layout pins.
+//! Small builders for the views of the feed: labels, symbols, buttons and
+//! Auto Layout pins.
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAccessibility, NSBox, NSBoxType, NSButton, NSButtonType, NSCellImagePosition, NSColor,
-    NSControlSize, NSControlStateValueOff, NSControlStateValueOn, NSFont, NSImage, NSImageView,
-    NSLayoutConstraintOrientation, NSLineBreakMode, NSStackView, NSTextField, NSTitlePosition,
+    NSAccessibility, NSButton, NSCellImagePosition, NSColor, NSFont, NSImage, NSImageView,
+    NSLayoutConstraintOrientation, NSLineBreakMode, NSStackView, NSTextField,
     NSUserInterfaceLayoutOrientation, NSView,
 };
-use objc2_foundation::{NSSize, NSString};
+use objc2_foundation::NSString;
 
 use notes_feed::Tint;
 
@@ -146,115 +145,6 @@ pub(crate) fn icon_button(
     button.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
     target.bind(&button);
     button
-}
-
-/// A small borderless button with `title` on one line, and the SF Symbol
-/// `name` in front if it is not empty. `target` runs on a click.
-pub(crate) fn text_button(
-    mtm: MainThreadMarker,
-    title: &str,
-    name: &str,
-    target: &ActionTarget,
-) -> Retained<NSButton> {
-    let button = NSButton::new(mtm);
-    button.setTitle(&ns(title));
-    button.setBordered(false);
-    button.setControlSize(NSControlSize::Small);
-    button.setFont(Some(&NSFont::systemFontOfSize(11.0)));
-    button.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-    button.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
-    if let Some(image) = (!name.is_empty())
-        .then(|| symbol_image(name, title))
-        .flatten()
-    {
-        button.setImage(Some(&image));
-        button.setImagePosition(NSCellImagePosition::ImageLeading);
-    }
-    button.setContentCompressionResistancePriority_forOrientation(
-        750.0,
-        NSLayoutConstraintOrientation::Horizontal,
-    );
-    target.bind(&button);
-    button
-}
-
-/// The height of a filter chip.
-const CHIP_HEIGHT: f64 = 24.0;
-
-/// A filter chip: a capsule with a toggle button that `target` flips. The
-/// capsule is a custom box, so it draws its fill in light and dark mode,
-/// under Increase Contrast and offscreen.
-pub(crate) fn chip(
-    mtm: MainThreadMarker,
-    title: &str,
-    name: &str,
-    tint: Option<Tint>,
-    target: &ActionTarget,
-) -> (Retained<NSBox>, Retained<NSButton>) {
-    let button = text_button(mtm, title, name, target);
-    button.setButtonType(NSButtonType::PushOnPushOff);
-    let capsule = NSBox::new(mtm);
-    capsule.setBoxType(NSBoxType::Custom);
-    capsule.setTitlePosition(NSTitlePosition::NoTitle);
-    capsule.setBorderWidth(0.0);
-    capsule.setCornerRadius(CHIP_HEIGHT / 2.0);
-    capsule.setContentViewMargins(NSSize::ZERO);
-    if let Some(inner) = capsule.contentView() {
-        inner.addSubview(&button);
-        button.setTranslatesAutoresizingMaskIntoConstraints(false);
-        button
-            .leadingAnchor()
-            .constraintEqualToAnchor_constant(&inner.leadingAnchor(), 10.0)
-            .setActive(true);
-        button
-            .trailingAnchor()
-            .constraintEqualToAnchor_constant(&inner.trailingAnchor(), -10.0)
-            .setActive(true);
-        button
-            .centerYAnchor()
-            .constraintEqualToAnchor(&inner.centerYAnchor())
-            .setActive(true);
-    }
-    capsule.setTranslatesAutoresizingMaskIntoConstraints(false);
-    capsule
-        .heightAnchor()
-        .constraintEqualToConstant(CHIP_HEIGHT)
-        .setActive(true);
-    set_chip(&capsule, &button, tint, false);
-    (capsule, button)
-}
-
-/// Shows a chip as on or off. An on chip takes the accent color; an off
-/// chip a soft fill of its tint, or gray without one. A borderless button tints its
-/// title and its symbol with `contentTintColor`.
-pub(crate) fn set_chip(capsule: &NSBox, button: &NSButton, tint: Option<Tint>, on: bool) {
-    button.setState(if on {
-        NSControlStateValueOn
-    } else {
-        NSControlStateValueOff
-    });
-    let (fill, text) = if on {
-        (
-            NSColor::controlAccentColor(),
-            NSColor::alternateSelectedControlTextColor(),
-        )
-    } else {
-        // A tinted text can be hard to read, such as yellow on light glass,
-        // so the tint goes to a soft fill and the text stays a label color.
-        (
-            tint.map_or_else(NSColor::quaternarySystemFillColor, |tint| {
-                tint_color(tint).colorWithAlphaComponent(0.16)
-            }),
-            NSColor::labelColor(),
-        )
-    };
-    capsule.setFillColor(&fill);
-    button.setContentTintColor(Some(&text));
-    button.setAccessibilityValueDescription(Some(&ns(if on {
-        "включён"
-    } else {
-        "выключен"
-    })));
 }
 
 /// A stack of `views` along `orientation`, `spacing` points apart.

@@ -39,11 +39,7 @@ pub const AURORA_BLOBS: usize = 4;
 /// - Idle: the blobs drift very slowly on their paths, at a low frame
 ///   rate, so the field looks alive and costs almost nothing.
 /// - Hover: the blobs drift faster, breathe, and the field turns.
-/// - Listening: the blobs gather near the center and swirl fast. The
-///   sound level makes the whole field swell.
-///
-/// If the user turns on Reduce Motion, the field holds still in every
-/// mode, and the sound level does not move it.
+/// - Listening: the blobs gather near the center and swirl fast.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Aurora {
     /// The blobs, from the bottom one to the top one.
@@ -115,11 +111,8 @@ pub struct Drift {
 ///   from `button_look::next_figure`, and a short bright comet runs along
 ///   it.
 /// - Listening: the shape on screen at the click freezes for the whole
-///   session. The comet runs on it, it turns, and the sound level makes it
-///   swell. When listening ends, the figure goes back to idle.
-///
-/// If the user turns on Reduce Motion, the figure holds still in every
-/// mode, and the sound level does not move it.
+///   session. The comet runs on it, and it turns. When listening ends, the
+///   figure goes back to idle.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Figure {
     /// The curve and the 2 shapes that it morphs between.
@@ -306,9 +299,6 @@ pub struct Material {
 }
 
 /// The motion of the button.
-///
-/// If the user turns on Reduce Motion, use only a 0.2 s crossfade. Ignore
-/// the springs and the loops.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Animation {
     /// The spring from rest to hover.

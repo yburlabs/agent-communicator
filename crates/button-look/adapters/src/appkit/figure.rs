@@ -3,8 +3,7 @@
 //! The line draws the curve. The echo draws it again, faint and a little
 //! later. The comet is a short bright piece of the line that runs along
 //! it. The spin layer turns the figure, the throb layer inside it swells
-//! it for a moment as it sheds a pulse, and the swell layer inside that
-//! scales it with the sound level.
+//! it for a moment as it sheds a pulse.
 //!
 //! The modes:
 //!
@@ -12,7 +11,7 @@
 //! - Hover: it melts from one figure into the next, of another family,
 //!   one morph per call to [`FigureLayers::wander`].
 //! - Listening: the shape on screen at the click freezes. The comet runs
-//!   on it, the figure turns, and the sound level swells it.
+//!   on it, and the figure turns.
 //!
 //! Core Animation morphs the paths: each mode or step builds its paths
 //! once, and the render server blends them on every frame. Every path has
@@ -34,15 +33,14 @@ use objc2_core_graphics::{CGMutablePath, CGPath};
 use objc2_foundation::{NSArray, NSNumber, NSString, ns_string};
 use objc2_quartz_core::{
     CAAnimation, CABasicAnimation, CACurrentMediaTime, CAFrameRateRange, CAKeyframeAnimation,
-    CALayer, CAMediaTiming, CAMediaTimingFunction, CAShapeLayer, CATransaction, CATransform3D,
-    CATransition, NSValueCATransform3DAdditions, kCAFillModeBackwards, kCALineCapRound,
-    kCALineJoinRound, kCAMediaTimingFunctionEaseInEaseOut, kCAMediaTimingFunctionEaseOut,
-    kCAMediaTimingFunctionLinear, kCATransitionFade,
+    CALayer, CAMediaTiming, CAMediaTimingFunction, CAShapeLayer, CATransaction,
+    kCAFillModeBackwards, kCALineCapRound, kCALineJoinRound, kCAMediaTimingFunctionEaseInEaseOut,
+    kCAMediaTimingFunctionEaseOut, kCAMediaTimingFunctionLinear,
 };
 
 use super::aurora::Mode;
 use super::render::ns_color;
-use super::style::{FigureMotion, morph_steps, swell_scale};
+use super::style::{FigureMotion, morph_steps};
 
 /// The points on each path. Every path of a figure has this many, so Core
 /// Animation can blend any 2 of them.
@@ -53,8 +51,6 @@ const MORPH_STEPS: u32 = 16;
 const COMET_WIDTH: f64 = 1.9;
 /// The time in which a new shape or mode blends in, in seconds.
 const BLEND_SECONDS: f64 = 0.45;
-/// The time in which the swell follows a new sound level, in seconds.
-const SWELL_SECONDS: f64 = 0.12;
 /// The highest frame rate of the idle morph, as for the aurora.
 const IDLE_FRAME_RATE: f32 = 15.0;
 /// The time of one hover step, as a share of the morph period: a melt
@@ -84,12 +80,11 @@ const THROB_WIDTH: f64 = 0.7;
 /// The keys of the animations that loop while a mode lasts.
 const FLOW_KEYS: [&str; 4] = [MORPH_KEY, COMET_END_KEY, COMET_START_KEY, SPIN_KEY];
 
-/// The spin, swell and shape layers of the figure.
+/// The spin, throb and shape layers of the figure.
 #[derive(Debug)]
 pub(crate) struct FigureLayers {
     spin: Retained<CALayer>,
     throb: Retained<CALayer>,
-    swell: Retained<CALayer>,
     echo: Retained<CAShapeLayer>,
     line: Retained<CAShapeLayer>,
     comet: Retained<CAShapeLayer>,
@@ -209,9 +204,6 @@ impl FigureLayers {
         let throb = CALayer::new();
         throb.setFrame(frame);
         spin.addSublayer(&throb);
-        let swell = CALayer::new();
-        swell.setFrame(frame);
-        throb.addSublayer(&swell);
         let shape = || {
             let layer = CAShapeLayer::new();
             layer.setFrame(frame);
@@ -221,7 +213,7 @@ impl FigureLayers {
                 layer.setLineCap(kCALineCapRound);
                 layer.setLineJoin(kCALineJoinRound);
             };
-            swell.addSublayer(&layer);
+            throb.addSublayer(&layer);
             layer
         };
         let echo = shape();
@@ -231,7 +223,6 @@ impl FigureLayers {
         Self {
             spin,
             throb,
-            swell,
             echo,
             line,
             comet,
@@ -291,12 +282,8 @@ impl FigureLayers {
     /// - Idle morphs a little around the current curve.
     /// - Hover holds the shape on screen; [`Self::wander`] moves it on.
     /// - Listening freezes the shape on screen.
-    ///
-    /// With `reduce`, the figure holds still and changes with a crossfade
-    /// of `fade` seconds.
-    pub(crate) fn show(&self, figure: &Figure, mode: Mode, reduce: bool, fade: f64) {
+    pub(crate) fn show(&self, figure: &Figure, mode: Mode) {
         let motion = FigureMotion::of(mode == Mode::Idle, mode == Mode::Listening);
-        let size = self.spin.bounds().size;
         let curve = self.curve(figure);
         self.current.set(Some(curve));
         let on_screen = [&self.echo, &self.line].map(|layer| shown_path(layer));
@@ -308,27 +295,6 @@ impl FigureLayers {
         let [echo_shown, line_shown] = on_screen;
         quietly(|| {
             self.remove_flow();
-            if reduce {
-                let built = figure_frames(&curve, &[0.0], POINTS)
-                    .first()
-                    .map(|points| build_path(points, size));
-                let frozen = line_shown.as_deref().filter(|_| mode == Mode::Listening);
-                let path: Option<&CGPath> = frozen.or_else(|| built.as_deref().map(|p| &**p));
-                let crossfade = CATransition::animation();
-                // SAFETY: kCATransitionFade is a constant that Core Animation sets at load time.
-                crossfade.setType(unsafe { kCATransitionFade });
-                crossfade.setDuration(fade);
-                self.swell
-                    .addAnimation_forKey(&crossfade, Some(ns_string!("figure-crossfade")));
-                for layer in [&self.echo, &self.line, &self.comet] {
-                    layer.setPath(path);
-                }
-                self.echo.setOpacity(0.0);
-                self.comet.setOpacity(0.0);
-                self.spin
-                    .setTransform(CATransform3D::new_scale(1.0, 1.0, 1.0));
-                return;
-            }
             let period = figure.morph_period_s * motion.pace;
             let now = self.spin.convertTime_fromLayer(CACurrentMediaTime(), None);
             if mode == Mode::Idle {
@@ -510,34 +476,6 @@ impl FigureLayers {
             .removeAnimationForKey(&NSString::from_str(SPIN_KEY));
     }
 
-    /// Swells the figure to the scale of the sound `level`, 0 to 1. It
-    /// eases from the scale on screen, or jumps with `smooth` false.
-    pub(crate) fn swell(&self, level: f32, smooth: bool) {
-        let to = swell_scale(f64::from(level));
-        // SAFETY: the presentation layer is a read-only copy of what is on screen.
-        let shown = unsafe { self.swell.presentationLayer() };
-        let from = shown.map_or_else(|| self.swell.transform(), |shown| shown.transform());
-        quietly(|| {
-            self.swell
-                .setTransform(CATransform3D::new_scale(to, to, 1.0));
-            if smooth {
-                let animation =
-                    CABasicAnimation::animationWithKeyPath(Some(ns_string!("transform")));
-                animation.setDuration(SWELL_SECONDS);
-                // SAFETY: valueWithCATransform3D: boxes a plain struct, which a transform takes.
-                unsafe {
-                    animation.setFromValue(Some(&object(
-                        objc2_foundation::NSValue::valueWithCATransform3D(from),
-                    )));
-                };
-                self.swell
-                    .addAnimation_forKey(&animation, Some(ns_string!("figure-swell")));
-            } else {
-                self.swell.removeAnimationForKey(ns_string!("figure-swell"));
-            }
-        });
-    }
-
     /// Plays `throb`: the figure swells and its line grows bolder, then
     /// settles. A repeating throb replaces the last one; one throb plays
     /// over it.
@@ -600,11 +538,6 @@ impl FigureLayers {
                 unsafe { self.throb.animationForKey(&NSString::from_str(key)) }.is_some()
             })
             .count()
-    }
-
-    /// Gives the scale that the swell goes to.
-    pub(crate) fn swell_target(&self) -> f64 {
-        self.swell.transform().m11
     }
 
     /// Tells if the line has a path.

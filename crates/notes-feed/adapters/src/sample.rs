@@ -2,13 +2,13 @@
 
 use std::cell::{Cell, RefCell};
 
-use notes_feed_contract::{FeedError, FeedLink, FeedNote, FeedStore, Filter, Source, Turn};
+use notes_feed_contract::{FeedError, FeedNote, FeedStore, Filter, Source};
 
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 
-/// A [`FeedStore`] that holds its notes in memory. Pin and done change the
-/// notes, and [`SampleStore::add`] adds one, as the note taker does.
+/// A [`FeedStore`] that holds its notes in memory. [`SampleStore::add`]
+/// adds one, as the note taker does.
 #[derive(Debug, Default)]
 pub struct SampleStore {
     notes: RefCell<Vec<FeedNote>>,
@@ -42,30 +42,12 @@ impl SampleStore {
     fn bump(&self) {
         self.revision.set(self.revision.get() + 1);
     }
-
-    fn change(&self, id: &str, edit: impl FnOnce(&mut FeedNote)) -> Result<(), FeedError> {
-        let mut notes = self.notes.borrow_mut();
-        let note = notes
-            .iter_mut()
-            .find(|note| note.id == id)
-            .ok_or_else(|| FeedError::NoNote(id.to_owned()))?;
-        edit(note);
-        drop(notes);
-        self.bump();
-        Ok(())
-    }
 }
 
 fn matches(note: &FeedNote, filter: &Filter) -> bool {
     let words = filter.text.to_lowercase();
     let text = format!("{} {} {}", note.title, note.summary, note.body).to_lowercase();
     words.split_whitespace().all(|word| text.contains(word))
-        && filter.kind.as_ref().is_none_or(|kind| *kind == note.kind)
-        && filter
-            .source
-            .as_ref()
-            .is_none_or(|source| *source == note.source.kind)
-        && (!filter.pinned_only || note.pinned)
 }
 
 impl FeedStore for SampleStore {
@@ -80,40 +62,6 @@ impl FeedStore for SampleStore {
         found.sort_by_key(|note| core::cmp::Reverse(note.created_at_ms));
         found.truncate(limit);
         Ok(found)
-    }
-
-    fn turns(&self, id: &str) -> Result<Vec<Turn>, FeedError> {
-        let notes = self.notes.borrow();
-        let note = notes
-            .iter()
-            .find(|note| note.id == id)
-            .ok_or_else(|| FeedError::NoNote(id.to_owned()))?;
-        let at = note.source.at_ms;
-        let theirs = if note.source.kind == "self" {
-            "input:BuiltInMicrophoneDevice"
-        } else {
-            "output:us.zoom.xos"
-        };
-        Ok(vec![
-            Turn {
-                channel: theirs.to_owned(),
-                text: note.summary.clone(),
-                at_ms: at,
-            },
-            Turn {
-                channel: "input:BuiltInMicrophoneDevice".to_owned(),
-                text: "Да, запишу.".to_owned(),
-                at_ms: at + MINUTE,
-            },
-        ])
-    }
-
-    fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), FeedError> {
-        self.change(id, |note| note.pinned = pinned)
-    }
-
-    fn set_done(&self, id: &str, done: bool) -> Result<(), FeedError> {
-        self.change(id, |note| note.done = done)
     }
 
     fn revision(&self) -> Result<i64, FeedError> {
@@ -149,11 +97,6 @@ fn sample(
             app: source.1.map(str::to_owned),
             at_ms: now_ms - ago - 2 * MINUTE,
         },
-        entities: vec![],
-        tags: vec![],
-        done: false,
-        pinned: false,
-        links: vec![],
     }
 }
 
@@ -210,7 +153,7 @@ const SAMPLES: [Sample; 8] = [
         ME,
         "Лента заметок рядом с кнопкой",
         "Показывать короткую карточку при наведении на кнопку.",
-        "Мини-карточка показывает число заметок за сегодня и последнюю заметку. Наведение раскрывает полную ленту.",
+        "Спутник показывает последнюю заметку. Наведение раскрывает полную ленту.",
     ),
     (
         "n5",
@@ -253,36 +196,12 @@ const SAMPLES: [Sample; 8] = [
 /// The sample notes, oldest first.
 #[must_use]
 pub fn sample_notes(now_ms: i64) -> Vec<FeedNote> {
-    let mut notes: Vec<FeedNote> = SAMPLES
+    SAMPLES
         .iter()
         .map(|&(id, ago, kind, source, title, summary, body)| {
             sample(id, now_ms, ago, kind, source, title, summary, body)
         })
-        .collect();
-    if let Some(task) = notes.iter_mut().find(|note| note.id == "n8") {
-        task.pinned = true;
-        task.entities = vec!["Анна Петрова".to_owned(), "версия 1.4".to_owned()];
-        task.tags = vec!["релиз".to_owned()];
-        task.links = vec![
-            FeedLink {
-                note_id: "n2".to_owned(),
-                title: "Релиз в пятницу".to_owned(),
-                relation: "about".to_owned(),
-                incoming: false,
-            },
-            FeedLink {
-                note_id: "n3".to_owned(),
-                title: "Анна Петрова — релиз-менеджер".to_owned(),
-                relation: "about".to_owned(),
-                incoming: false,
-            },
-        ];
-    }
-    if let Some(fact) = notes.iter_mut().find(|note| note.id == "n1") {
-        fact.done = false;
-        fact.tags = vec!["sqlite".to_owned(), "поиск".to_owned()];
-    }
-    notes
+        .collect()
 }
 
 #[cfg(test)]
@@ -293,26 +212,18 @@ mod tests {
     const NOW: i64 = 1_796_904_000_000;
 
     #[test]
-    fn the_store_filters_and_counts_changes() {
+    fn the_store_searches_and_counts_changes() {
         let store = SampleStore::with_notes(NOW);
         let all = store.notes(&Filter::default(), 100).unwrap();
         assert_eq!(all.len(), 8);
         assert_eq!(all[0].id, "n8");
-        let calls = Filter {
-            source: Some("call".to_owned()),
-            ..Filter::default()
+        let fts = Filter {
+            text: "fts5".to_owned(),
         };
-        assert_eq!(store.notes(&calls, 100).unwrap().len(), 4);
+        assert_eq!(store.notes(&fts, 100).unwrap()[0].id, "n1");
         let before = store.revision().unwrap();
-        store.set_pinned("n1", true).unwrap();
+        store.add(all[0].clone());
         assert!(store.revision().unwrap() > before);
-        let pinned = Filter {
-            pinned_only: true,
-            ..Filter::default()
-        };
-        assert_eq!(store.notes(&pinned, 100).unwrap().len(), 2);
-        assert!(store.set_done("none", true).is_err());
-        assert_eq!(store.turns("n8").unwrap().len(), 2);
     }
 }
 

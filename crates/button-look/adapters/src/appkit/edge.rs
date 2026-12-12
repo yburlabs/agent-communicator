@@ -1,7 +1,6 @@
 //! The living edge of the glass: a mask whose path wobbles slowly, from the
 //! frames of `button_look::edge_frames`. One keyframe animation at a capped
-//! frame rate moves it, so the app's thread stays idle. Under Reduce Motion
-//! the edge holds its first frame: still, and slightly irregular.
+//! frame rate moves it, so the app's thread stays idle.
 #![expect(
     unsafe_code,
     reason = "Core Animation takes untyped values in an animation"
@@ -67,12 +66,12 @@ pub(crate) struct LiveEdge {
 }
 
 impl LiveEdge {
-    /// Builds the mask for a circle of `side`, still.
+    /// Builds the wobbling mask for a circle of `side`.
     pub(crate) fn new(side: f64) -> Self {
         let mask = CAShapeLayer::new();
         mask.setFrame(CGRect::new(CGPoint::ZERO, CGSize::new(side, side)));
         let edge = Self { mask };
-        edge.show(true);
+        edge.wobble();
         edge
     }
 
@@ -82,8 +81,8 @@ impl LiveEdge {
         unsafe { host.setMask(Some(&self.mask)) };
     }
 
-    /// Lets the edge wobble, or holds it still with `still`.
-    pub(crate) fn show(&self, still: bool) {
+    /// Lets the edge wobble from its first frame.
+    fn wobble(&self) {
         let side = self.mask.bounds().size.width;
         let paths: Vec<_> = edge_frames()
             .iter()
@@ -92,37 +91,33 @@ impl LiveEdge {
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         self.mask.setPath(paths.first().map(|path| &***path));
-        self.mask
-            .removeAnimationForKey(&objc2_foundation::NSString::from_str(EDGE_KEY));
-        if !still {
-            let values: Vec<&objc2::runtime::AnyObject> = paths
-                .iter()
-                .map(|path| {
-                    let cf: &CFType = path;
-                    cf.as_ref()
-                })
-                .collect();
-            let wobble = CAKeyframeAnimation::animationWithKeyPath(Some(ns_string!("path")));
-            // SAFETY: a shape layer path takes CGPath values.
-            unsafe { wobble.setValues(Some(&NSArray::from_slice(&values))) };
-            wobble.setDuration(EDGE_SECONDS);
-            wobble.setRepeatCount(f32::INFINITY);
-            wobble.setRemovedOnCompletion(false);
-            // Every edge starts its loop on the same beat of the clock, so
-            // the button and its satellites wobble in step.
-            let now = CACurrentMediaTime();
-            let start = (now / EDGE_SECONDS).floor() * EDGE_SECONDS;
-            wobble.setBeginTime(self.mask.convertTime_fromLayer(start, None));
-            wobble.setPreferredFrameRateRange(CAFrameRateRange {
-                minimum: EDGE_FRAME_RATE / 2.0,
-                maximum: EDGE_FRAME_RATE,
-                preferred: EDGE_FRAME_RATE,
-            });
-            self.mask.addAnimation_forKey(
-                &wobble,
-                Some(&objc2_foundation::NSString::from_str(EDGE_KEY)),
-            );
-        }
+        let values: Vec<&objc2::runtime::AnyObject> = paths
+            .iter()
+            .map(|path| {
+                let cf: &CFType = path;
+                cf.as_ref()
+            })
+            .collect();
+        let wobble = CAKeyframeAnimation::animationWithKeyPath(Some(ns_string!("path")));
+        // SAFETY: a shape layer path takes CGPath values.
+        unsafe { wobble.setValues(Some(&NSArray::from_slice(&values))) };
+        wobble.setDuration(EDGE_SECONDS);
+        wobble.setRepeatCount(f32::INFINITY);
+        wobble.setRemovedOnCompletion(false);
+        // Every edge starts its loop on the same beat of the clock, so
+        // the button and its satellites wobble in step.
+        let now = CACurrentMediaTime();
+        let start = (now / EDGE_SECONDS).floor() * EDGE_SECONDS;
+        wobble.setBeginTime(self.mask.convertTime_fromLayer(start, None));
+        wobble.setPreferredFrameRateRange(CAFrameRateRange {
+            minimum: EDGE_FRAME_RATE / 2.0,
+            maximum: EDGE_FRAME_RATE,
+            preferred: EDGE_FRAME_RATE,
+        });
+        self.mask.addAnimation_forKey(
+            &wobble,
+            Some(&objc2_foundation::NSString::from_str(EDGE_KEY)),
+        );
         CATransaction::commit();
     }
 }

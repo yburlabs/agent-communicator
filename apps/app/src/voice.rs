@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -489,8 +489,6 @@ impl Open {
 /// What the controller thread shares with its owner.
 struct Shared {
     ports: Ports,
-    /// The peak level since the last read, as `f32` bits. Levels are never negative, so the bits order like the numbers.
-    peak: AtomicU32,
     last_error: Mutex<Option<String>>,
     duplicates: Duplicates,
 }
@@ -523,7 +521,6 @@ impl Voice {
         Self {
             shared: Arc::new(Shared {
                 ports,
-                peak: AtomicU32::new(0),
                 last_error: Mutex::new(None),
                 duplicates: Arc::new(Mutex::new(DuplicateFilter::new())),
             }),
@@ -612,12 +609,6 @@ impl Voice {
             // A panic in the controller is its own end.
             drop(thread.join());
         }
-    }
-
-    /// The loudest level since the last call, from 0 to 1, for the button.
-    #[must_use]
-    pub fn take_level(&self) -> f32 {
-        f32::from_bits(self.shared.peak.swap(0, Ordering::Relaxed))
     }
 
     /// The last error of a channel, such as a denied permission.
@@ -779,14 +770,10 @@ fn open(
     }));
     let mut source = (ports.source)(channel);
     let sink_recorder = Arc::clone(&recorder);
-    let sink_shared = Arc::clone(shared);
     let sink_stats = Arc::clone(&stats);
     log(&format!("open {}", channel.id()));
     source.start(Box::new(move |frames| {
         sink_stats.frame();
-        sink_shared
-            .peak
-            .fetch_max(level(frames).to_bits(), Ordering::Relaxed);
         sink_recorder
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1239,11 +1226,6 @@ mod tests {
             all.iter()
                 .all(|u| u.engine == "fake m" && u.started_at_ms >= 1_000_000),
             "engine and time"
-        );
-        assert!(voice.take_level() > 0.4, "the level reaches the button");
-        assert!(
-            voice.take_level().abs() < f32::EPSILON,
-            "reading takes the peak"
         );
     }
 
