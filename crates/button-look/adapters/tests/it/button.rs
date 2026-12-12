@@ -11,6 +11,12 @@ use crate::looks::TestLooks;
 use crate::{check, trial};
 
 pub(crate) fn trials() -> Vec<Trial> {
+    let mut all = look_trials();
+    all.extend(menu_trials());
+    all
+}
+
+fn look_trials() -> Vec<Trial> {
     vec![
         trial("button::shows_a_floating_panel", shows_a_floating_panel),
         trial("button::hits_only_the_circle", hits_only_the_circle),
@@ -35,6 +41,11 @@ pub(crate) fn trials() -> Vec<Trial> {
             "button::listening_hook_hears_each_click",
             listening_hook_hears_each_click,
         ),
+    ]
+}
+
+fn menu_trials() -> Vec<Trial> {
+    vec![
         trial(
             "button::toggle_item_flips_its_switch",
             toggle_item_flips_its_switch,
