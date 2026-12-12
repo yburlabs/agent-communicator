@@ -184,13 +184,13 @@ type Link = Option<(UnixStream, BufReader<UnixStream>)>;
 
 /// Talks to the click helper over a socket. It starts the helper at the first
 /// action, and the helper ends when `release_all` closes the connection.
-struct HelperHands {
+struct Helper {
     start: Box<dyn Fn() -> Result<(), String> + Send + Sync>,
     socket: PathBuf,
     link: Mutex<Link>,
 }
 
-impl HelperHands {
+impl Helper {
     fn connect(&self) -> Result<(UnixStream, BufReader<UnixStream>), CommandError> {
         (self.start)().map_err(CommandError::Failed)?;
         let until = Instant::now() + HELPER_START;
@@ -210,15 +210,27 @@ impl HelperHands {
         }
     }
 
-    /// Send one line, give the answer after `ok`. A refusal or an error is a failure.
-    fn ask(&self, line: &str) -> Result<(), CommandError> {
+    fn connected(&self) -> bool {
+        self.link
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// Close the connection: the helper ends.
+    fn hang_up(&self) {
+        *self.link.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Send one line, give the words after `ok`. A refusal or an error is a failure.
+    fn ask(&self, line: &str) -> Result<String, CommandError> {
         let mut slot = self.link.lock().unwrap_or_else(PoisonError::into_inner);
         let result = self.exchange(&mut slot, line);
         drop(slot);
         result
     }
 
-    fn exchange(&self, slot: &mut Link, line: &str) -> Result<(), CommandError> {
+    fn exchange(&self, slot: &mut Link, line: &str) -> Result<String, CommandError> {
         if slot.is_none() {
             *slot = Some(self.connect()?);
         }
@@ -230,8 +242,12 @@ impl HelperHands {
             .and_then(|()| stream.flush())
             .and_then(|()| reader.read_line(&mut answer));
         match sent {
-            Ok(n) if n > 0 && answer.trim() == "ok" => Ok(()),
-            Ok(n) if n > 0 => Err(CommandError::Failed(answer.trim().to_owned())),
+            Ok(n) if n > 0 => match answer.trim().strip_prefix("ok") {
+                Some(rest) if rest.is_empty() || rest.starts_with(' ') => {
+                    Ok(rest.trim().to_owned())
+                }
+                Some(_) | None => Err(CommandError::Failed(answer.trim().to_owned())),
+            },
             Ok(_) | Err(_) => {
                 // The helper is gone: the next action starts it again.
                 *slot = None;
@@ -248,7 +264,7 @@ fn rect_words(window: Rect) -> String {
     )
 }
 
-impl Hands for HelperHands {
+impl Hands for Helper {
     fn click(&self, at: Point, window: Rect) -> Result<(), CommandError> {
         self.ask(&format!(
             "click {} {} in {}",
@@ -256,6 +272,7 @@ impl Hands for HelperHands {
             at.y,
             rect_words(window)
         ))
+        .map(drop)
     }
 
     fn scroll(&self, at: Point, dy: i32, window: Rect) -> Result<(), CommandError> {
@@ -265,31 +282,102 @@ impl Hands for HelperHands {
             at.y,
             rect_words(window)
         ))
+        .map(drop)
     }
 
     fn release_all(&self) {
-        // Ignore a failure: the helper releases the button when the link ends.
-        drop(self.ask("release"));
-        *self.link.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        // A helper that never started has nothing to release. A failure is
+        // ignored: the helper releases the button when the link ends.
+        if self.connected() {
+            drop(self.ask("release"));
+        }
+        self.hang_up();
     }
 }
 
-/// The screen port. Capture of the window needs the Screen Recording
-/// permission, and it is not built yet, so the app stays silent and clicks
-/// nothing. The helper, the model and the menu are ready for it.
-struct NoCapture;
+/// The screen port: the helper finds the Chrome window and takes its picture,
+/// so only the helper needs the Screen Recording permission.
+struct HelperScreen {
+    helper: Arc<Helper>,
+    features: Arc<dyn Features>,
+    store: Arc<dyn ModelStore>,
+    /// Where the helper writes a picture. The path has no space: the helper
+    /// reads a command word by word.
+    shot: PathBuf,
+}
 
-impl Screen for NoCapture {
+/// The four numbers after `ok` in the answer to `window` and `capture`.
+fn parse_rect(words: &str) -> Option<Rect> {
+    let numbers: Vec<i32> = words
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    match *numbers.as_slice() {
+        [x, y, width, height] => Some(Rect {
+            x,
+            y,
+            width,
+            height,
+        }),
+        _ => None,
+    }
+}
+
+/// What the helper says in `status`: `access=yes screen=no`.
+fn permission(words: &str, name: &str) -> bool {
+    words
+        .split_whitespace()
+        .any(|word| word.strip_prefix(name).is_some_and(|rest| rest == "=yes"))
+}
+
+impl Screen for HelperScreen {
     fn ready(&self) -> Result<(), Unavailable> {
-        Err(Unavailable::Off)
+        if !self.features.is_on(Feature::ComputerControl)
+            || self.store.state(DEXTER) != InstallState::Ready
+        {
+            return Err(Unavailable::Off);
+        }
+        let status = self.helper.ask("status").map_err(|error| {
+            crate::looks::log(&format!("computer control: {error}"));
+            Unavailable::Off
+        });
+        let result = status.and_then(|words| {
+            if !permission(&words, "access") {
+                Err(Unavailable::NoAccessibility)
+            } else if !permission(&words, "screen") {
+                Err(Unavailable::NoScreenRecording)
+            } else {
+                Ok(())
+            }
+        });
+        if result.is_err() {
+            // Nothing runs: let the helper go.
+            self.helper.hang_up();
+        }
+        result
     }
 
     fn window(&self) -> Option<Rect> {
-        None
+        parse_rect(&self.helper.ask("window").ok()?)
     }
 
-    fn look(&self, _: Rect, _: &Cancel) -> Result<Frame, CommandError> {
-        Err(CommandError::Failed("no screen capture yet".to_owned()))
+    fn look(&self, window: Rect, cancel: &Cancel) -> Result<Frame, CommandError> {
+        if cancel.is_cancelled() {
+            return Err(CommandError::Cancelled);
+        }
+        let words = self
+            .helper
+            .ask(&format!("capture {}", self.shot.display()))?;
+        let png = std::fs::read(&self.shot).map_err(|e| CommandError::Failed(e.to_string()));
+        // A picture of the screen does not stay on the disk.
+        drop(std::fs::remove_file(&self.shot));
+        let rect = parse_rect(&words)
+            .ok_or_else(|| CommandError::Failed("the helper gave no rectangle".to_owned()))?;
+        if rect != window {
+            return Err(CommandError::Failed("the window moved".to_owned()));
+        }
+        Ok(Frame { rect, png: png? })
     }
 }
 
@@ -369,14 +457,19 @@ pub(crate) fn open(
     // A socket path may hold 103 bytes at most. The data folder of the app is
     // longer, so the socket lives in the private temporary folder of the user.
     let socket = std::env::temp_dir().join(format!("ac-screen-{}.sock", std::process::id()));
-    let hands = Arc::new(HelperHands {
+    let hands = Arc::new(Helper {
         start: Box::new(open_helper(helper, socket.clone())),
         socket,
         link: Mutex::new(None),
     });
     let dexter_model: Arc<dyn Model> = Arc::<Dexter>::clone(&dexter);
     let pilot = Pilot {
-        screen: Arc::new(NoCapture),
+        screen: Arc::new(HelperScreen {
+            helper: Arc::clone(&hands),
+            features: Arc::clone(features),
+            store: Arc::clone(store),
+            shot: std::env::temp_dir().join(format!("ac-shot-{}.png", std::process::id())),
+        }),
         model: dexter_model,
         hands,
         clock: Arc::new(SystemClock),
@@ -603,11 +696,13 @@ mod tests {
         }
     }
 
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
     fn fake_helper(answers: &'static [&'static str]) -> (PathBuf, thread::JoinHandle<String>) {
         let socket = std::env::temp_dir().join(format!(
             "ac-test-{}-{}.sock",
             std::process::id(),
-            answers.len()
+            NEXT.fetch_add(1, Ordering::SeqCst)
         ));
         drop(std::fs::remove_file(&socket));
         let listener = UnixListener::bind(&socket).unwrap();
@@ -633,7 +728,7 @@ mod tests {
         let (socket, server) = fake_helper(&["ok", "refused point outside the window", "ok"]);
         let started = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&started);
-        let hands = HelperHands {
+        let hands = Helper {
             start: Box::new(move || {
                 count.fetch_add(1, Ordering::SeqCst);
                 Ok(())
@@ -711,9 +806,120 @@ mod tests {
         assert!(!connects_in_the_worker_sandbox("93.184.216.34", 80));
     }
 
+    fn screen_with(
+        socket: &Path,
+        on: bool,
+        state: &InstallState,
+    ) -> (HelperScreen, Arc<AtomicUsize>) {
+        let started = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&started);
+        let features = Flags::default();
+        features.set(Feature::ComputerControl, on).unwrap();
+        let screen = HelperScreen {
+            helper: Arc::new(Helper {
+                start: Box::new(move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }),
+                socket: socket.to_path_buf(),
+                link: Mutex::new(None),
+            }),
+            features: Arc::new(features),
+            store: Arc::new(Store::new(state.clone())),
+            shot: socket.with_extension("png"),
+        };
+        (screen, started)
+    }
+
+    #[test]
+    fn the_screen_is_off_until_the_switch_and_the_model_are_there() {
+        let nowhere = PathBuf::from("/nonexistent/ac.sock");
+        for (on, state) in [
+            (false, InstallState::Ready),
+            (true, InstallState::Absent),
+            (true, InstallState::Unpacking),
+        ] {
+            let (screen, started) = screen_with(&nowhere, on, &state);
+            assert_eq!(screen.ready(), Err(Unavailable::Off));
+            assert_eq!(started.load(Ordering::SeqCst), 0, "the helper never starts");
+        }
+    }
+
+    #[test]
+    fn the_screen_names_the_permission_that_is_missing() {
+        for (answer, expected) in [
+            ("ok access=no screen=yes", Err(Unavailable::NoAccessibility)),
+            (
+                "ok access=yes screen=no",
+                Err(Unavailable::NoScreenRecording),
+            ),
+            ("ok access=yes screen=yes", Ok(())),
+        ] {
+            let answers: &'static [&'static str] = Box::leak(Box::new([answer]));
+            let (socket, server) = fake_helper(answers);
+            let (screen, _) = screen_with(&socket, true, &InstallState::Ready);
+            assert_eq!(screen.ready(), expected, "{answer}");
+            screen.helper.hang_up();
+            drop(server.join());
+            drop(std::fs::remove_file(socket));
+        }
+    }
+
+    #[test]
+    fn a_picture_is_read_and_then_deleted() {
+        let (socket, server) = fake_helper(&["ok 10 20 300 200", "ok 10 20 300 200"]);
+        let (screen, _) = screen_with(&socket, true, &InstallState::Ready);
+        let window = Rect {
+            x: 10,
+            y: 20,
+            width: 300,
+            height: 200,
+        };
+        assert_eq!(screen.window(), Some(window));
+        std::fs::write(&screen.shot, b"png").unwrap();
+        let frame = screen.look(window, &Cancel::new()).unwrap();
+        assert_eq!((frame.rect, frame.png.as_slice()), (window, &b"png"[..]));
+        assert!(
+            !screen.shot.exists(),
+            "the picture does not stay on the disk"
+        );
+        screen.helper.hang_up();
+        drop(server.join());
+        drop(std::fs::remove_file(socket));
+    }
+
+    #[test]
+    fn a_window_that_moved_is_not_looked_at() {
+        let (socket, server) = fake_helper(&["ok 11 20 300 200"]);
+        let (screen, _) = screen_with(&socket, true, &InstallState::Ready);
+        std::fs::write(&screen.shot, b"png").unwrap();
+        let before = Rect {
+            x: 10,
+            y: 20,
+            width: 300,
+            height: 200,
+        };
+        assert_eq!(
+            screen.look(before, &Cancel::new()),
+            Err(CommandError::Failed("the window moved".to_owned()))
+        );
+        assert!(!screen.shot.exists());
+        screen.helper.hang_up();
+        drop(server.join());
+        drop(std::fs::remove_file(socket));
+    }
+
+    #[test]
+    fn the_rectangle_words_parse_only_as_four_numbers() {
+        assert!(parse_rect("1 2 3 4").is_some());
+        for bad in ["", "1 2 3", "1 2 3 4 5", "a 2 3 4"] {
+            assert_eq!(parse_rect(bad), None, "{bad}");
+        }
+    }
+
     #[test]
     fn a_helper_that_does_not_open_its_socket_is_a_failure() {
-        let hands = HelperHands {
+        let hands = Helper {
             start: Box::new(|| Err("no such app".to_owned())),
             socket: PathBuf::from("/nonexistent/ac.sock"),
             link: Mutex::new(None),

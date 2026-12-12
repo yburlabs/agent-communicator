@@ -39,6 +39,6 @@ module holds the switch, and it is off until the user turns it on.
 
 ## The click helper
 
-The helper is `screen-helper` (see `screen-helper.md`). The app asks it to
-click inside the window that the app opened, and the helper refuses any
-other point.
+The helper is `screen-helper` (see `screen-helper.md`). It finds the Chrome
+window, takes its picture and clicks inside it. It refuses any other point.
+Both permissions, Accessibility and Screen Recording, belong to the helper.
