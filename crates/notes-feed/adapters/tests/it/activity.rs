@@ -75,6 +75,19 @@ fn look() -> SatelliteLook {
         planet: Vec::new(),
         planet_line_width: 0.06,
         figure_reach: 0.5,
+        edge: (0..3)
+            .map(|frame| {
+                (0..24)
+                    .map(|point| {
+                        let angle = f64::from(point) * core::f64::consts::TAU / 24.0;
+                        let radius =
+                            0.02f64.mul_add(3.0f64.mul_add(angle, f64::from(frame)).sin(), 0.97);
+                        (radius * angle.cos(), radius * angle.sin())
+                    })
+                    .collect()
+            })
+            .collect(),
+        edge_seconds: 18.0,
     }
 }
 

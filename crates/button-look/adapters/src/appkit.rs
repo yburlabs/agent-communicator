@@ -9,6 +9,7 @@ mod aurora;
 mod button;
 mod choice_menu;
 mod command_menu;
+mod edge;
 mod figure;
 mod geometry;
 mod menu;

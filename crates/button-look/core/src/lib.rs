@@ -14,12 +14,16 @@
 mod aurora;
 mod color;
 mod drift;
+mod edge;
 mod figure;
 mod gradient;
 mod look;
 mod permute;
 mod satellite;
 
+pub use edge::{
+    EDGE_DEPTH, EDGE_FRAMES, EDGE_POINTS, EDGE_SECONDS, edge, edge_frames, edge_radius,
+};
 pub use satellite::{FIGURE_SHARE, PLANET_POINTS, Satellite, satellite};
 
 use button_look_contract::{ButtonLook, Color, Curve, LedgerError, LookKey, LookLedger};

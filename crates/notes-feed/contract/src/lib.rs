@@ -228,6 +228,12 @@ pub struct SatelliteLook {
     /// How far out the button's figure reaches, as a share of its radius:
     /// a pulse peels off the figure there.
     pub figure_reach: f64,
+    /// The frames of one loop of the button's living edge, each a closed
+    /// curve in the unit circle: the satellite's glass wobbles with them,
+    /// in step with the button. Empty for a perfect circle.
+    pub edge: Vec<Vec<(f64, f64)>>,
+    /// The seconds of one loop of the edge.
+    pub edge_seconds: f64,
 }
 
 /// A shed of the button's figure, which the satellite asks of the button

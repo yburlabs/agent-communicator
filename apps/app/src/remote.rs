@@ -8,12 +8,16 @@
 //! - `listen`: start to listen, as the first click does.
 //! - `stop`: stop to listen, and wait until every channel is closed.
 //! - `say`: read the text of the file aloud with the app's speaker.
+//! - `signal`: tell the satellite the happening that the file names, with
+//!   no audio: `listening`, `quiet`, `heard`, `turn`, `busy`, `note`,
+//!   `nothing` or `failed`. A profile of the motions uses it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use notes_feed_contract::{ActivitySink, Happening};
 use speech_out_contract::{Speaker, SpeechEvent};
 
 use crate::voice::Voice;
@@ -28,6 +32,22 @@ pub(crate) enum Command {
     Listen,
     Stop,
     Say(String),
+    Signal(Happening),
+}
+
+/// The happening that `name` names, for the `signal` command.
+fn happening(name: &str) -> Option<Happening> {
+    Some(match name {
+        "listening" => Happening::ListeningStarted,
+        "quiet" => Happening::ListeningStopped,
+        "heard" => Happening::Heard,
+        "turn" => Happening::Committed,
+        "busy" => Happening::BatchSent,
+        "note" => Happening::BatchWrote { notes: Vec::new() },
+        "nothing" => Happening::BatchNothing,
+        "failed" => Happening::BatchFailed,
+        _ => return None,
+    })
 }
 
 /// The command in the file `name` with the text `text`, if it is one.
@@ -36,6 +56,7 @@ pub(crate) fn command(name: &str, text: &str) -> Option<Command> {
         "listen" => Some(Command::Listen),
         "stop" => Some(Command::Stop),
         "say" => Some(Command::Say(text.trim().to_owned())),
+        "signal" => happening(text.trim()).map(Command::Signal),
         _ => None,
     }
 }
@@ -44,6 +65,7 @@ pub(crate) fn command(name: &str, text: &str) -> Option<Command> {
 pub(crate) struct Parts {
     pub voice: Arc<Voice>,
     pub speaker: Option<Arc<dyn Speaker>>,
+    pub sink: Arc<dyn ActivitySink>,
 }
 
 /// Run each command that appears in `dir`, on a thread of its own.
@@ -53,7 +75,7 @@ pub(crate) fn serve(dir: PathBuf, parts: Parts) {
         .spawn(move || {
             trace(&format!("remote ready pid {}", std::process::id()));
             loop {
-                for name in ["listen", "stop", "say"] {
+                for name in ["listen", "stop", "say", "signal"] {
                     run_file(&dir.join(name), name, &parts);
                 }
                 thread::sleep(STEP);
@@ -85,6 +107,7 @@ fn run_file(path: &Path, name: &str, parts: &Parts) {
 fn run(command: &Command, parts: &Parts) {
     match command {
         Command::Listen => parts.voice.start(),
+        Command::Signal(happening) => parts.sink.tell(happening.clone()),
         Command::Stop => parts.voice.shutdown(),
         Command::Say(text) => {
             let Some(speaker) = &parts.speaker else {
@@ -120,5 +143,10 @@ mod tests {
             Some(Command::Say("hello there".to_owned()))
         );
         assert_eq!(command("quit", ""), None);
+        assert_eq!(
+            command("signal", "turn\n"),
+            Some(Command::Signal(Happening::Committed))
+        );
+        assert_eq!(command("signal", "dance"), None);
     }
 }

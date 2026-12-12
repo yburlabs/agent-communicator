@@ -84,6 +84,7 @@ pub(crate) fn wire(
     let test_copy = crate::test_copy::is_test_copy();
     if test_copy {
         panel.set_invisible();
+        panel.set_ghost(crate::test_copy::ghost());
     }
     relay.connect(panel.sink(Box::new(|happening, change| {
         voice_log::trace(&format!(

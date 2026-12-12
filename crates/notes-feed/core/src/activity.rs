@@ -41,11 +41,15 @@ pub const THROB_END_SHARE: f64 = 0.34;
 pub const TRAVEL_SHARE: f64 = 0.55;
 /// The seconds of an edge flash, as a share of a pulse.
 const FLASH_SHARE: f64 = 0.14;
-/// The lag of each dot of the tail behind the one before, as a share of a
-/// pulse.
-pub const TAIL_LAG: f64 = 0.022;
-/// The dots of a packet's tail.
-pub const TAIL_DOTS: usize = 3;
+/// The lag of each grain of the tail behind the one before, as a share of
+/// a pulse: close grains read as one fine line of light.
+pub const TAIL_LAG: f64 = 0.006;
+/// The grains of a packet's tail: a long, soft comet's tail.
+pub const TAIL_DOTS: usize = 14;
+/// How much each grain of the tail keeps of the light of the one before.
+const TAIL_FADE: f64 = 0.84;
+/// How much each grain of the tail keeps of the size of the one before.
+pub const TAIL_TAPER: f64 = 0.93;
 /// The seconds of a bloom.
 pub const BLOOM_SECONDS: f64 = 0.9;
 /// The seconds in which the mark settles.
@@ -110,14 +114,15 @@ impl Emit {
         }
     }
 
-    /// The diameter of the packet, in points.
+    /// The diameter of the packet's core, in points: a fine point of
+    /// light, not a blob.
     #[must_use]
     pub const fn size_pt(self) -> f64 {
         match self {
-            Self::Heard => 7.0,
-            Self::Beat => 10.5,
-            Self::Turn => 14.0,
-            Self::Note => 13.0,
+            Self::Heard => 2.2,
+            Self::Beat => 3.0,
+            Self::Turn => 3.8,
+            Self::Note => 3.6,
         }
     }
 
@@ -369,11 +374,11 @@ pub fn packet(p: f64) -> Packet {
 pub fn tail(p: f64, index: usize) -> Packet {
     let behind = f64::from(u32::try_from(index + 1).unwrap_or(1));
     let dot = packet(TAIL_LAG.mul_add(-behind, p));
-    let fade = 0.55f64.powf(behind);
+    let fade = TAIL_FADE.powf(behind);
     let runs = if dot.reach > 0.0 { 1.0 } else { 0.0 };
     Packet {
         reach: dot.reach,
-        size: dot.size * 0.8f64.powf(behind),
+        size: dot.size * TAIL_TAPER.powf(behind),
         alpha: dot.alpha * fade * runs,
     }
 }

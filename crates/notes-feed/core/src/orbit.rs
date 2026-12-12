@@ -9,8 +9,10 @@ use core::f64::consts::{FRAC_PI_4, TAU};
 use crate::place::Rect;
 
 /// The free way between the button's glass and the orb, as a share of the
-/// button's side: a pulse needs room to fly so the eye can follow it.
-const GAP_SHARE: f64 = 1.0;
+/// button's side: room for a pulse to fly, and the orb still close by.
+const GAP_SHARE: f64 = 1.0 / 3.0;
+/// The angles that [`Orbit::free_arc`] tries on one circle.
+const ARC_STEPS: u32 = 720;
 /// The smallest orb side, so the count stays readable.
 const MIN_ORB: f64 = 20.0;
 /// The seconds of one full circle: slow, so it never pulls the eye.
@@ -58,6 +60,36 @@ impl Orbit {
         )
     }
 
+    /// The arc of the path where the whole orb stays on `screen`, around
+    /// `from`: its two ends, with `low <= from <= high`. `None` if the
+    /// whole circle fits, or if the orb at `from` is off the screen.
+    #[must_use]
+    pub fn free_arc(&self, screen: Rect, from: f64) -> Option<(f64, f64)> {
+        let fits = |angle: f64| self.fits(screen, angle);
+        let step = TAU / f64::from(ARC_STEPS);
+        if (0..ARC_STEPS).all(|index| fits(f64::from(index) * step)) || !fits(from) {
+            return None;
+        }
+        let reach = |sign: f64| {
+            (1..ARC_STEPS)
+                .map(|index| sign * f64::from(index) * step)
+                .take_while(|&turn| fits(from + turn))
+                .last()
+                .unwrap_or(0.0)
+        };
+        Some((from + reach(-1.0), from + reach(1.0)))
+    }
+
+    /// Tells if the whole orb at `angle` is on `screen`.
+    #[must_use]
+    pub fn fits(&self, screen: Rect, angle: f64) -> bool {
+        let orb = self.orb_at(angle);
+        orb.x >= screen.x
+            && orb.y >= screen.y
+            && orb.x + orb.width <= screen.x + screen.width
+            && orb.y + orb.height <= screen.y + screen.height
+    }
+
     /// The frame of the orb at `angle`.
     #[must_use]
     pub fn orb_at(&self, angle: f64) -> Rect {
@@ -92,6 +124,27 @@ impl Orbit {
     }
 }
 
+/// The swing of an orb that bounces off the edge of the screen.
+///
+/// The orb swings on the arc from `low` to `high` and turns back softly at
+/// each end. It gives `steps` keyframes of one swing there and back, from
+/// `from`, and the seconds of the swing. At its fastest it moves as fast as
+/// an orb that circles.
+#[must_use]
+pub fn bounce((low, high): (f64, f64), from: f64, steps: usize) -> (Vec<f64>, f64) {
+    let middle = f64::midpoint(low, high);
+    let half = ((high - low) / 2.0).max(1e-6);
+    let phase = ((from - middle) / half).clamp(-1.0, 1.0).asin();
+    let last = f64::from(u32::try_from(steps.max(2) - 1).unwrap_or(1));
+    let angles = (0..steps.max(2))
+        .map(|index| {
+            let share = f64::from(u32::try_from(index).unwrap_or(0)) / last;
+            half.mul_add(TAU.mul_add(share, phase).sin(), middle)
+        })
+        .collect();
+    (angles, half * ORBIT_SECONDS)
+}
+
 /// Tells if the point `(x, y)` is on `orb`, with `slop` points around it, so
 /// a small orb is still easy to hit.
 #[must_use]
@@ -116,7 +169,7 @@ pub fn badge(today: usize) -> String {
 mod tests {
     use core::f64::consts::{FRAC_PI_4, PI};
 
-    use super::{Orbit, badge, on_orb};
+    use super::{Orbit, badge, bounce, on_orb};
     use crate::place::Rect;
 
     const SCREEN: Rect = Rect::new(0.0, 0.0, 1440.0, 900.0);
@@ -135,8 +188,8 @@ mod tests {
             "it clears the corners"
         );
         assert!(
-            near(orbit.radius - orbit.orb / 2.0 - 32.0, 64.0),
-            "a button's side of free way from the glass"
+            near(orbit.radius - orbit.orb / 2.0 - 32.0, 64.0 / 3.0),
+            "a third of a button's side of free way from the glass"
         );
         assert!(near(
             Orbit::around(Rect::new(0.0, 0.0, 30.0, 30.0)).orb,
@@ -182,6 +235,44 @@ mod tests {
         assert!(on_orb(orb, 10.0, 10.0, 0.0));
         assert!(!on_orb(orb, 10.0, 33.0, 0.0));
         assert!(on_orb(orb, 10.0, 23.0, 4.0));
+    }
+
+    #[test]
+    fn a_free_orbit_has_no_arc_and_an_edge_cuts_one() {
+        let free = Orbit::around(Rect::new(600.0, 400.0, 64.0, 64.0));
+        assert_eq!(free.free_arc(SCREEN, 1.0), None, "the whole circle fits");
+        let corner = Orbit::around(Rect::new(10.0, 400.0, 64.0, 64.0));
+        let (low, high) = corner.free_arc(SCREEN, 0.0).unwrap_or_default();
+        assert!(low < 0.0 && high > 0.0, "the arc holds the start");
+        assert!(high - low < PI.mul_add(2.0, -0.1), "the left edge cuts it");
+        for angle in [low, 0.0, high] {
+            assert!(
+                corner.orb_at(angle).x >= -1e-9,
+                "the orb stays on the screen"
+            );
+        }
+        assert!(corner.orb_at(high + 0.05).x < 0.0 || corner.orb_at(low - 0.05).x < 0.0);
+    }
+
+    #[test]
+    fn a_bounce_swings_between_the_ends_from_the_start() {
+        let (angles, seconds) = bounce((-1.0, 1.0), 0.5, 65);
+        assert!(
+            near(angles[0], 0.5) && near(angles[64], 0.5),
+            "from the start, and back"
+        );
+        let (low, high) = angles
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(lo, hi), &a| (lo.min(a), hi.max(a)));
+        assert!(
+            low >= -1.0 - 1e-9 && high <= 1.0 + 1e-9,
+            "never past the ends"
+        );
+        assert!(low < -0.99 && high > 0.99, "it reaches both ends");
+        assert!(
+            near(seconds, super::ORBIT_SECONDS),
+            "as fast as an orbit at most"
+        );
     }
 
     #[test]

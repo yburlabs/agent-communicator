@@ -214,6 +214,7 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         // A test copy runs beside the user's copy, which the user sees.
         if test_copy::is_test_copy() {
             button.hide_from_user();
+            button.set_ghost(test_copy::ghost());
         }
         // Each item goes to the top of the menu, so the last one added is first.
         if let Some(connect) = connect::menu(&app_id) {
@@ -234,6 +235,7 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
                     remote::Parts {
                         voice: Arc::clone(&voice.voice),
                         speaker: speaker.clone(),
+                        sink: Arc::<activity::Relay>::clone(&relay),
                     },
                 );
             }
