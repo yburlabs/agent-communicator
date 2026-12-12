@@ -15,22 +15,19 @@ pub enum Feature {
     /// Read aloud: the play buttons of the feed, the sample of a pick and the
     /// warm-up. It is on when the user picks a voice.
     Voice,
-    /// The voice command «стоп».
-    Commands,
     /// Dexter, the model that decides where to click.
     ComputerControl,
 }
 
 impl Feature {
     /// Every feature, in the order of the menu.
-    pub const ALL: [Self; 3] = [Self::Voice, Self::Commands, Self::ComputerControl];
+    pub const ALL: [Self; 2] = [Self::Voice, Self::ComputerControl];
 
     /// The word in the file.
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
             Self::Voice => "voice",
-            Self::Commands => "commands",
             Self::ComputerControl => "computer-control",
         }
     }

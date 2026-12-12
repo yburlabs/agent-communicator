@@ -1,0 +1,14 @@
+[package]
+name = "dexter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The domain and use cases of the dexter module"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dexter-contract = { path = "../contract", version = "0.1.0" }
+
+[lints]
+workspace = true

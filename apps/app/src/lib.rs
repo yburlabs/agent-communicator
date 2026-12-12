@@ -6,7 +6,6 @@
 
 mod activity;
 mod asr;
-mod commands;
 mod computer;
 mod connect;
 mod dev_mic;
@@ -14,6 +13,7 @@ mod echo;
 mod features;
 mod feed;
 mod live_audio;
+mod logged_speaker;
 mod looks;
 mod mcp;
 mod notes_agent;
@@ -160,24 +160,20 @@ pub fn run_with(args: &[String], ledgers: &dyn Ledgers) -> ExitCode {
     report(result)
 }
 
-/// The voice commands, and the menu of computer control that goes with them. Computer
-/// control needs the downloaded Dexter and the click helper of the bundle.
-fn open_commands(
-    app_id: &str,
+/// The menu of computer control. It needs the downloaded Dexter and the click helper of the bundle.
+fn open_computer(
     data_dir: Option<&Path>,
-    speaker: Option<Arc<dyn speech_out_contract::Speaker>>,
     features: &Arc<dyn Features>,
     relay: &activity::Relay,
     switch: Option<Arc<speech_out_adapters::EngineSwitch>>,
-) -> (Option<commands::Commands>, Option<appkit::ChoiceMenu>) {
+) -> Option<appkit::ChoiceMenu> {
     let computer = data_dir.and_then(|dir| computer::for_bundle(dir, features));
-    let commands = commands::for_app(app_id, speaker, features);
     warm_on_listening(
         relay,
         switch,
         computer.as_ref().map(|c| Arc::clone(&c.warm)),
     );
-    (commands, computer.map(|c| c.menu))
+    computer.map(|c| c.menu)
 }
 
 /// The dev app logs what the speaker says.
@@ -186,7 +182,7 @@ fn logged_in_dev(
     data_dir: Option<&PathBuf>,
 ) -> Arc<dyn speech_out_contract::Speaker> {
     match data_dir {
-        Some(dir) if voice_log::is_dev(dir) => commands::logged(speaker),
+        Some(dir) if voice_log::is_dev(dir) => logged_speaker::logged(speaker),
         _ => speaker,
     }
 }
@@ -242,20 +238,13 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
     });
     // The voice input and the note taker tell the satellite what they do.
     let relay = activity::Relay::new();
-    let (commands, computer_menu) = open_commands(
-        &app_id,
+    let computer_menu = open_computer(
         data_dir.as_ref().ok().map(PathBuf::as_path),
-        speaker.clone(),
         &features,
         &relay,
         switch.clone(),
     );
-    let voice = open_voice(
-        &app_id,
-        commands.as_ref().map(|c| Arc::clone(&c.listener)),
-        &echo,
-        &relay,
-    );
+    let voice = open_voice(&app_id, &echo, &relay);
     let notes = open_notes(&app_id, &relay);
     let voice_choice = switch.zip(speaker.clone()).map(|(switch, speaker)| {
         let speaker = logged_in_dev(speaker, data_dir.as_ref().ok());
@@ -273,9 +262,6 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         }
         if let Some(menu) = computer_menu {
             button.add_choice_menu(menu);
-        }
-        if commands.is_some() {
-            button.add_toggle_menu(features::commands_toggle(&features));
         }
         if let Some(choice) = voice_choice {
             button.add_choice_menu(choice);
@@ -387,7 +373,6 @@ fn open_notes(app_id: &str, relay: &Arc<activity::Relay>) -> Option<Rc<notes_age
 /// so a failure only logs.
 fn open_voice(
     app_id: &str,
-    listener: Option<Arc<dyn voice_commands_contract::Listener>>,
     echo: &Arc<echo::Echo>,
     relay: &Arc<activity::Relay>,
 ) -> Option<VoiceParts> {
@@ -413,7 +398,6 @@ fn open_voice(
         &places,
         asr.factory(),
         Arc::clone(&bluetooth),
-        listener,
         Some(speaking),
         Some(sink),
     ) {

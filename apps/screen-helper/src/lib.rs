@@ -1,4 +1,4 @@
-//! The click helper of the voice commands.
+//! The click helper.
 //!
 //! It is the only program that holds the Accessibility permission. It reads
 //! one command for each line of stdin and answers with one line on stdout. It

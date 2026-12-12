@@ -2,8 +2,7 @@
 
 The helper `screen-helper` (`apps/screen-helper`) is the only program that
 posts mouse events. It is a separate binary, so only it needs the
-Accessibility permission, not the app. No code of the app starts it now:
-no voice command clicks.
+Accessibility permission, not the app. No code of the app starts it now.
 
 - It reads one command per line and answers with one line: `click X Y in
   WX WY WW WH`, `scroll X Y DY in WX WY WW WH`, `release` and `status`. The

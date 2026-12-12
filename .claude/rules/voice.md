@@ -70,22 +70,6 @@ app="$HOME/Applications/AgentCommunicator Dev.app/Contents/MacOS"
 claude mcp add agent-communicator-dev -- "$app/agent-communicator" mcp
 ```
 
-## Voice commands
-
-The app runs one command, off until «Голосовые команды» is on
-(`voice-commands`).
-
-- «Стоп» («остановись», «хватит», «не делай этого», "stop"): the app silences
-  the speaker. It reacts to partial words in about 1 s. A second stop within
-  2 s is ignored.
-- A command comes only from an `input:*` channel. A video or a call never
-  stops anything. The app decides this, not a model.
-- Detection is local (`detect.rs`). A stop holds only a stop phrase and
-  fillers («ну всё, хватит»). No line of `tests/it/corpus.txt` may start a
-  command: add each false accept.
-- Each command is a row in `command_audit` of the journal file.
-- The speaker is `Speaker` from `speech-out-contract`.
-
 ## Connect to Claude
 
 The right-click item «Подключить к Claude…» has 3 choices. Each one asks the
@@ -168,8 +152,7 @@ login of the user and never handles a login or a token.
   10 s, and a denied permission is not tried again. A slow recognizer is not silence.
 - The microphone hears our own voice. `EchoSpeaker` tells `Echo` when speech
   plays. A turn of an `input:*` channel that overlaps it, plus 0.3 s, is
-  dropped: no row, no note, no command. Its words still go to the commands as
-  partials, so «стоп» works. A headset gets the same guard.
+  dropped: no row and no note. A headset gets the same guard.
 - The dev app writes `voice.log` (rotates at 128 KiB). Times are milliseconds
   since the epoch: `date -r <seconds>`.
 - Never test in the user's dev app or its data folder. Run a test copy

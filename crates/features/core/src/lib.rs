@@ -70,17 +70,19 @@ mod tests {
     #[test]
     fn a_switch_shows_at_once_and_round_trips_through_text() {
         let flags = Flags::default();
-        flags.set(Feature::Commands, true).unwrap();
-        assert!(flags.is_on(Feature::Commands) && !flags.is_on(Feature::Voice));
+        flags.set(Feature::ComputerControl, true).unwrap();
+        assert!(flags.is_on(Feature::ComputerControl) && !flags.is_on(Feature::Voice));
         let again = Flags::parse(&flags.text());
-        assert!(again.is_on(Feature::Commands) && !again.is_on(Feature::ComputerControl));
-        flags.set(Feature::Commands, false).unwrap();
-        assert!(!flags.is_on(Feature::Commands));
+        assert!(again.is_on(Feature::ComputerControl) && !again.is_on(Feature::Voice));
+        flags.set(Feature::ComputerControl, false).unwrap();
+        assert!(!flags.is_on(Feature::ComputerControl));
     }
 
     #[test]
     fn an_unknown_line_is_ignored() {
-        let flags = Flags::parse("what\nvoice\n");
-        assert!(flags.is_on(Feature::Voice) && !flags.is_on(Feature::Commands));
+        // `commands` is the line of a feature that is gone.
+        let flags = Flags::parse("what\ncommands\nvoice\n");
+        assert!(flags.is_on(Feature::Voice) && !flags.is_on(Feature::ComputerControl));
+        assert_eq!(flags.text(), "voice\n");
     }
 }
