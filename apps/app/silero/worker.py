@@ -142,6 +142,8 @@ def main():
             except Exception as error:  # noqa: BLE001 - tell the app, then stop
                 writer.failed("the voice does not load: %s" % error)
                 return
+            # The app waits for this reply to know that the voice is loaded.
+            writer.ready()
         elif request[0] == "speak":
             _, ident, _, text = request
             pending = speak(model, writer, requests, speaker, ident, text, numpy)

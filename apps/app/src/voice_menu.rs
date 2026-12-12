@@ -10,7 +10,7 @@ use std::sync::Arc;
 use button_look_adapters::appkit::{ChoiceConfirm, ChoiceEntry, ChoiceMenu};
 use model_registry_contract::InstallState;
 use speech_out::{Choice, Preferences, Quality, ReadLanguage, SystemVoice};
-use speech_out_adapters::{ChoiceStore, EngineSwitch};
+use speech_out_adapters::{ChoiceStore, EngineSwitch, WarmState};
 use speech_out_contract::Speaker;
 
 use crate::speech::{Downloaded, Downloads};
@@ -79,6 +79,7 @@ const fn megabytes(bytes: u64) -> u64 {
 fn download_lines(
     engine: &Downloaded,
     downloads: &Downloads,
+    switch: &EngineSwitch,
     code: &str,
     choice: &Choice,
 ) -> Vec<ChoiceEntry> {
@@ -86,6 +87,7 @@ fn download_lines(
         id: format!("pack:{action}:{}", engine.id),
         title,
         checked: false,
+        enabled: true,
     };
     let title = engine.entry.title.as_str();
     match downloads.store.state(&engine.entry.id) {
@@ -101,10 +103,18 @@ fn download_lines(
                         engine: engine.id.clone(),
                         voice: voice.clone(),
                     };
+                    // A voice that the worker loads is gray until it can speak.
+                    let warming =
+                        switch.extra_warm_state(&engine.id, voice, code) == WarmState::Warming;
                     ChoiceEntry::Item {
                         id: format!("voice:{code}:{}", own.to_line()),
-                        title: format!("{title}: {name}"),
+                        title: if warming {
+                            format!("{title}: {name} (готовится…)")
+                        } else {
+                            format!("{title}: {name}")
+                        },
                         checked: *choice == own,
+                        enabled: !warming,
                     }
                 })
                 .collect();
@@ -149,6 +159,7 @@ pub(crate) fn entries(switch: &EngineSwitch, downloads: Option<&Downloads>) -> V
             id: format!("lang:{}", language.word()),
             title: title.to_owned(),
             checked: prefs.language == language,
+            enabled: true,
         });
     }
     for (code, title) in LANGUAGES {
@@ -173,6 +184,7 @@ pub(crate) fn entries(switch: &EngineSwitch, downloads: Option<&Downloads>) -> V
             id: format!("voice:{code}:{line}"),
             title: text,
             checked,
+            enabled: true,
         };
         lines.push(ChoiceEntry::Separator);
         lines.push(ChoiceEntry::Heading(format!("Голос: {title}")));
@@ -195,7 +207,7 @@ pub(crate) fn entries(switch: &EngineSwitch, downloads: Option<&Downloads>) -> V
             if engine.entry.languages.iter().any(|l| l == code)
                 && let Some(downloads) = downloads
             {
-                lines.extend(download_lines(engine, downloads, code, &choice));
+                lines.extend(download_lines(engine, downloads, switch, code, &choice));
             }
         }
     }
@@ -204,6 +216,7 @@ pub(crate) fn entries(switch: &EngineSwitch, downloads: Option<&Downloads>) -> V
         id: "download".to_owned(),
         title: "Скачать голоса…".to_owned(),
         checked: false,
+        enabled: true,
     });
     lines
 }
@@ -323,8 +336,8 @@ fn run_pack(action: PackAction, engine: &str, downloads: Option<&Downloads>) {
 /// Save the pick and speak the sample with it, or open the settings.
 fn pick(
     id: &str,
-    switch: &EngineSwitch,
-    speaker: &dyn Speaker,
+    switch: &Arc<EngineSwitch>,
+    speaker: &Arc<dyn Speaker>,
     downloads: Option<&Downloads>,
     open_settings: &dyn Fn(&str) -> Result<(), String>,
 ) {
@@ -357,6 +370,18 @@ fn pick(
             (prefs, sample_in)
         }
         Picked::Voice { language, choice } => {
+            if let Choice::Extra { engine, voice } = &choice {
+                match switch.extra_warm_state(engine, voice, language) {
+                    // The line is gray, so a click here is a late one: do nothing.
+                    WarmState::Warming => return,
+                    // Load this voice only. The sample plays when it is ready.
+                    WarmState::Cold => {
+                        warm_then_sample(&choice, language, switch, speaker);
+                        return;
+                    }
+                    WarmState::Ready => {}
+                }
+            }
             (switch.preferences().with_choice(language, choice), language)
         }
     };
@@ -364,10 +389,47 @@ fn pick(
         crate::looks::log(&format!("voice choice: {error}"));
         return;
     }
+    say_sample(language, switch.as_ref(), speaker.as_ref());
+}
+
+fn say_sample(language: &str, switch: &EngineSwitch, speaker: &dyn Speaker) {
     switch.read_next_in(language);
     if let Err(error) = speaker.speak(sample(language), language, Box::new(|_event| {})) {
         crate::looks::log(&format!("voice sample: {error}"));
     }
+}
+
+/// Save the pick, load its voice and speak the sample when the voice is ready.
+/// The menu shows the line gray in the meantime.
+fn warm_then_sample(
+    choice: &Choice,
+    language: &'static str,
+    switch: &Arc<EngineSwitch>,
+    speaker: &Arc<dyn Speaker>,
+) {
+    let Choice::Extra { engine, voice } = choice else {
+        return;
+    };
+    let prefs = switch.preferences().with_choice(language, choice.clone());
+    if let Err(error) = switch.set_preferences(&prefs) {
+        crate::looks::log(&format!("voice choice: {error}"));
+        return;
+    }
+    let (switch_now, speaker_now, picked) =
+        (Arc::clone(switch), Arc::clone(speaker), choice.clone());
+    switch.warm_extra(
+        engine,
+        voice,
+        language,
+        Box::new(move |loaded| {
+            if !loaded {
+                crate::looks::log(&format!("voice {picked:?} did not load"));
+            } else if switch_now.preferences().choice_for(language) == picked {
+                // The user may have picked another voice while this one loaded.
+                say_sample(language, &switch_now, speaker_now.as_ref());
+            }
+        }),
+    );
 }
 
 fn open_in_settings(url: &str) -> Result<(), String> {
@@ -392,13 +454,7 @@ pub(crate) fn menu(
         entries: Box::new(move || entries(&listed, shown.as_ref())),
         confirm: Box::new(move |id| confirm(id, asked.as_ref())),
         choose: Box::new(move |id| {
-            pick(
-                id,
-                &switch,
-                speaker.as_ref(),
-                run.as_ref(),
-                &open_in_settings,
-            );
+            pick(id, &switch, &speaker, run.as_ref(), &open_in_settings);
         }),
     }
 }
@@ -493,23 +549,29 @@ mod tests {
         fn stop(&self) {}
     }
 
-    fn switch_in(dir: &std::path::Path) -> EngineSwitch {
-        EngineSwitch::new(
+    fn switch_in(dir: &std::path::Path) -> Arc<EngineSwitch> {
+        Arc::new(EngineSwitch::new(
             None,
             None,
             Arc::new(FileChoice::new(
                 dir.join("tts-voice"),
                 Preferences::default(),
             )),
-        )
+        ))
+    }
+
+    fn quiet() -> (Arc<Quiet>, Arc<dyn Speaker>) {
+        let quiet = Arc::new(Quiet(Mutex::new(Vec::new())));
+        let speaker: Arc<dyn Speaker> = Arc::<Quiet>::clone(&quiet);
+        (quiet, speaker)
     }
 
     #[test]
     fn a_voice_pick_is_saved_for_its_language_and_spoken_once() {
         let dir = tempfile::tempdir().unwrap();
         let switch = switch_in(dir.path());
-        let quiet = Quiet(Mutex::new(Vec::new()));
-        pick("voice:en:piper", &switch, &quiet, None, &|_| Ok(()));
+        let (quiet, speaker) = quiet();
+        pick("voice:en:piper", &switch, &speaker, None, &|_| Ok(()));
         let prefs = switch.preferences();
         assert_eq!(prefs.en, Choice::Piper);
         assert_eq!(prefs.ru, Choice::Auto, "the other language is untouched");
@@ -522,9 +584,9 @@ mod tests {
     fn a_language_pick_keeps_the_voices() {
         let dir = tempfile::tempdir().unwrap();
         let switch = switch_in(dir.path());
-        let quiet = Quiet(Mutex::new(Vec::new()));
-        pick("voice:ru:piper", &switch, &quiet, None, &|_| Ok(()));
-        pick("lang:en", &switch, &quiet, None, &|_| Ok(()));
+        let (quiet, speaker) = quiet();
+        pick("voice:ru:piper", &switch, &speaker, None, &|_| Ok(()));
+        pick("lang:en", &switch, &speaker, None, &|_| Ok(()));
         let prefs = switch.preferences();
         assert_eq!(prefs.language, ReadLanguage::En);
         assert_eq!(prefs.ru, Choice::Piper);
@@ -538,9 +600,9 @@ mod tests {
     fn download_opens_the_settings_and_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let switch = switch_in(dir.path());
-        let quiet = Quiet(Mutex::new(Vec::new()));
+        let (quiet, speaker) = quiet();
         let opened = Mutex::new(Vec::new());
-        pick("download", &switch, &quiet, None, &|url| {
+        pick("download", &switch, &speaker, None, &|url| {
             opened.lock().unwrap().push(url.to_owned());
             Ok(())
         });
@@ -564,5 +626,90 @@ mod tests {
             .collect();
         assert_eq!(checked, ["lang:auto", "voice:ru:auto", "voice:en:auto"]);
         assert!(matches!(lines.last(), Some(ChoiceEntry::Item { id, .. }) if id == "download"));
+    }
+
+    /// A downloaded engine that tells its state and loads at once.
+    struct Loads {
+        state: Mutex<WarmState>,
+        warmed: Mutex<u32>,
+    }
+
+    impl speech_out_adapters::ExtraSpeaker for Loads {
+        fn engine(&self) -> &'static str {
+            "fake"
+        }
+
+        fn voices(&self) -> Vec<speech_out::ExtraVoice> {
+            Vec::new()
+        }
+
+        fn speak(&self, _: &str, _: &str, _: &str, _: SpeechHandler) -> Result<(), SpeechError> {
+            Ok(())
+        }
+
+        fn warm_then(&self, _: &str, _: &str, done: Option<speech_out_adapters::Done>) {
+            *self.warmed.lock().unwrap() += 1;
+            *self.state.lock().unwrap() = WarmState::Ready;
+            if let Some(done) = done {
+                done(true);
+            }
+        }
+
+        fn warm_state(&self, _: &str, _: &str) -> WarmState {
+            *self.state.lock().unwrap()
+        }
+
+        fn stop(&self) {}
+
+        fn release(&self) {}
+    }
+
+    fn switch_with(dir: &std::path::Path, extra: &Arc<Loads>) -> Arc<EngineSwitch> {
+        let extras: Vec<Arc<dyn speech_out_adapters::ExtraSpeaker>> =
+            vec![Arc::<Loads>::clone(extra)];
+        Arc::new(
+            EngineSwitch::new(
+                None,
+                None,
+                Arc::new(FileChoice::new(
+                    dir.join("tts-voice"),
+                    Preferences::default(),
+                )),
+            )
+            .with_extras(extras),
+        )
+    }
+
+    #[test]
+    fn a_cold_voice_loads_first_and_its_sample_plays_when_it_is_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let extra = Arc::new(Loads {
+            state: Mutex::new(WarmState::Cold),
+            warmed: Mutex::new(0),
+        });
+        let switch = switch_with(dir.path(), &extra);
+        let (quiet, speaker) = quiet();
+        pick("voice:ru:fake:v", &switch, &speaker, None, &|_| Ok(()));
+        assert_eq!(*extra.warmed.lock().unwrap(), 1);
+        assert_eq!(quiet.0.lock().unwrap().len(), 1, "the sample played once");
+        // Ready now: the next click only speaks.
+        pick("voice:ru:fake:v", &switch, &speaker, None, &|_| Ok(()));
+        assert_eq!(*extra.warmed.lock().unwrap(), 1, "no second load");
+        assert_eq!(quiet.0.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_click_on_a_voice_that_loads_does_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let extra = Arc::new(Loads {
+            state: Mutex::new(WarmState::Warming),
+            warmed: Mutex::new(0),
+        });
+        let switch = switch_with(dir.path(), &extra);
+        let (quiet, speaker) = quiet();
+        pick("voice:ru:fake:v", &switch, &speaker, None, &|_| Ok(()));
+        assert_eq!(*extra.warmed.lock().unwrap(), 0);
+        assert!(quiet.0.lock().unwrap().is_empty());
+        assert_eq!(switch.preferences(), Preferences::default());
     }
 }

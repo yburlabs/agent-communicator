@@ -78,7 +78,9 @@ mod tests {
                     assert_eq!(id, 1, "done");
                     break;
                 }
-                other @ (Reply::Ready | Reply::Failed(_)) => panic!("unexpected reply {other:?}"),
+                // The worker confirms the load with `Ready`.
+                Reply::Ready => {}
+                other @ Reply::Failed(_) => panic!("unexpected reply {other:?}"),
             }
         }
         let took = start.elapsed().as_secs_f64();

@@ -8,15 +8,20 @@
 )]
 
 use std::cell::RefCell;
+use std::ptr::NonNull;
 
-use objc2::rc::Retained;
+use block2::RcBlock;
+
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSControlStateValueOn, NSMenu,
-    NSMenuDelegate, NSMenuItem,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSControlStateValueOff,
+    NSControlStateValueOn, NSMenu, NSMenuDelegate, NSMenuItem,
 };
-use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{
+    NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
+};
 
 /// One line of the submenu.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +36,8 @@ pub enum ChoiceEntry {
         title: String,
         /// Whether it has the check mark.
         checked: bool,
+        /// Whether the user can click it. A gray line does nothing.
+        enabled: bool,
     },
     /// A thin line between groups.
     Separator,
@@ -70,10 +77,18 @@ impl core::fmt::Debug for ChoiceMenu {
     }
 }
 
-/// The menu and the ids of the lines that are on screen now.
+/// How often an open menu asks for its lines again, in seconds. The lines
+/// that keep their place change in place: a gray line turns on when it is ready.
+const REFRESH: f64 = 0.4;
+
+/// The menu, the ids of the lines that are on screen now and the timer that
+/// runs while the menu is open.
 pub(crate) struct State {
     menu: ChoiceMenu,
     ids: RefCell<Vec<String>>,
+    /// The kind of each line on screen: `-` separator, `h` heading, `i:<id>` item.
+    layout: RefCell<Vec<String>>,
+    ticker: RefCell<Option<Retained<NSTimer>>>,
 }
 
 impl core::fmt::Debug for State {
@@ -120,6 +135,18 @@ define_class!(
         fn menu_needs_update(&self, menu: &NSMenu) {
             self.rebuild(menu);
         }
+
+        #[unsafe(method(menuWillOpen:))]
+        fn menu_will_open(&self, menu: &NSMenu) {
+            self.start_ticker(menu);
+        }
+
+        #[unsafe(method(menuDidClose:))]
+        fn menu_did_close(&self, _menu: &NSMenu) {
+            if let Some(timer) = self.ivars().ticker.take() {
+                timer.invalidate();
+            }
+        }
     }
 );
 
@@ -138,12 +165,72 @@ impl ChoiceTarget {
         alert.runModal() == NSAlertFirstButtonReturn
     }
 
+    /// Ask for the lines again while `menu` is open.
+    fn start_ticker(&self, menu: &NSMenu) {
+        if let Some(old) = self.ivars().ticker.take() {
+            old.invalidate();
+        }
+        let target = Weak::from_retained(&self.retain());
+        let shown = Weak::from_retained(&menu.retain());
+        let block = RcBlock::new(move |_timer: NonNull<NSTimer>| {
+            if let (Some(target), Some(open)) = (target.load(), shown.load()) {
+                target.refresh(&open);
+            }
+        });
+        // SAFETY: the block takes the timer, as the API says, and it runs on the
+        // main thread, where the menu lives.
+        let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(REFRESH, true, &block) };
+        let run_loop = NSRunLoop::currentRunLoop();
+        // SAFETY: NSRunLoopCommonModes is a constant of Foundation. The menu
+        // tracks events in its own mode, which a default timer would miss.
+        unsafe { run_loop.addTimer_forMode(&timer, NSRunLoopCommonModes) };
+        self.ivars().ticker.replace(Some(timer));
+    }
+
+    /// Change the lines of an open menu in place, if the app gives the same
+    /// lines in the same order. Another list waits for the next time it opens.
+    pub(crate) fn refresh(&self, menu: &NSMenu) {
+        let entries = (self.ivars().menu.entries)();
+        let layout: Vec<String> = entries.iter().map(layout_of).collect();
+        if layout != *self.ivars().layout.borrow() {
+            return;
+        }
+        for (index, entry) in entries.iter().enumerate() {
+            let Some(item) = isize::try_from(index)
+                .ok()
+                .and_then(|i| menu.itemAtIndex(i))
+            else {
+                return;
+            };
+            match entry {
+                ChoiceEntry::Separator => {}
+                ChoiceEntry::Heading(title) => item.setTitle(&NSString::from_str(title)),
+                ChoiceEntry::Item {
+                    title,
+                    checked,
+                    enabled,
+                    ..
+                } => {
+                    item.setTitle(&NSString::from_str(title));
+                    item.setEnabled(*enabled);
+                    item.setState(if *checked {
+                        NSControlStateValueOn
+                    } else {
+                        NSControlStateValueOff
+                    });
+                }
+            }
+        }
+    }
+
     /// Fill `menu` with the lines that the app gives now.
     fn rebuild(&self, menu: &NSMenu) {
         let mtm = self.mtm();
         menu.removeAllItems();
         let mut ids = Vec::new();
-        for entry in (self.ivars().menu.entries)() {
+        let entries = (self.ivars().menu.entries)();
+        *self.ivars().layout.borrow_mut() = entries.iter().map(layout_of).collect();
+        for entry in entries {
             match entry {
                 ChoiceEntry::Separator => menu.addItem(&NSMenuItem::separatorItem(mtm)),
                 ChoiceEntry::Heading(title) => {
@@ -152,7 +239,12 @@ impl ChoiceTarget {
                     item.setEnabled(false);
                     menu.addItem(&item);
                 }
-                ChoiceEntry::Item { id, title, checked } => {
+                ChoiceEntry::Item {
+                    id,
+                    title,
+                    checked,
+                    enabled,
+                } => {
                     let item = NSMenuItem::new(mtm);
                     item.setTitle(&NSString::from_str(&title));
                     item.setTag(isize::try_from(ids.len()).unwrap_or(0));
@@ -160,6 +252,7 @@ impl ChoiceTarget {
                     unsafe { item.setAction(Some(sel!(chooseLine:))) };
                     // SAFETY: the item holds only a weak target, and the button keeps `self`.
                     unsafe { item.setTarget(Some(self)) };
+                    item.setEnabled(enabled);
                     if checked {
                         item.setState(NSControlStateValueOn);
                     }
@@ -172,11 +265,23 @@ impl ChoiceTarget {
     }
 }
 
+/// The kind of a line, and the id of an item: two lists with the same kinds
+/// have the same shape, and only their text can differ.
+fn layout_of(entry: &ChoiceEntry) -> String {
+    match entry {
+        ChoiceEntry::Separator => "-".to_owned(),
+        ChoiceEntry::Heading(_) => "h".to_owned(),
+        ChoiceEntry::Item { id, .. } => format!("i:{id}"),
+    }
+}
+
 /// Makes the target of the submenu.
 pub(crate) fn target(mtm: MainThreadMarker, menu: ChoiceMenu) -> Retained<ChoiceTarget> {
     let this = ChoiceTarget::alloc(mtm).set_ivars(State {
         menu,
         ids: RefCell::new(Vec::new()),
+        layout: RefCell::new(Vec::new()),
+        ticker: RefCell::new(None),
     });
     // SAFETY: init is the designated initializer of NSObject.
     unsafe { msg_send![super(this), init] }

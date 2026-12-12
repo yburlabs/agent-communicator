@@ -72,6 +72,8 @@ pub fn serve(
                     write_reply(output, &Reply::Failed(reason))?;
                     break;
                 }
+                // The app waits for this reply to know that the voice is loaded.
+                write_reply(output, &Reply::Ready)?;
             }
             Request::Cancel => {}
         }
@@ -239,6 +241,19 @@ mod tests {
                 Reply::Done { id: 2 },
             ]
         );
+    }
+
+    #[test]
+    fn each_load_is_confirmed_when_the_voice_is_ready() {
+        let good = Request::Load(VoiceFiles {
+            language: "en".to_owned(),
+            config: Vec::new(),
+            model: vec![1],
+            voice: "v".to_owned(),
+            extra: Vec::new(),
+        });
+        let replies = run(&[good, speak(1, "en", "One.")]);
+        assert_eq!(replies[..2], [Reply::Ready, Reply::Ready]);
     }
 
     #[test]

@@ -32,6 +32,12 @@ trait in `speech-out-contract`.
   ends after 60 seconds of silence, so a silent app holds no speech memory.
   The app sends a voice when its language is first spoken, so a voice that
   nobody hears is never in memory.
+- A downloaded voice has a warm state: cold, warming or ready. A worker sends
+  `Ready` once at its start and once after each load, so the app knows when a
+  voice can speak. The menu line of a voice that loads is gray and says
+  «готовится…». The open menu changes the line in place. A click on a cold
+  voice loads only that voice and speaks the sample when it is ready. A
+  worker that ends after 60 s makes its voices cold again.
 - `tts-worker` is sandboxed like `asr-worker`: no network and no user files.
   It gets the voice files on stdin and writes sentence events and PCM on
   stdout. The bytes name no engine (`speech_out_adapters::framing`).
@@ -118,5 +124,8 @@ trait in `speech-out-contract`.
   folder. `sandbox-exec` is deprecated but works, and no signing is needed for
   a Python that the app downloads. A test showed that network, DNS, home,
   writes and `exec` fail.
+- macOS checks each new library at its first run: the first `import torch`
+  took 17 s. The entry has a `finish` step that imports torch at the end of
+  the install, so the first voice load takes 3 s, not 18 s.
 - The worker holds about 0.85 GB and ends after 60 s of silence. The first
   speech after a start takes about 1.5 s.

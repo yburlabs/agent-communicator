@@ -319,6 +319,10 @@ backend = "python"
 languages = ["ru"]
 license = "CC BY-NC-SA 4.0, Silero Team, github.com/snakers4/silero-models. Коммерческое использование запрещено"
 notice = "Приложение не распространяет модель: она скачивается с сервера Silero. Вместе с ней скачиваются Python и библиотеки: после распаковки всё займёт около 1,1 ГБ."
+# macOS checks every new library at its first run, which takes about 17 s for
+# torch. This import pays that wait at the end of the install, not at the first
+# speech. It runs with the bundled interpreter, outside the worker sandbox.
+finish = ["@folder@/venv/bin/python3", "-I", "-B", "-c", "import torch, numpy, scipy.signal"]
 
 [[model.voice]]
 id = "kseniya"
