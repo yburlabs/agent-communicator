@@ -1,4 +1,4 @@
-//! The offline voice that reads notes aloud and answers voice commands.
+//! The offline voice that reads notes aloud.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};

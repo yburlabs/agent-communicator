@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use button_look_adapters::appkit::{ChoiceConfirm, ChoiceEntry, ChoiceMenu};
+use dexter_adapters::{Dexter, Launch};
 use features_contract::{Feature, Features};
 use model_registry_contract::{InstallState, ModelStore};
-use voice_commands_adapters::{Dexter, Launch};
 
 /// The id of Dexter in `models.toml`.
 const DEXTER: &str = "dexter-1-0-8b";
@@ -106,7 +106,7 @@ fn confirm(
             Some(ChoiceConfirm {
                 text: format!(
                     "Включить Dexter? Это модель, которая решает, куда нажать в окне \
-                     браузера. Пока ни одна голосовая команда её не запускает. \
+                     браузера. Пока ничто её не запускает. \
                      {download}Лицензия: {}. \
                      Программе «AgentCommunicator Screen» нужно разрешение «Универсальный \
                      доступ» в Системных настройках.",

@@ -118,6 +118,7 @@ dependencies = [
  "connector",
  "connector-adapters",
  "connector-contract",
+ "dexter-adapters",
  "dictation",
  "dictation-adapters",
  "dictation-contract",
@@ -141,9 +142,6 @@ dependencies = [
  "transcript-journal",
  "transcript-journal-adapters",
  "transcript-journal-contract",
- "voice-commands",
- "voice-commands-adapters",
- "voice-commands-contract",
  "voice-notes",
  "voice-notes-adapters",
  "voice-notes-contract",
@@ -461,6 +459,27 @@ name = "dasp_sample"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
+
+[[package]]
+name = "dexter"
+version = "0.1.0"
+dependencies = [
+ "dexter-contract",
+]
+
+[[package]]
+name = "dexter-adapters"
+version = "0.1.0"
+dependencies = [
+ "dexter",
+ "dexter-contract",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "dexter-contract"
+version = "0.1.0"
 
 [[package]]
 name = "dictation"
@@ -2091,28 +2110,6 @@ name = "vcpkg"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
-
-[[package]]
-name = "voice-commands"
-version = "0.1.0"
-dependencies = [
- "speech-out-contract",
- "voice-commands-contract",
-]
-
-[[package]]
-name = "voice-commands-adapters"
-version = "0.1.0"
-dependencies = [
- "rusqlite",
- "serde_json",
- "tempfile",
- "voice-commands-contract",
-]
-
-[[package]]
-name = "voice-commands-contract"
-version = "0.1.0"
 
 [[package]]
 name = "voice-notes"

@@ -468,8 +468,8 @@ fn open_in_settings(url: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// The submenu «Голос озвучки». `speaker` is the one that the feed and the
-/// commands use, so a sample goes through the echo guard too.
+/// The submenu «Голос озвучки». `speaker` is the one that the feed uses, so a
+/// sample goes through the echo guard too.
 pub(crate) fn menu(
     switch: Arc<EngineSwitch>,
     speaker: Arc<dyn Speaker>,

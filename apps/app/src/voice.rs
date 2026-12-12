@@ -26,7 +26,6 @@ use notes_feed_contract::{ActivitySink, Happening};
 use transcript_journal::{SessionInfo, music_event, record};
 use transcript_journal_adapters::SqliteJournal;
 use transcript_journal_contract::Journal;
-use voice_commands_contract::Listener;
 
 /// How often the product reads the list of channels.
 /// The slow poll of the channels. Core Audio tells of a change at once; the
@@ -67,8 +66,6 @@ pub struct Ports {
     /// Tells at once, and only once, that the list of channels may have
     /// changed. The controller reads the list then, not only at each poll.
     pub changed: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
-    /// Hears the words as they come. The voice commands use it.
-    pub listener: Option<Arc<dyn Listener>>,
     /// When to give up on a channel that went quiet or failed.
     pub watch: Watch,
     /// True while the app's own speech plays. The microphone hears it, so a turn
@@ -195,13 +192,12 @@ impl Stats {
     }
 }
 
-/// What a finished turn needs to reach the commands and the journal. A held
+/// What a finished turn needs to reach the journal. A held
 /// microphone turn keeps its own, because its channel can close while it waits.
 #[derive(Clone)]
 struct Emitter {
     journal: Arc<dyn Journal>,
     info: SessionInfo,
-    listener: Option<Arc<dyn Listener>>,
     channel: String,
     stats: Arc<Stats>,
     activity: Option<Arc<dyn ActivitySink>>,
@@ -214,13 +210,10 @@ type HeldTurn = (Emitter, dictation_contract::Turn);
 type Duplicates = Arc<Mutex<DuplicateFilter<HeldTurn>>>;
 
 impl Emitter {
-    /// Give a finished turn to the commands and the journal.
+    /// Give a finished turn to the journal.
     fn emit(&self, turn: &dictation_contract::Turn) {
         self.stats.turns.fetch_add(1, Ordering::Relaxed);
         crate::voice_log::trace(&format!("{} commits: {}", self.channel, turn.text));
-        if let Some(listener) = &self.listener {
-            listener.turn(&self.channel, &turn.text, clock_ms());
-        }
         if let Some(utterance) = record(&self.info, turn) {
             match self.journal.append(utterance) {
                 Ok(_) => {
@@ -240,8 +233,6 @@ struct Recorder {
     assembler: TurnAssembler,
     journal: Arc<dyn Journal>,
     info: SessionInfo,
-    /// Hears the words as they come, for the voice commands.
-    listener: Option<Arc<dyn Listener>>,
     /// The id of the channel, such as `input:<uid>`.
     channel: String,
     stats: Arc<Stats>,
@@ -289,13 +280,10 @@ impl Recorder {
             if !matches!(event, dictation_contract::TranscriptEvent::Partial { .. }) {
                 crate::voice_log::trace(&format!("{} event {event:?}", self.channel));
             }
-            if let dictation_contract::TranscriptEvent::Partial { text } = &event {
-                if let Some(listener) = &self.listener {
-                    listener.partial(&self.channel, text, clock_ms());
-                }
-                if let Some(activity) = &self.activity {
-                    activity.tell(Happening::Heard);
-                }
+            if let dictation_contract::TranscriptEvent::Partial { .. } = &event
+                && let Some(activity) = &self.activity
+            {
+                activity.tell(Happening::Heard);
             }
             self.note_progress(&event);
             turns.extend(self.assembler.push(event));
@@ -372,22 +360,17 @@ impl Recorder {
         Emitter {
             journal: Arc::clone(&self.journal),
             info: self.info.clone(),
-            listener: self.listener.clone(),
             channel: self.channel.clone(),
             stats: Arc::clone(&self.stats),
             activity: self.activity.clone(),
         }
     }
 
-    /// Give a finished turn to the commands and the journal, unless it is a copy.
+    /// Give a finished turn to the journal, unless it is a copy.
     fn emit(&self, turn: &dictation_contract::Turn) {
         if self.is_echo(turn) {
-            // Our own voice, heard by the microphone. It is no note and no command.
-            // A «стоп» still works: the commands read it as a partial.
+            // Our own voice, heard by the microphone. It is no note.
             crate::voice_log::trace(&format!("{} echo dropped: {}", self.channel, turn.text));
-            if let Some(listener) = &self.listener {
-                listener.partial(&self.channel, &turn.text, clock_ms());
-            }
             return;
         }
         let emitter = self.emitter();
@@ -655,14 +638,13 @@ impl Voice {
     ///
     /// `bluetooth_inputs` says if the microphone of a Bluetooth headset counts as a
     /// channel. The menu changes it, and the next channel poll follows it.
-    /// `listener` hears the words of each channel as they come. `speaking` tells
+    /// `speaking` tells
     /// when the app's own speech plays, so the microphone does not take it for the user.
     /// `activity` hears that words come and turns commit, for the satellite.
     pub fn product(
         places: &Locations,
         recognizer: Box<dyn Fn() -> Box<dyn Recognizer> + Send + Sync>,
         bluetooth_inputs: Arc<AtomicBool>,
-        listener: Option<Arc<dyn Listener>>,
         speaking: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
         activity: Option<Arc<dyn ActivitySink>>,
     ) -> Result<Self, String> {
@@ -712,7 +694,6 @@ impl Voice {
             now_ms: Box::new(clock_ms),
             poll: POLL,
             changed: Some(changed),
-            listener,
             watch: Watch {
                 silent_after: Some(SILENT_AFTER),
                 retry_after: RETRY_AFTER,
@@ -787,7 +768,6 @@ fn open(
             started_at_ms,
             engine: format!("{} {}", info.engine, info.model),
         },
-        listener: ports.listener.clone(),
         channel: channel.id(),
         stats: Arc::clone(&stats),
         audio_samples: 0,
@@ -1095,15 +1075,10 @@ mod tests {
     }
 
     fn voice(channels: Vec<Channel>, journal: Arc<dyn Journal>, broken: &'static str) -> Voice {
-        listening(channels, journal, broken, None)
+        listening(channels, journal, broken)
     }
 
-    fn listening(
-        channels: Vec<Channel>,
-        journal: Arc<dyn Journal>,
-        broken: &'static str,
-        listener: Option<Arc<dyn Listener>>,
-    ) -> Voice {
+    fn listening(channels: Vec<Channel>, journal: Arc<dyn Journal>, broken: &'static str) -> Voice {
         Voice::new(Ports {
             recognizer: Box::new(|| Box::new(Scripted)),
             source: Box::new(move |channel| {
@@ -1118,7 +1093,6 @@ mod tests {
             now_ms: Box::new(|| 1_000_000),
             poll: Duration::from_millis(10),
             changed: None,
-            listener,
             watch: idle(),
             speaking: None,
             activity: None,
@@ -1155,7 +1129,6 @@ mod tests {
                 started_at_ms: 0,
                 engine: "fake".to_owned(),
             },
-            listener: None,
             channel: channel.to_owned(),
             stats: Arc::new(Stats::new()),
             audio_samples: 0,
@@ -1274,46 +1247,6 @@ mod tests {
         );
     }
 
-    /// Remembers each turn that it hears.
-    #[derive(Default)]
-    struct Heard(Mutex<Vec<(String, String)>>);
-
-    impl Listener for Heard {
-        fn partial(&self, _channel: &str, _text: &str, _now_ms: i64) {}
-
-        fn turn(&self, channel: &str, text: &str, _now_ms: i64) {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((channel.to_owned(), text.to_owned()));
-        }
-    }
-
-    #[test]
-    fn the_listener_hears_each_turn_with_its_channel() {
-        let journal: Arc<dyn Journal> = Arc::new(SqliteJournal::open_in_memory().unwrap());
-        let heard = Arc::new(Heard::default());
-        let voice = listening(
-            vec![mic("a")],
-            Arc::clone(&journal),
-            "none",
-            Some(Arc::<Heard>::clone(&heard)),
-        );
-        voice.start();
-        let all = wait_for(journal.as_ref(), 2);
-        voice.shutdown();
-        let turns = heard
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        assert_eq!(turns.len(), all.len(), "one call for each journal row");
-        assert!(
-            turns.iter().all(|(channel, _)| channel == "input:a"),
-            "{turns:?}"
-        );
-    }
-
     #[test]
     fn music_is_recorded_as_a_fact_and_never_recognized() {
         let journal: Arc<dyn Journal> = Arc::new(SqliteJournal::open_in_memory().unwrap());
@@ -1341,7 +1274,6 @@ mod tests {
             }),
             poll: Duration::from_millis(10),
             changed: None,
-            listener: None,
             watch: idle(),
             speaking: None,
             activity: None,
@@ -1396,7 +1328,6 @@ mod tests {
             now_ms: Box::new(|| 0),
             poll: Duration::from_millis(10),
             changed: None,
-            listener: None,
             watch: idle(),
             speaking: None,
             activity: None,
@@ -1449,7 +1380,6 @@ mod tests {
     fn run_one(
         source: SourceFactory,
         recognizer: Box<dyn Fn() -> Box<dyn Recognizer> + Send + Sync>,
-        listener: Option<Arc<dyn Listener>>,
         watch: Watch,
         count: usize,
     ) -> Vec<transcript_journal_contract::Utterance> {
@@ -1462,7 +1392,6 @@ mod tests {
             now_ms: Box::new(|| 0),
             poll: Duration::from_millis(10),
             changed: None,
-            listener,
             watch,
             speaking: None,
             activity: None,
@@ -1495,7 +1424,6 @@ mod tests {
                 Box::new(Stalls)
             }),
             Box::new(|| Box::new(Scripted)),
-            None,
             Watch {
                 silent_after: Some(Duration::from_millis(100)),
                 retry_after: Duration::ZERO,
@@ -1528,7 +1456,6 @@ mod tests {
             now_ms: Box::new(|| 0),
             poll: Duration::from_millis(10),
             changed: None,
-            listener: None,
             watch: Watch {
                 silent_after: Some(Duration::from_millis(100)),
                 retry_after: Duration::ZERO,
@@ -1564,7 +1491,6 @@ mod tests {
         let all = run_one(
             Box::new(move |_| Box::new(FlakySource(Arc::clone(&shared)))),
             Box::new(|| Box::new(Scripted)),
-            None,
             Watch {
                 silent_after: None,
                 retry_after: Duration::from_millis(20),
@@ -1585,7 +1511,6 @@ mod tests {
                 Box::new(Broken)
             }),
             Box::new(|| Box::new(Scripted)),
-            None,
             Watch {
                 silent_after: None,
                 retry_after: Duration::ZERO,
@@ -1633,7 +1558,6 @@ mod tests {
         let all = run_one(
             Box::new(|_| Box::new(Burst(2))),
             Box::new(move || Box::new(Crashes(Arc::clone(&counted)))),
-            None,
             Watch {
                 silent_after: None,
                 retry_after: Duration::ZERO,
@@ -1642,17 +1566,6 @@ mod tests {
         );
         assert!(all.len() >= 3, "turns keep coming after the crash: {all:?}");
         assert!(sessions.load(Ordering::SeqCst) >= 2, "a new session");
-    }
-
-    /// Takes a while to handle a turn, as a speaker does while it talks.
-    struct Slow;
-
-    impl Listener for Slow {
-        fn partial(&self, _channel: &str, _text: &str, _now_ms: i64) {}
-
-        fn turn(&self, _channel: &str, _text: &str, _now_ms: i64) {
-            thread::sleep(Duration::from_millis(150));
-        }
     }
 
     /// Plays batches with a pause between them, like speech with a pause.
@@ -1675,7 +1588,6 @@ mod tests {
         let all = run_one(
             Box::new(|_| Box::new(Paused)),
             Box::new(|| Box::new(Scripted)),
-            Some(Arc::new(Slow)),
             idle(),
             3,
         );
@@ -1737,7 +1649,6 @@ mod tests {
         let all = run_one(
             Box::new(|_| Box::new(SpeechThenSilence)),
             Box::new(|| Box::new(EndsEarlyEngine)),
-            None,
             idle(),
             1,
         );
@@ -1775,7 +1686,6 @@ mod tests {
                 Box::new(Paused2(false))
             }),
             Box::new(|| Box::new(Scripted)),
-            None,
             Watch {
                 silent_after: None,
                 retry_after: Duration::ZERO,
@@ -1822,7 +1732,6 @@ mod tests {
                 Box::new(Burst(1))
             }),
             Box::new(|| Box::new(Sluggish)),
-            None,
             Watch {
                 silent_after: Some(Duration::from_millis(100)),
                 retry_after: Duration::ZERO,
@@ -1847,32 +1756,13 @@ mod tests {
         fn stop(&mut self) {}
     }
 
-    /// Remembers the turns and the partials that it hears.
-    #[derive(Default)]
-    struct Everything {
-        turns: Mutex<Vec<String>>,
-        partials: Mutex<Vec<String>>,
-    }
-
-    impl Listener for Everything {
-        fn partial(&self, _channel: &str, text: &str, _now_ms: i64) {
-            self.partials.lock().unwrap().push(text.to_owned());
-        }
-
-        fn turn(&self, _channel: &str, text: &str, _now_ms: i64) {
-            self.turns.lock().unwrap().push(text.to_owned());
-        }
-    }
-
     /// Runs the channels `a` (a microphone) with `speaking` as the state of our own speech.
     fn echo_run(
         blocks: usize,
         speaking: Arc<dyn Fn() -> bool + Send + Sync>,
         channel: Channel,
-        ears: &Arc<Everything>,
     ) -> Vec<transcript_journal_contract::Utterance> {
         let journal: Arc<dyn Journal> = Arc::new(SqliteJournal::open_in_memory().unwrap());
-        let listener: Arc<dyn Listener> = Arc::<Everything>::clone(ears);
         let voice = Voice::new(Ports {
             recognizer: Box::new(|| Box::new(Scripted)),
             source: Box::new(move |_| Box::new(Seconds(blocks))),
@@ -1881,7 +1771,6 @@ mod tests {
             now_ms: Box::new(|| 0),
             poll: Duration::from_millis(10),
             changed: None,
-            listener: Some(listener),
             watch: idle(),
             speaking: Some(speaking),
             activity: None,
@@ -1894,29 +1783,13 @@ mod tests {
     }
 
     #[test]
-    fn our_own_speech_on_the_microphone_is_no_note_and_no_command() {
-        let ears = Arc::new(Everything::default());
-        let all = echo_run(3, Arc::new(|| true), mic("a"), &ears);
+    fn our_own_speech_on_the_microphone_is_no_note() {
+        let all = echo_run(3, Arc::new(|| true), mic("a"));
         assert!(all.is_empty(), "the journal holds no echo: {all:?}");
-        assert!(
-            ears.turns.lock().unwrap().is_empty(),
-            "no command from echo"
-        );
-    }
-
-    #[test]
-    fn a_stop_during_our_own_speech_still_reaches_the_commands() {
-        let ears = Arc::new(Everything::default());
-        echo_run(3, Arc::new(|| true), mic("a"), &ears);
-        assert!(
-            ears.partials.lock().unwrap().iter().any(|t| t == "word1"),
-            "the words of an echo turn go to the commands as partials, where a stop is heard"
-        );
     }
 
     #[test]
     fn speech_after_ours_ends_is_written_again() {
-        let ears = Arc::new(Everything::default());
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&calls);
         // Our speech plays during the first block only. The tail covers the second.
@@ -1924,7 +1797,6 @@ mod tests {
             4,
             Arc::new(move || counted.fetch_add(1, Ordering::SeqCst) == 0),
             mic("a"),
-            &ears,
         );
         let texts: Vec<&str> = all.iter().map(|u| u.text.as_str()).collect();
         assert_eq!(texts, ["word3", "word4"], "the user is heard again");
@@ -1932,11 +1804,10 @@ mod tests {
 
     #[test]
     fn an_app_channel_is_never_taken_for_echo() {
-        let ears = Arc::new(Everything::default());
         let video = Channel::App {
             bundle: "com.google.Chrome".to_owned(),
         };
-        let all = echo_run(2, Arc::new(|| true), video, &ears);
+        let all = echo_run(2, Arc::new(|| true), video);
         assert_eq!(all.len(), 2, "a video keeps its rows: {all:?}");
     }
 }

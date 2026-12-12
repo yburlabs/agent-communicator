@@ -1,16 +1,14 @@
 //! The switches of the add-ons (`features` module) in the app: the gates that
-//! hide a function and the menu items that turn it on.
+//! hide a function.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use button_look_adapters::appkit::ToggleMenu;
 use features::Flags;
 use features_adapters::FileFeatures;
 use features_contract::{Feature, Features};
 use speech_out_adapters::EngineSwitch;
 use speech_out_contract::{Speaker, SpeechError, SpeechHandler};
-use voice_commands_contract::Listener;
 
 /// A speaker that reads only while the feature «Voice» is on. Its play
 /// buttons hide when it is off, and nothing fails.
@@ -45,42 +43,6 @@ impl Speaker for GatedSpeaker {
     }
 }
 
-/// A listener that hears only while the feature «Commands» is on.
-pub(crate) struct GatedListener {
-    inner: Arc<dyn Listener>,
-    features: Arc<dyn Features>,
-}
-
-impl GatedListener {
-    pub(crate) fn wrap(
-        inner: Arc<dyn Listener>,
-        features: &Arc<dyn Features>,
-    ) -> Arc<dyn Listener> {
-        Arc::new(Self {
-            inner,
-            features: Arc::clone(features),
-        })
-    }
-
-    fn on(&self) -> bool {
-        self.features.is_on(Feature::Commands)
-    }
-}
-
-impl Listener for GatedListener {
-    fn partial(&self, channel: &str, text: &str, now_ms: i64) {
-        if self.on() {
-            self.inner.partial(channel, text, now_ms);
-        }
-    }
-
-    fn turn(&self, channel: &str, text: &str, now_ms: i64) {
-        if self.on() {
-            self.inner.turn(channel, text, now_ms);
-        }
-    }
-}
-
 /// The switches of the data folder. Every add-on is off until the user turns
 /// it on. The voice follows the file `tts-voice`, so an edit of it counts.
 pub(crate) fn open(data_dir: Option<&PathBuf>, switch: Option<&EngineSwitch>) -> Arc<dyn Features> {
@@ -95,53 +57,9 @@ pub(crate) fn open(data_dir: Option<&PathBuf>, switch: Option<&EngineSwitch>) ->
     features
 }
 
-/// The menu item «Голосовые команды».
-pub(crate) fn commands_toggle(features: &Arc<dyn Features>) -> ToggleMenu {
-    toggle(
-        features,
-        Feature::Commands,
-        "Голосовые команды",
-        "Команда «стоп». Выключена, пока вы её не включите.",
-    )
-}
-
-/// A menu item that turns `feature` on and off.
-pub(crate) fn toggle(
-    features: &Arc<dyn Features>,
-    feature: Feature,
-    title: &str,
-    tooltip: &str,
-) -> ToggleMenu {
-    let (read, write) = (Arc::clone(features), Arc::clone(features));
-    ToggleMenu {
-        title: title.to_owned(),
-        tooltip: tooltip.to_owned(),
-        is_on: Box::new(move || read.is_on(feature)),
-        set: Box::new(move |on| {
-            if let Err(error) = write.set(feature, on) {
-                crate::looks::log(&format!("features: {error}"));
-            }
-        }),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use super::*;
-
-    struct Heard(Mutex<Vec<String>>);
-
-    impl Listener for Heard {
-        fn partial(&self, _: &str, text: &str, _: i64) {
-            self.0.lock().unwrap().push(text.to_owned());
-        }
-
-        fn turn(&self, _: &str, text: &str, _: i64) {
-            self.0.lock().unwrap().push(text.to_owned());
-        }
-    }
 
     struct Voice;
 
@@ -155,18 +73,6 @@ mod tests {
 
     fn flags() -> Arc<dyn Features> {
         Arc::new(Flags::default())
-    }
-
-    #[test]
-    fn the_commands_hear_nothing_until_the_user_turns_them_on() {
-        let (features, heard) = (flags(), Arc::new(Heard(Mutex::default())));
-        let inner: Arc<dyn Listener> = Arc::<Heard>::clone(&heard);
-        let listener = GatedListener::wrap(inner, &features);
-        listener.turn("input:mic", "стоп", 1);
-        assert!(heard.0.lock().unwrap().is_empty());
-        features.set(Feature::Commands, true).unwrap();
-        listener.turn("input:mic", "стоп", 2);
-        assert_eq!(heard.0.lock().unwrap().len(), 1);
     }
 
     #[test]

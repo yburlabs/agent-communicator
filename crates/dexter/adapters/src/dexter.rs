@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use voice_commands_contract::{Cancel, CommandError, Decision, Frame, Model, Point};
+use dexter_contract::{Cancel, Decision, Frame, Model, ModelError};
 
 /// How long the worker lives with no work.
 pub const IDLE: Duration = Duration::from_secs(60);
@@ -68,8 +68,8 @@ impl std::fmt::Debug for Dexter {
     }
 }
 
-fn failed(why: impl std::fmt::Display) -> CommandError {
-    CommandError::Failed(why.to_string())
+fn failed(why: impl std::fmt::Display) -> ModelError {
+    ModelError::Failed(why.to_string())
 }
 
 impl Dexter {
@@ -107,7 +107,7 @@ impl Dexter {
         }
     }
 
-    fn start(&self) -> Result<Live, CommandError> {
+    fn start(&self) -> Result<Live, ModelError> {
         let mut child = Command::new(&self.launch.program)
             .args(&self.launch.args)
             .stdin(Stdio::piped())
@@ -140,12 +140,7 @@ impl Dexter {
     }
 
     /// Send one line and wait for the answer line. A stop kills the worker.
-    fn send(
-        &self,
-        request: &str,
-        cancel: &Cancel,
-        limit: Duration,
-    ) -> Result<String, CommandError> {
+    fn send(&self, request: &str, cancel: &Cancel, limit: Duration) -> Result<String, ModelError> {
         let mut slot = self.live.lock().unwrap_or_else(PoisonError::into_inner);
         if slot.is_none() {
             *slot = Some(self.start()?);
@@ -204,7 +199,7 @@ fn exchange(
     request: &str,
     cancel: &Cancel,
     limit: Duration,
-) -> Result<String, CommandError> {
+) -> Result<String, ModelError> {
     let is_load = request.contains("\"load\"");
     if !worker.loaded && !is_load {
         worker
@@ -224,11 +219,11 @@ fn exchange(
     answer
 }
 
-fn wait(worker: &Live, cancel: &Cancel, limit: Duration) -> Result<String, CommandError> {
+fn wait(worker: &Live, cancel: &Cancel, limit: Duration) -> Result<String, ModelError> {
     let start = Instant::now();
     loop {
         if cancel.is_cancelled() {
-            return Err(CommandError::Cancelled);
+            return Err(ModelError::Cancelled);
         }
         if start.elapsed() >= limit {
             return Err(failed("the model took too long"));
@@ -242,26 +237,17 @@ fn wait(worker: &Live, cancel: &Cancel, limit: Duration) -> Result<String, Comma
 }
 
 /// The answer line of the worker: `{"click":[x,y]}`, `{"done":true}` or `{"error":"..."}`.
-fn read_answer(line: &str) -> Result<Decision, CommandError> {
+fn read_answer(line: &str) -> Result<Decision, ModelError> {
     let value: serde_json::Value = serde_json::from_str(line).map_err(failed)?;
-    if let Some(error) = value.get("error").and_then(serde_json::Value::as_str) {
-        return Err(failed(error));
-    }
-    if let Some(click) = value.get("click").and_then(serde_json::Value::as_array) {
-        let mut numbers = click
-            .iter()
-            .map(|n| n.as_i64().and_then(|n| i32::try_from(n).ok()));
-        if let (Some(Some(x)), Some(Some(y)), None) =
-            (numbers.next(), numbers.next(), numbers.next())
-        {
-            return Ok(Decision::Click(Point { x, y }));
-        }
-        return Err(failed("a click needs two numbers"));
-    }
-    if value.get("done").and_then(serde_json::Value::as_bool) == Some(true) {
-        return Ok(Decision::Done);
-    }
-    Err(failed("the worker gave no decision"))
+    let click: Option<Vec<Option<i64>>> = value
+        .get("click")
+        .and_then(serde_json::Value::as_array)
+        .map(|numbers| numbers.iter().map(serde_json::Value::as_i64).collect());
+    dexter::decision(
+        value.get("error").and_then(serde_json::Value::as_str),
+        click.as_deref(),
+        value.get("done").and_then(serde_json::Value::as_bool),
+    )
 }
 
 impl Model for Dexter {
@@ -270,7 +256,7 @@ impl Model for Dexter {
         frame: &Frame,
         instruction: &str,
         cancel: &Cancel,
-    ) -> Result<Decision, CommandError> {
+    ) -> Result<Decision, ModelError> {
         std::fs::create_dir_all(&self.launch.frames).map_err(failed)?;
         let name = format!("frame-{}.png", std::process::id());
         let image = self.launch.frames.join(name);
@@ -292,7 +278,7 @@ impl Model for Dexter {
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
-    use voice_commands_contract::Rect;
+    use dexter_contract::{Point, Rect};
 
     use super::*;
 
@@ -347,7 +333,7 @@ mod tests {
         let bad = fake(dir.path(), r#"{"error":"boom"}"#);
         assert_eq!(
             bad.decide(&frame(), "x", &Cancel::new()),
-            Err(CommandError::Failed("boom".to_owned()))
+            Err(ModelError::Failed("boom".to_owned()))
         );
         bad.stop();
     }
@@ -388,7 +374,7 @@ mod tests {
         });
         let got = model.decide(&frame(), "x", &cancel);
         handle.join().unwrap();
-        assert_eq!(got, Err(CommandError::Cancelled));
+        assert_eq!(got, Err(ModelError::Cancelled));
         assert!(
             asked.elapsed() < Duration::from_secs(1),
             "{:?}",

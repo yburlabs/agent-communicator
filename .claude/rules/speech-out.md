@@ -1,11 +1,11 @@
 # Read aloud
 
 The play button of the notes feed reads a note aloud with an offline voice.
-The module is `speech-out`. The feed and the commands see only the `Speaker`
+The module is `speech-out`. The feed sees only the `Speaker`
 trait in `speech-out-contract`.
 
-- `EngineSwitch` is the speaker that the app gives to the feed and the
-  commands. At each speech it reads `tts-voice` in the data folder and picks
+- `EngineSwitch` is the speaker that the app gives to the feed. At each
+  speech it reads `tts-voice` in the data folder and picks
   the engine: a voice of macOS (`AppleSpeaker`) or a downloaded voice. The
   rules are `decide` in `speech-out` core. A voice that is gone, or a language
   with no voice, gives way to the best voice, so a speech never fails over the menu.
@@ -50,10 +50,9 @@ trait in `speech-out-contract`.
   `GatedSpeaker` in the app says `available() == false` and refuses to speak
   while it is off. The play buttons of the feed hide and the sample, the
   warm-up do nothing. Nothing fails.
-- Each add-on is a `Feature` with a menu toggle, off by default: voice
-  commands («Голосовые команды») and computer control. The switches are in
-  the file `features` of the data folder. «Заметки Claude» keeps its own
-  consent file. The computer control has no menu item until its helper ships.
+- Each add-on is a `Feature`, off by default: voice and computer control.
+  The switches are in the file `features` of the data folder. «Заметки
+  Claude» keeps its own consent file.
 - Piper runs on ONNX Runtime. `espeak-ng`, a GPL-3.0-or-later Rust
   port, makes the phonemes in the worker only. It unpacks its data to the
   temporary folder of the sandbox container at start.

@@ -370,7 +370,7 @@ sha256 = "7ba04d42340fe0398042eed2e0d12d62e23096d626b1b9feff4dcb1309197ab4"
 size = 145382211
 
 # dexter-1-0-8b
-# Dexter clicks for the voice commands: it gets a picture and a sentence and
+# Dexter decides where to click: it gets a picture and a sentence and
 # answers with a point or "done". The weights and the authors' sources are
 # pinned file by file (the Hugging Face revision 96ffac4 and the GitHub commit
 # cd246cd of Steelman-Labs/dexter). The worker is apps/app/dexter/worker.py.
@@ -382,7 +382,7 @@ title = "Dexter 1 (0.8B): управление компьютером"
 backend = "python"
 languages = ["en"]
 license = "Apache-2.0, Steelman Labs, huggingface.co/SteelmanLabs/Dexter-1-0.8B. Основа модели и библиотеки имеют свои лицензии"
-notice = "Dexter нажимает кнопки на странице по вашей голосовой команде. Приложение скачивает веса модели, исходный код авторов, Python и библиотеки: после распаковки всё займёт около 5,6 ГБ. Dexter работает только на этом Mac, без сети."
+notice = "Dexter решает, куда нажать на странице. Приложение скачивает веса модели, исходный код авторов, Python и библиотеки: после распаковки всё займёт около 5,6 ГБ. Dexter работает только на этом Mac, без сети."
 # macOS checks every new library at its first run. This import pays that wait
 # at the end of the install, not at the first click. It runs with the bundled
 # interpreter, outside the worker sandbox.

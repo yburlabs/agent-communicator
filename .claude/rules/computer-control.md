@@ -1,10 +1,10 @@
 # Computer control
 
 The menu «Управление компьютером ▸» turns on Dexter, a small model that
-decides where to click in a browser window. No voice command runs it now,
-so the menu only installs, loads and removes it. The code is
-`apps/app/src/computer.rs`. The feature `ComputerControl` of the `features`
-module holds the switch, and it is off until the user turns it on.
+decides where to click in a browser window. Nothing runs it now, so the
+menu only installs, loads and removes it. The module is `dexter`, and the
+menu is in `apps/app/src/computer.rs`. The feature `ComputerControl` of the
+`features` module holds the switch, and it is off until the user turns it on.
 
 ## The menu
 
