@@ -321,7 +321,12 @@ xcrun actool apps/app/AppIcon.icon --compile "$bundle/Contents/Resources" \
 cp target/release/agent-communicator "$bundle/Contents/MacOS/agent-communicator"
 cp target/release/asr-worker "$bundle/Contents/MacOS/asr-worker"
 cp target/release/tts-worker "$bundle/Contents/MacOS/tts-worker"
-cp target/release/screen-helper "$bundle/Contents/MacOS/screen-helper"
+# The click helper is an app of its own: the main app starts it with `open`, so
+# macOS gives it its own Accessibility permission, not the one of the app.
+helper="$bundle/Contents/Helpers/AgentCommunicator Screen.app"
+mkdir -p "$helper/Contents/MacOS"
+cp target/release/screen-helper "$helper/Contents/MacOS/screen-helper"
+cp apps/screen-helper/Info.plist "$helper/Contents/Info.plist"
 cp "$qwen_build/release/qwen-worker" "$bundle/Contents/MacOS/qwen-worker"
 # MLX looks for mlx.metallib next to the executable.
 cp "$qwen_build/release/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib" "$bundle/Contents/MacOS/mlx.metallib"
@@ -331,6 +336,9 @@ cp "$qwen_build/release/mlx-swift_Cmlx.bundle/Contents/Resources/default.metalli
 # signature of a script in Contents/MacOS would live in an xattr, which a zip drops.
 mkdir -p "$bundle/Contents/Resources/silero"
 cp apps/app/silero/launch.sh apps/app/silero/worker.py apps/app/silero/profile.sb "$bundle/Contents/Resources/silero/"
+# The Dexter worker is the same kind of resource (see the Silero note above).
+mkdir -p "$bundle/Contents/Resources/dexter"
+cp apps/app/dexter/launch.sh apps/app/dexter/worker.py apps/app/dexter/profile.sb "$bundle/Contents/Resources/dexter/"
 mkdir -p "$bundle/Contents/Resources/models"
 cp target/models/* "$bundle/Contents/Resources/models/"
 cp CREDITS.md "$bundle/Contents/Resources/CREDITS.md"
@@ -388,7 +396,7 @@ sign "$bundle/Contents/MacOS/uv"
 sign --entitlements apps/asr-worker/worker.entitlements "$bundle/Contents/MacOS/asr-worker"
 sign --entitlements apps/tts-worker/worker.entitlements "$bundle/Contents/MacOS/tts-worker"
 # No sandbox for the click helper: a sandboxed program cannot post mouse events.
-sign "$bundle/Contents/MacOS/screen-helper"
+sign "$helper"
 sign "$bundle/Contents/MacOS/mlx.metallib"
 sign --entitlements swift/qwen-worker/worker.entitlements "$bundle/Contents/MacOS/qwen-worker"
 sign --entitlements apps/app/app.entitlements "$bundle"

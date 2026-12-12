@@ -1,0 +1,33 @@
+;; The sandbox of the Dexter worker. `sandbox-exec` is deprecated, but it still
+;; works and needs no signing of the downloaded Python. If a macOS update removes
+;; it, the worker does not start, and the command keeps its direct path.
+;; Parameters: PACK (the folder of the pack), PYTHONS (the shared CPython that its
+;; venv uses), SCRIPT (the folder of worker.py), FRAMES (the pictures that the app
+;; writes), SCRATCH (the place the worker writes) and CACHE (the user cache, where
+;; the Metal compiler keeps its module cache).
+;; The network is the loopback only: the model server and its client talk there.
+(version 1)
+(deny default)
+(import "bsd.sb")
+(deny network*)
+(allow network-bind (local ip "localhost:*"))
+(allow network-inbound (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:*"))
+(allow process-exec (subpath (param "PACK")) (subpath (param "PYTHONS")) (literal "/usr/bin/env"))
+(allow file-read* (subpath (param "PACK")) (subpath (param "PYTHONS")) (subpath (param "SCRIPT")) (subpath (param "FRAMES")))
+(allow file-write* (subpath (param "SCRATCH")))
+(allow file-map-executable (subpath (param "PACK")) (subpath (param "PYTHONS")))
+(allow file-read-metadata)
+(allow sysctl-read)
+;; MLX runs on the GPU through Metal.
+(allow iokit-open)
+;; Only the Metal compiler service is allowed (found with a log of the denials).
+(allow mach-lookup (global-name "com.apple.MTLCompilerService"))
+;; The Metal compiler runs in a system service. The worker hands it the two cache
+;; folders with a sandbox extension, so it can write the module cache there.
+(allow file-read* file-write*
+  (subpath (string-append (param "CACHE") "com.apple.metalfe"))
+  (subpath (string-append (param "CACHE") "com.apple.gpuarchiver")))
+(allow file-issue-extension
+  (extension-class "com.apple.app-sandbox.read-write")
+  (extension-class "com.apple.app-sandbox.read"))

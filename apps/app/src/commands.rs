@@ -12,7 +12,7 @@ use transcript_journal_adapters::SqliteJournal;
 use transcript_journal_contract::{Cursor, Journal};
 use voice_commands::{Commander, Ears, Ports};
 use voice_commands_adapters::{ChromeBrowser, FileSettings, OpenMeteo, SqliteAudit, Worker};
-use voice_commands_contract::{AuditEntry, Browser, CommandError, Listener, Memo};
+use voice_commands_contract::{AuditEntry, Browser, CommandError, Listener, Memo, Pilot};
 use voice_notes::ValidatedNotes;
 use voice_notes_adapters::SqliteNotes;
 use voice_notes_contract::{Author, Content, Kind, NewNote, Notes, Patch, Status};
@@ -176,6 +176,7 @@ pub(crate) fn for_app(
     app_id: &str,
     speaker: Option<Arc<dyn Speaker>>,
     features: &Arc<dyn Features>,
+    pilot: Option<Pilot>,
 ) -> Option<Commands> {
     let built = crate::voice::Locations::bundle(app_id).and_then(|places| {
         let file = places.data_dir.join("transcripts.sqlite");
@@ -184,7 +185,7 @@ pub(crate) fn for_app(
             Arc::new(SqliteJournal::open(&file).map_err(|e| e.to_string())?);
         let store: Arc<dyn Notes> = Arc::new(SqliteNotes::open(&file).map_err(|e| e.to_string())?);
         let notes: Arc<dyn Notes> = Arc::new(ValidatedNotes::new(store, Arc::clone(&journal)));
-        open(&places.data_dir, notes, journal, speaker).map(|mut commands| {
+        open(&places.data_dir, notes, journal, speaker, pilot).map(|mut commands| {
             // The commands hear nothing until the user turns them on.
             commands.listener = GatedListener::wrap(commands.listener, features);
             commands
@@ -209,6 +210,7 @@ pub(crate) fn open(
     notes: Arc<dyn Notes>,
     journal: Arc<dyn Journal>,
     speaker: Option<Arc<dyn Speaker>>,
+    pilot: Option<Pilot>,
 ) -> Result<Commands, String> {
     let audit = SqliteAudit::open(data_dir.join("transcripts.sqlite"))?;
     let settings = FileSettings::new(data_dir.join("weather-city"));
@@ -229,8 +231,7 @@ pub(crate) fn open(
         settings: Arc::new(settings.clone()),
         audit: Arc::new(audit),
         memo: Arc::new(TaskNotes { notes, journal }),
-        // No screen helper yet: the page stays as the browser shows it.
-        pilot: None,
+        pilot,
     }));
     let worker = Worker::start(Arc::clone(&commander));
     let listener: Arc<dyn Listener> = Arc::new(Ears::new(

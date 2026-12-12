@@ -7,6 +7,7 @@
 mod activity;
 mod asr;
 mod commands;
+mod computer;
 mod connect;
 mod dev_mic;
 mod echo;
@@ -36,6 +37,7 @@ use button_look_adapters::appkit;
 use button_look_adapters::appkit::LookSource as _;
 use button_look_adapters::{FileLedger, app_id};
 use button_look_contract::{LedgerError, LookKey};
+use features_contract::Features;
 pub use looks::{LedgerLooks, PreviewLooks, fallback_look};
 pub use voice::{Locations, Ports, Voice, Watch};
 
@@ -158,30 +160,84 @@ pub fn run_with(args: &[String], ledgers: &dyn Ledgers) -> ExitCode {
     report(result)
 }
 
+/// The voice commands, and the menu of computer control that goes with them. Computer
+/// control needs the downloaded Dexter and the click helper of the bundle.
+fn open_commands(
+    app_id: &str,
+    data_dir: Option<&Path>,
+    speaker: Option<Arc<dyn speech_out_contract::Speaker>>,
+    features: &Arc<dyn Features>,
+    relay: &activity::Relay,
+    switch: Option<Arc<speech_out_adapters::EngineSwitch>>,
+) -> (Option<commands::Commands>, Option<appkit::ChoiceMenu>) {
+    let computer = data_dir.and_then(|dir| computer::for_bundle(dir, features));
+    let commands = commands::for_app(
+        app_id,
+        speaker,
+        features,
+        computer.as_ref().map(|c| c.pilot.clone()),
+    );
+    warm_on_listening(
+        relay,
+        switch,
+        computer.as_ref().map(|c| Arc::clone(&c.warm)),
+    );
+    (commands, computer.map(|c| c.menu))
+}
+
+/// The dev app logs what the speaker says.
+fn logged_in_dev(
+    speaker: Arc<dyn speech_out_contract::Speaker>,
+    data_dir: Option<&PathBuf>,
+) -> Arc<dyn speech_out_contract::Speaker> {
+    match data_dir {
+        Some(dir) if voice_log::is_dev(dir) => commands::logged(speaker),
+        _ => speaker,
+    }
+}
+
+/// One copy shows the button and gives the serials: hand over to it.
+fn hand_over(app_id: &str) {
+    let found = appkit::bring_forward(app_id);
+    looks::log(&format!(
+        "another copy runs, so this one ends (brought forward: {found})"
+    ));
+}
+
+/// A downloaded voice and Dexter need seconds to load: both load while the user speaks.
+fn warm_on_listening(
+    relay: &activity::Relay,
+    switch: Option<Arc<speech_out_adapters::EngineSwitch>>,
+    dexter: Option<Arc<dyn Fn() + Send + Sync>>,
+) {
+    if switch.is_none() && dexter.is_none() {
+        return;
+    }
+    relay.on_listening(Box::new(move || {
+        if let Some(switch) = &switch {
+            switch.warm();
+        }
+        if let Some(warm) = &dexter {
+            warm();
+        }
+    }));
+}
+
 /// Shows the button until the user quits. If another copy holds the
 /// ledger, it brings that copy forward and ends at once, with no panel.
 fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String> {
     let ledger = ledgers.open();
     if matches!(ledger, Err(LedgerError::InUse)) {
-        // One copy shows the button and gives the serials: hand over to it.
-        let found = appkit::bring_forward(&ledgers.app_id());
-        looks::log(&format!(
-            "another copy runs, so this one ends (brought forward: {found})"
-        ));
+        hand_over(&ledgers.app_id());
         return Ok(Vec::new());
     }
     let app_id = ledgers.app_id();
     // The microphone hears the speaker, so the voice input must know when it plays.
     let echo = echo::Echo::new();
     let data_dir = Locations::bundle(&app_id).map(|places| places.data_dir);
-    let downloads = data_dir
-        .as_ref()
-        .ok()
-        .and_then(|dir| speech::downloads(dir));
-    let switch = data_dir
-        .as_ref()
-        .ok()
-        .map(|dir| speech::engine_switch(dir, downloads.as_ref()));
+    let folder = data_dir.as_ref().ok();
+    let downloads = folder.and_then(|dir| speech::downloads(dir));
+    let switch = folder.map(|dir| speech::engine_switch(dir, downloads.as_ref()));
     // Every add-on is off until the user turns it on.
     let features = features::open(data_dir.as_ref().ok(), switch.as_deref());
     let speaker = switch.as_ref().map(|switch| {
@@ -189,13 +245,16 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
             Arc::<speech_out_adapters::EngineSwitch>::clone(switch);
         echo::EchoSpeaker::wrap(features::GatedSpeaker::wrap(engine, &features), &echo)
     });
-    let commands = commands::for_app(&app_id, speaker.clone(), &features);
     // The voice input and the note taker tell the satellite what they do.
     let relay = activity::Relay::new();
-    // A downloaded voice needs seconds to load, so it loads while the user speaks.
-    if let Some(switch) = switch.clone() {
-        relay.on_listening(Box::new(move || switch.warm()));
-    }
+    let (commands, computer_menu) = open_commands(
+        &app_id,
+        data_dir.as_ref().ok().map(PathBuf::as_path),
+        speaker.clone(),
+        &features,
+        &relay,
+        switch.clone(),
+    );
     let voice = open_voice(
         &app_id,
         commands.as_ref().map(|c| Arc::clone(&c.listener)),
@@ -204,10 +263,7 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
     );
     let notes = open_notes(&app_id, &relay);
     let voice_choice = switch.zip(speaker.clone()).map(|(switch, speaker)| {
-        let speaker = match &data_dir {
-            Ok(dir) if voice_log::is_dev(dir) => commands::logged(speaker),
-            _ => speaker,
-        };
+        let speaker = logged_in_dev(speaker, data_dir.as_ref().ok());
         voice_menu::menu(switch, speaker, Arc::clone(&features), downloads.as_ref())
     });
     let setup: Box<dyn FnOnce(&appkit::FloatingButton)> = Box::new(move |button| {
@@ -219,6 +275,9 @@ fn show_button(ledgers: &dyn Ledgers, trace: bool) -> Result<Vec<String>, String
         // Each item goes to the top of the menu, so the last one added is first.
         if let Some(connect) = connect::menu(&app_id) {
             button.add_action_menu(connect);
+        }
+        if let Some(menu) = computer_menu {
+            button.add_choice_menu(menu);
         }
         if let Some(commands) = commands {
             button.add_text_menu(commands.city_menu);

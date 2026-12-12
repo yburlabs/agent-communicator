@@ -2,7 +2,14 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Linked into the binary, so macOS lists the helper by this name in Accessibility. -->
+	<!-- Linked into the binary, and also the Info.plist of the helper app that the
+	     app starts with `open`, so macOS lists it by this name in Accessibility. -->
+	<key>CFBundleExecutable</key>
+	<string>screen-helper</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>LSUIElement</key>
+	<true/>
 	<key>CFBundleIdentifier</key>
 	<string>com.yburlabs.agent-communicator.screen-helper</string>
 	<key>CFBundleName</key>
