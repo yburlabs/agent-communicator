@@ -13,11 +13,18 @@
 //! - `status`: tells the permissions, such as `ok access=yes`.
 //!
 //! Answers: `ok`, `refused <reason>` or `error <reason>`.
+//!
+//! The app runs it as `screen-helper serve <socket>`, through `open`, so the
+//! helper holds its own permission. The same lines then go over the socket.
 
 mod events;
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::Path;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 /// The biggest window side that the helper accepts. No screen is larger.
 const MAX_SIDE: i32 = 16_384;
@@ -183,12 +190,73 @@ pub fn serve(input: impl BufRead, mut output: impl Write, sink: &mut dyn Sink) {
     sink.release();
 }
 
-/// Run the helper on stdin and stdout.
+/// How long the helper waits for the app to connect.
+const WAIT_FOR_APP: Duration = Duration::from_secs(30);
+
+/// Serve one connection on the socket at `path`, then end.
+///
+/// The app starts the helper with `open`, so macOS gives it its own
+/// permissions, and the app cannot give it a pipe. The helper ends if the app
+/// does not connect in time.
+///
+/// # Errors
+///
+/// Gives a text if the socket cannot open or the app never connects.
+pub fn serve_socket(path: &Path, wait: Duration, sink: &mut dyn Sink) -> Result<(), String> {
+    drop(std::fs::remove_file(path));
+    let listener = UnixListener::bind(path).map_err(|e| format!("bind: {e}"))?;
+    // Only this user may connect.
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| format!("chmod: {e}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("socket: {e}"))?;
+    let started = Instant::now();
+    let stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                if started.elapsed() > wait {
+                    drop(std::fs::remove_file(path));
+                    return Err("the app did not connect".to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(format!("accept: {e}")),
+        }
+    };
+    // The stream must block, whatever the listener does.
+    stream
+        .set_nonblocking(false)
+        .map_err(|e| format!("socket: {e}"))?;
+    let reader = stream.try_clone().map_err(|e| format!("socket: {e}"))?;
+    serve(BufReader::new(reader), stream, sink);
+    drop(std::fs::remove_file(path));
+    Ok(())
+}
+
+/// Run the helper: `serve <socket>` on a socket, else on stdin and stdout.
 pub fn run() -> ExitCode {
-    let stdin = std::io::stdin();
     let mut sink = events::System::default();
-    serve(stdin.lock(), std::io::stdout(), &mut sink);
-    ExitCode::SUCCESS
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let ["serve", path] = args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        match serve_socket(Path::new(path), WAIT_FOR_APP, &mut sink) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(why) => {
+                drop(writeln!(std::io::stderr(), "screen-helper: {why}"));
+                ExitCode::FAILURE
+            }
+        }
+    } else {
+        let stdin = std::io::stdin();
+        serve(stdin.lock(), std::io::stdout(), &mut sink);
+        ExitCode::SUCCESS
+    }
 }
 
 #[cfg(test)]
@@ -314,6 +382,47 @@ mod tests {
         let (answers, events) = run_lines("status\nrelease\n");
         assert_eq!(answers, "ok access=yes\nok\n");
         assert_eq!(events, ["release", "release"]);
+    }
+
+    #[test]
+    fn the_socket_serves_one_connection_and_goes() {
+        use std::io::Read;
+        use std::os::unix::net::UnixStream;
+
+        let path = std::env::temp_dir().join(format!("sh-{}.sock", std::process::id()));
+        let at = path.clone();
+        let server = std::thread::spawn(move || {
+            let mut fake = Fake::default();
+            let result = serve_socket(&at, Duration::from_secs(10), &mut fake);
+            (result, fake.events)
+        });
+        let mut client = loop {
+            if let Ok(stream) = UnixStream::connect(&path) {
+                break stream;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "only this user connects");
+        client
+            .write_all(b"click 150 80 in 100 50 800 600\n")
+            .unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        assert_eq!(answer, "ok\n");
+        let (result, events) = server.join().unwrap();
+        assert_eq!(result, Ok(()));
+        assert_eq!(events, ["click 150,80", "release"]);
+        assert!(!path.exists(), "the socket is removed at the end");
+    }
+
+    #[test]
+    fn the_helper_ends_if_the_app_never_connects() {
+        let path = std::env::temp_dir().join(format!("sh-wait-{}.sock", std::process::id()));
+        let result = serve_socket(&path, Duration::from_millis(100), &mut Fake::default());
+        assert_eq!(result, Err("the app did not connect".to_owned()));
+        assert!(!path.exists());
     }
 
     #[test]

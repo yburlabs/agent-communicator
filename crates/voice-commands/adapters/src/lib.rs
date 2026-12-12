@@ -5,10 +5,12 @@
 
 mod audit;
 mod browser;
+mod dexter;
 mod meteo;
 mod worker;
 
 pub use audit::{FileSettings, SqliteAudit};
 pub use browser::ChromeBrowser;
+pub use dexter::{Dexter, IDLE, Launch};
 pub use meteo::OpenMeteo;
 pub use worker::Worker;
