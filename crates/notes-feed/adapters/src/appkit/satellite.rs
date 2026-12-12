@@ -24,16 +24,19 @@ use objc2_app_kit::{
     NSWindowStyleMask,
 };
 use objc2_core_graphics::CGMutablePath;
-use objc2_foundation::{NSPoint, NSRect, NSSize, ns_string};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, ns_string};
 use objc2_quartz_core::{CAKeyframeAnimation, CAMediaTiming, CATransaction, kCAAnimationPaced};
 
-use notes_feed::{ORBIT_SECONDS, Orbit, Rect};
+use notes_feed::{ORBIT_SECONDS, Orbit, Rect, bounce};
 
 use super::art::SatelliteArt;
+use super::draw::point;
 use super::widgets::ns;
 
 /// The key of the orbit animation on the orb's layer.
 const ORBIT_KEY: &str = "orbit";
+/// The keyframes of one swing of an orb that bounces off a screen edge.
+const BOUNCE_STEPS: usize = 97;
 
 /// The satellite window and its orb.
 #[derive(Debug)]
@@ -50,6 +53,8 @@ pub(crate) struct Satellite {
     orbit: Cell<Orbit>,
     angle: Cell<f64>,
     orbiting: Cell<bool>,
+    /// The orb swings on an arc and turns back at the screen's edges.
+    bouncing: Cell<bool>,
     /// The mark in the orb, and the pulses around the button.
     art: SatelliteArt,
 }
@@ -142,6 +147,7 @@ impl Satellite {
             orbit: Cell::new(Orbit::around(Rect::new(0.0, 0.0, 64.0, 64.0))),
             angle: Cell::new(0.0),
             orbiting: Cell::new(false),
+            bouncing: Cell::new(false),
             art,
         }
     }
@@ -187,18 +193,32 @@ impl Satellite {
         self.park(angle);
     }
 
-    /// Follows the button to `button`. A circling orb keeps circling: its
-    /// path is in the window's own points, so the window moves and the path
-    /// moves with it. A resting orb parks again at `angle`.
-    pub(crate) fn follow(&self, button: Rect, angle: f64) {
+    /// Follows the button to `button` on `screen`. An orb that circles
+    /// the whole way keeps circling: its path is in the window's own points,
+    /// so the window moves and the path moves with it. An orb near an edge
+    /// starts its swing again from where it shows. A resting orb parks again
+    /// at `angle`.
+    pub(crate) fn follow(&self, button: Rect, angle: f64, screen: Rect) {
         let orbit = Orbit::around(button);
-        if self.orbiting.get() && (orbit.orb - self.orbit.get().orb).abs() < 0.01 {
+        if !self.orbiting.get() || (orbit.orb - self.orbit.get().orb).abs() >= 0.01 {
+            self.place(button, angle);
+            return;
+        }
+        let shown = self.shown_angle().unwrap_or_else(|| self.angle.get());
+        let whole = orbit.fits(screen, shown) && orbit.free_arc(screen, shown).is_none();
+        if whole && !self.bouncing.get() {
             self.orbit.set(orbit);
             let bounds = orbit.bounds();
             self.window.setFrameOrigin(NSPoint::new(bounds.x, bounds.y));
-        } else {
-            self.place(button, angle);
+            return;
         }
+        let from = if orbit.fits(screen, shown) {
+            shown
+        } else {
+            angle
+        };
+        self.place(button, from);
+        self.start_orbit(screen);
     }
 
     /// Puts the orb at `angle` on the path, with no animation.
@@ -234,8 +254,10 @@ impl Satellite {
     }
 
     /// Starts to circle the button from where the orb rests: one turn in
-    /// [`ORBIT_SECONDS`], counterclockwise, again and again.
-    pub(crate) fn start_orbit(&self) {
+    /// [`ORBIT_SECONDS`], counterclockwise, again and again. Where the path
+    /// would leave `screen`, the orb swings on the part that stays on it and
+    /// turns back softly at each edge, so it never leaves the screen.
+    pub(crate) fn start_orbit(&self, screen: Rect) {
         if self.orbiting.get() {
             return;
         }
@@ -253,6 +275,29 @@ impl Satellite {
             orbit.center_y - bounds.y + shift_y,
         );
         let (start, end, r) = (self.angle.get(), self.angle.get() + TAU, orbit.radius);
+        if let Some(arc) = orbit.free_arc(screen, start) {
+            let (angles, seconds) = bounce(arc, start, BOUNCE_STEPS);
+            let points: Vec<_> = angles
+                .iter()
+                .map(|angle| {
+                    let (sin, cos) = angle.sin_cos();
+                    point(r.mul_add(cos, cx), r.mul_add(sin, cy))
+                })
+                .collect();
+            let animation = CAKeyframeAnimation::animationWithKeyPath(Some(ns_string!("position")));
+            // SAFETY: a position takes point values.
+            unsafe { animation.setValues(Some(&NSArray::from_retained_slice(&points))) };
+            animation.setDuration(seconds);
+            animation.setRepeatCount(f32::INFINITY);
+            CATransaction::begin();
+            layer.addAnimation_forKey(&animation, Some(&ns(ORBIT_KEY)));
+            let turns: Vec<f64> = angles.iter().map(|angle| angle - start).collect();
+            self.art.swing(&turns, seconds);
+            CATransaction::commit();
+            self.orbiting.set(true);
+            self.bouncing.set(true);
+            return;
+        }
         let path = CGMutablePath::new();
         // SAFETY: the path is new and valid, and a null transform means none.
         unsafe { CGMutablePath::add_arc(Some(&path), null(), cx, cy, r, start, end, false) };
@@ -269,6 +314,7 @@ impl Satellite {
         self.art.turn();
         CATransaction::commit();
         self.orbiting.set(true);
+        self.bouncing.set(false);
     }
 
     /// Stops the orbit and keeps the orb where it is on the screen now, so
@@ -303,6 +349,7 @@ impl Satellite {
         }
         self.art.stop_turn();
         self.orbiting.set(false);
+        self.bouncing.set(false);
     }
 
     /// Tells if the orb circles the button now.

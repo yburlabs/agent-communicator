@@ -6,12 +6,23 @@ The notes feed is a Liquid Glass panel next to the button. The module is
 
 - Hover on the button shows the satellite: a glass orb, a third of the
   button. It shows no number: its tooltip has the count for today and the
-  newest title. It parks on the side with more free screen space, one
-  button side away from the glass, so a pulse flies free between them.
+  newest title. It parks on the side with more free screen space, a third
+  of a button side away from the glass, so a pulse still flies free.
 - The orb circles the button while the pointer is on the button, and while
   it shows by itself. Off the button during a hover it rests where it is, so
   the pointer can catch it. Under Reduce Motion it always rests. One Core
   Animation keyframe animation moves it, so the app's thread stays idle.
+- The orb never leaves the visible screen. Where its circle would cross an
+  edge, it swings on the part that stays on the screen and turns back
+  softly at each end (`Orbit::free_arc` and `bounce` in core). The arm of
+  the pulses swings with it.
+- The button's glass and the orb are not perfect circles: their edge
+  wobbles slightly and slowly, with 3 low harmonics on the radius
+  (`edge_frames` in `button-look` core). The edge only dips inward. Both
+  use the same frames and start their loop on the same beat of the clock,
+  so they move as one family. The orb dips twice as deep, since it is a
+  third of the size. A mask with one keyframe animation at 15 frames a
+  second moves each. Under Reduce Motion the edge holds its first frame.
 - The orb is the first of a family of satellites: the button's clear glass
   with the button's colors at rest as its tint, and a still mark in the
   button's white line with its shadow. Each satellite has its own mark
@@ -72,14 +83,13 @@ input and the note taker tell a `Happening` to the `ActivitySink` port of
 The satellite speaks in pulses that the button's figure sheds. No path
 stays on screen: only the packet moves.
 
-1. The figure throbs: it swells and its line grows bolder. A glowing
-   packet grows on the figure's line, on the side of the orb, in the glow
-   of the figure.
-2. The packet runs out to the edge of the glass and flashes a small ring
-   there as it crosses it.
-3. It flies free on a soft arc, swells and dims twice, with a short tail
-   of 3 fading dots. It turns from the first to the last color of the
-   button's lit gradient.
+1. The figure throbs: it swells and its line grows bolder. A fine point
+   of light grows on the figure's line, on the side of the orb.
+2. The packet runs out to the edge of the glass and flashes a hairline
+   ring there as it crosses it.
+3. It flies free on a soft arc like a comet, swells and dims twice, with
+   a long soft tail of 14 grains that taper and fade. It turns from the
+   first to the last color of the button's lit gradient.
 4. It shrinks into the orb: a ring opens from the mark to the edge, and
    the glass glows for a moment.
 
@@ -110,6 +120,16 @@ stays on screen: only the packet moves.
   the same transaction as the orbit, so a packet always reaches the orb.
   Each beat is one set of repeating keyframe animations at 30 frames a
   second, added at once so the parts stay in step. The app runs no timer.
+- Each grain is a small fixed disc whose position and fill are the
+  keyframes, so the render server builds no path while it flies. The art
+  keeps the keyframes of each kind of pulse until the aim, the size or the
+  look changes, so a pulse builds nothing on the main thread. The mark's
+  shadow has its own path, so it needs no offscreen pass.
+- To profile the motions, run a test copy with
+  `AGENT_COMMUNICATOR_GHOST=0.01`: its windows have that alpha, so the
+  render server draws them and the user does not see them. The remote
+  command `signal` tells it a happening with no audio (`remote.rs`).
+  Record with `xctrace` for a fixed time, then check that it has stopped.
 - The curves of every motion are in `notes-feed` core (`throb`, `packet`,
   `tail`, `edge_flash`, `landing`, `breath`, `bloom` and `settle`).
 - Under Reduce Motion the satellite stays still: no orbit, no beat, no

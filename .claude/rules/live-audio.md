@@ -39,7 +39,8 @@ from it (`apps/app/src/live_audio.rs`). The test takes about 45 s.
 - A test copy, and only a test copy, taps a process with no bundle id, such
   as `afplay`. The user's copies never hear what the test plays.
 - The copy takes commands from files in the folder that
-  `AGENT_COMMUNICATOR_REMOTE` names (`remote.rs`): `listen`, `stop` and `say`.
+  `AGENT_COMMUNICATOR_REMOTE` names (`remote.rs`): `listen`, `stop`, `say`
+  and `signal`, which tells the satellite a happening with no audio.
 - A passed run deletes its folder. A failed run keeps it and prints its path.
 
 ## What it does not cover

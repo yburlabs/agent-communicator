@@ -13,7 +13,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::NSColor;
 use objc2_core_foundation::CFRetained;
-use objc2_core_graphics::{CGColor, CGMutablePath, CGPath};
+use objc2_core_graphics::{CGColor, CGLineCap, CGLineJoin, CGMutablePath, CGPath};
 use objc2_foundation::{NSArray, NSNumber, NSPoint, NSRect, NSString};
 use objc2_quartz_core::{
     CAAnimation, CAAnimationGroup, CAFrameRateRange, CAKeyframeAnimation, CALayer, CAMediaTiming,
@@ -61,8 +61,9 @@ pub(crate) fn mix(from: Rgb, to: Rgb, share: f64) -> Rgb {
 }
 
 /// A `CGColor` of `rgb` with `alpha`.
-pub(crate) fn cg((r, g, b): Rgb, alpha: f64) -> Retained<CGColor> {
-    NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, alpha.clamp(0.0, 1.0)).CGColor()
+pub(crate) fn cg((r, g, b): Rgb, alpha: f64) -> CFRetained<CGColor> {
+    // Straight from Core Graphics: an AppKit color asks ColorSync each time.
+    CGColor::new_srgb(r, g, b, alpha.clamp(0.0, 1.0))
 }
 
 /// The sRGB parts of `color`, or white.
@@ -251,6 +252,60 @@ pub(crate) fn disc_path((x, y): (f64, f64), radius: f64) -> CFRetained<CGMutable
         CGMutablePath::add_arc(Some(&path), null(), x, y, radius.max(0.01), 0.0, TAU, false);
     };
     path
+}
+
+/// A smooth closed path through `points`, in the unit circle, for a circle
+/// of `side`: a curve through the middle of each pair of points. The
+/// button's edge uses the same curve.
+pub(crate) fn edge_path(points: &[(f64, f64)], side: f64) -> CFRetained<CGMutablePath> {
+    let path = CGMutablePath::new();
+    if points.len() < 3 {
+        return path;
+    }
+    let half = side / 2.0;
+    let at: Vec<_> = points
+        .iter()
+        .map(|&(x, y)| (x.mul_add(half, half), y.mul_add(half, half)))
+        .collect();
+    let middles: Vec<_> = at
+        .iter()
+        .zip(at.iter().cycle().skip(1))
+        .map(|(&(ax, ay), &(bx, by))| (f64::midpoint(ax, bx), f64::midpoint(ay, by)))
+        .collect();
+    let Some(&(sx, sy)) = middles.first() else {
+        return path;
+    };
+    // SAFETY: the path is new and valid, and a null transform means none.
+    unsafe { CGMutablePath::move_to_point(Some(&path), null(), sx, sy) };
+    let curves = at
+        .iter()
+        .cycle()
+        .skip(1)
+        .zip(middles.iter().cycle().skip(1));
+    for (&(cx, cy), &(ex, ey)) in curves.take(points.len()) {
+        // SAFETY: as above.
+        unsafe {
+            CGMutablePath::add_quad_curve_to_point(Some(&path), null(), cx, cy, ex, ey);
+        };
+    }
+    CGMutablePath::close_subpath(Some(&path));
+    path
+}
+
+/// The outline of `path` drawn with a round line of `width`: the shape of
+/// its shadow.
+pub(crate) fn stroked(path: &CGPath, width: f64) -> Option<CFRetained<CGPath>> {
+    // SAFETY: the path is valid, and a null transform means none.
+    unsafe {
+        CGPath::new_copy_by_stroking_path(
+            Some(path),
+            null(),
+            width,
+            CGLineCap::Round,
+            CGLineJoin::Round,
+            10.0,
+        )
+    }
 }
 
 /// A layer that fills its path, with no line.

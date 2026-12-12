@@ -130,6 +130,8 @@ pub(crate) fn satellite_look(look: &ButtonLook) -> SatelliteLook {
         planet: satellite.planet,
         planet_line_width: satellite.planet_line_width,
         figure_reach: satellite.figure_reach,
+        edge: button_look::edge_frames(),
+        edge_seconds: button_look::EDGE_SECONDS,
     }
 }
 

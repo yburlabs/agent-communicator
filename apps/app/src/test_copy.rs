@@ -11,6 +11,9 @@
 //!   files of `<dir>` as the only channel. It needs the data folder too.
 //! - `AGENT_COMMUNICATOR_REMOTE=<dir>`: the copy runs the commands that
 //!   `live-audio` writes to `<dir>` (see `remote`). It needs the data folder too.
+//! - `AGENT_COMMUNICATOR_GHOST=<alpha>`: the windows of the copy have this
+//!   alpha, at most [`MAX_GHOST`], in place of 0, so the render server draws
+//!   them for a profile and the user still does not see them.
 //!
 //! The release app ignores both.
 
@@ -22,6 +25,10 @@ pub(crate) const DATA_DIR_VAR: &str = "AGENT_COMMUNICATOR_DATA_DIR";
 pub(crate) const DEV_AUDIO_VAR: &str = "AGENT_COMMUNICATOR_DEV_AUDIO";
 /// The variable that names the folder of the remote control (`remote`).
 pub(crate) const REMOTE_VAR: &str = "AGENT_COMMUNICATOR_REMOTE";
+/// The variable that gives the windows of a test copy a trace of alpha.
+const GHOST_VAR: &str = "AGENT_COMMUNICATOR_GHOST";
+/// The highest alpha of a ghost: the user does not see it.
+const MAX_GHOST: f64 = 0.02;
 
 /// Tells if `app_id` is the dev app, the only one that can be a test copy.
 fn is_dev_app(app_id: &str) -> bool {
@@ -60,6 +67,18 @@ pub(crate) fn dev_audio() -> Option<PathBuf> {
 /// asked for.
 pub(crate) fn remote() -> Option<PathBuf> {
     is_test_copy().then(|| folder(REMOTE_VAR)).flatten()
+}
+
+/// The alpha of the windows of a test copy: 0, or the ghost of a profile.
+pub(crate) fn ghost() -> f64 {
+    if !is_test_copy() {
+        return 0.0;
+    }
+    std::env::var(GHOST_VAR)
+        .ok()
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|alpha| alpha.is_finite())
+        .map_or(0.0, |alpha| alpha.clamp(0.0, MAX_GHOST))
 }
 
 #[cfg(test)]

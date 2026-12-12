@@ -33,8 +33,8 @@ use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSColor, NSView};
 use objc2_foundation::{NSArray, NSNumber, NSPoint, NSRect, NSSize, NSString, ns_string};
 use objc2_quartz_core::{
-    CAAnimation, CAAnimationGroup, CABasicAnimation, CACurrentMediaTime, CAGradientLayer, CALayer,
-    CAMediaTiming, CAShapeLayer, CATransaction,
+    CAAnimation, CAAnimationGroup, CABasicAnimation, CACurrentMediaTime, CAFrameRateRange,
+    CAGradientLayer, CALayer, CAMediaTiming, CAShapeLayer, CATransaction,
 };
 
 use notes_feed::{
@@ -44,14 +44,36 @@ use notes_feed::{
 use notes_feed_contract::{SatelliteLook, Shed};
 
 use super::draw::{
-    Rgb, cg, color_object, figure_path, forever, gradient_points, group, keyframes, light,
-    line_layer, mark_path, mix, number, object, parts, path_object, point, quietly, ring_color,
-    ring_path,
+    Rgb, cg, color_object, disc_path, edge_path, figure_path, forever, gradient_points, group,
+    keyframes, light, line_layer, mark_path, mix, number, object, parts, path_object, point,
+    quietly, ring_color, ring_path, stroked,
 };
-use super::packet::{Flight, Hues, Packets};
+use super::packet::{Flight, Hues, Motion, Packets};
+
+/// The most pulses whose keyframes the art keeps.
+const CACHED_SHEDS: usize = 16;
+
+/// The keyframes of one kind of pulse, built once: the packet's flight and
+/// the landing's glow and ring.
+#[derive(Debug)]
+struct Cached {
+    emit: Emit,
+    note: Option<Rgb>,
+    seconds: f64,
+    flight: Rc<Motion>,
+    glow: Vec<Retained<CAAnimation>>,
+    ring: Vec<Retained<CAAnimation>>,
+}
 
 /// The key of the beat's animations, on each layer of the beat.
 const BEAT_KEY: &str = "beat";
+/// The key of the edge's wobble, on the orb's mask.
+const EDGE_KEY: &str = "edge";
+/// The highest frame rate of the edge's wobble, as the button's.
+const EDGE_FRAME_RATE: f32 = 15.0;
+/// How much deeper the orb's edge dips than the button's: the orb is a
+/// third of the button, so the same share would not show.
+const EDGE_GAIN: f64 = 2.0;
 /// The key of the sway of the tint's gradient.
 const SWAY_KEY: &str = "sway";
 /// The key of the arm's turn with the orbit.
@@ -158,6 +180,14 @@ pub(crate) struct SatelliteArt {
     /// The one-shot motions that still play.
     motions: Rc<Cell<usize>>,
     on_shed: ShedHook,
+    /// The orb's living edge: a mask on the orb that wobbles with the
+    /// button's edge.
+    edge: Retained<CAShapeLayer>,
+    /// The keyframes of the pulses shed since the aim, the size or the look
+    /// last changed, so a pulse builds no path on the main thread.
+    cache: RefCell<Vec<Rc<Cached>>>,
+    /// The orb's size that the art was laid out for.
+    laid: Cell<Option<f64>>,
 }
 
 impl SatelliteArt {
@@ -186,6 +216,11 @@ impl SatelliteArt {
         let planet = line_layer(1.0);
         planet.setHidden(true);
         let arm = CALayer::new();
+        let edge = CAShapeLayer::new();
+        if let Some(layer) = orb.layer() {
+            // SAFETY: the mask is a layer of its own, in no other tree.
+            unsafe { layer.setMask(Some(&edge)) };
+        }
         let beat_packet = Packets::new(host.bounds());
         arm.addSublayer(beat_packet.holder());
         if let Some(layer) = effects.layer() {
@@ -218,6 +253,9 @@ impl SatelliteArt {
             beating: Cell::new(false),
             motions: Rc::new(Cell::new(0)),
             on_shed: ShedHook::default(),
+            cache: RefCell::new(Vec::new()),
+            laid: Cell::new(None),
+            edge,
         }
     }
 
@@ -240,7 +278,12 @@ impl SatelliteArt {
 
     /// Lays the layers out for an orb of `side` points.
     pub(crate) fn lay_out(&self, side: f64) {
+        // Each show places the orb again: the same size needs no new art.
+        if self.laid.replace(Some(side)) == Some(side) {
+            return;
+        }
         self.side.set(side);
+        self.cache.borrow_mut().clear();
         quietly(|| {
             let bounds = NSRect::new(NSPoint::ZERO, NSSize::new(side, side));
             let middle = NSPoint::new(side / 2.0, side / 2.0);
@@ -266,15 +309,68 @@ impl SatelliteArt {
         });
         self.paint();
         self.rest();
+        self.shape_edge();
+    }
+
+    /// Shapes the orb's edge from the look's frames for the orb's size now,
+    /// and lets it wobble in step with the button, unless it is still. With
+    /// no frames, the orb stays a circle.
+    fn shape_edge(&self) {
+        let side = self.side.get();
+        let look = self.look.borrow();
+        let paths: Vec<_> = if look.edge.is_empty() {
+            vec![disc_path((side / 2.0, side / 2.0), side / 2.0)]
+        } else {
+            look.edge
+                .iter()
+                .map(|points| {
+                    // A small orb dips twice as deep, so its edge shows.
+                    let deeper: Vec<_> = points
+                        .iter()
+                        .map(|&(x, y)| {
+                            let radius = x.hypot(y).max(1e-9);
+                            let share = EDGE_GAIN.mul_add(radius - 1.0, 1.0) / radius;
+                            (x * share, y * share)
+                        })
+                        .collect();
+                    edge_path(&deeper, side)
+                })
+                .collect()
+        };
+        let key = NSString::from_str(EDGE_KEY);
+        quietly(|| {
+            self.edge
+                .setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(side, side)));
+            self.edge.setPath(paths.first().map(|path| &***path));
+            self.edge.removeAnimationForKey(&key);
+        });
+        if self.still.get() || paths.len() < 2 {
+            return;
+        }
+        let values: Vec<_> = paths.iter().map(|path| path_object(path)).collect();
+        let wobble = keyframes(ns_string!("path"), &values, look.edge_seconds);
+        forever(&wobble);
+        wobble.setPreferredFrameRateRange(CAFrameRateRange {
+            minimum: EDGE_FRAME_RATE / 2.0,
+            maximum: EDGE_FRAME_RATE,
+            preferred: EDGE_FRAME_RATE,
+        });
+        // The loop starts on the same beat of the clock as the button's.
+        let seconds = look.edge_seconds.max(1.0);
+        let start = (CACurrentMediaTime() / seconds).floor() * seconds;
+        wobble.setBeginTime(self.edge.convertTime_fromLayer(start, None));
+        self.edge.addAnimation_forKey(&wobble, Some(&key));
     }
 
     /// Takes the colors, the line, the tempo and the figure's reach of the
     /// button's look.
     pub(crate) fn set_look(&self, look: SatelliteLook) {
         self.look.replace(look);
+        self.cache.borrow_mut().clear();
         self.paint();
         self.rest();
         self.restart();
+        self.shape_edge();
     }
 
     /// The tint's color at `share` of its stops: 0 the first, 1 the last.
@@ -341,7 +437,11 @@ impl SatelliteArt {
                 layer.setShadowOpacity(NSNumber::new_f64(shadow_alpha.clamp(0.0, 1.0)).as_f32());
                 layer.setShadowOffset(NSSize::new(0.0, -0.5));
             }
-            self.mark.setLineWidth((0.2 * mark_radius).max(MIN_LINE));
+            let width = (0.2 * mark_radius).max(MIN_LINE);
+            self.mark.setLineWidth(width);
+            // A shadow with its own path needs no offscreen pass.
+            self.mark
+                .setShadowPath(stroked(&mark_path(side), width).as_deref());
             self.mark.setShadowRadius((blur * side / 2.0).max(0.5));
             self.tint.setStartPoint(NSPoint::new(sx, sy));
             self.tint.setEndPoint(NSPoint::new(ex, ey));
@@ -418,7 +518,10 @@ impl SatelliteArt {
     /// window's view: the arm turns about the button's middle.
     pub(crate) fn aim(&self, button: NSRect, orb: NSRect) {
         let reach = self.look.borrow().figure_reach;
-        self.flight.set(Flight::new(button, orb, reach));
+        let flight = Flight::new(button, orb, reach);
+        if self.flight.replace(flight) != flight {
+            self.cache.borrow_mut().clear();
+        }
         let bounds = self.effects.bounds();
         let (cx, cy) = (
             button.origin.x + button.size.width / 2.0,
@@ -455,6 +558,21 @@ impl SatelliteArt {
             .addAnimation_forKey(&spin, Some(&NSString::from_str(TURN_KEY)));
     }
 
+    /// Swings the arm through `turns`, in radians from where it was aimed,
+    /// in `seconds`, again and again, with an orb that bounces off a screen
+    /// edge. Call it in the transaction that starts the orb's swing.
+    pub(crate) fn swing(&self, turns: &[f64], seconds: f64) {
+        if self.still.get() {
+            return;
+        }
+        let values: Vec<_> = turns.iter().map(|&turn| number(turn)).collect();
+        let swing = keyframes(ns_string!("transform.rotation.z"), &values, seconds);
+        swing.setRepeatCount(f32::INFINITY);
+        swing.setRemovedOnCompletion(false);
+        self.arm
+            .addAnimation_forKey(&swing, Some(&NSString::from_str(TURN_KEY)));
+    }
+
     /// Stops the arm's turn.
     pub(crate) fn stop_turn(&self) {
         self.arm
@@ -463,11 +581,15 @@ impl SatelliteArt {
 
     /// Sets the tempo. `still` holds everything: Reduce Motion.
     pub(crate) fn set_mood(&self, mood: Mood, still: bool) {
-        if self.mood.replace(mood) == mood && self.still.replace(still) == still {
+        let was_still = self.still.replace(still);
+        if self.mood.replace(mood) == mood && was_still == still {
             return;
         }
         self.rest();
         self.restart();
+        if was_still != still {
+            self.shape_edge();
+        }
     }
 
     pub(crate) const fn mood(&self) -> Mood {
@@ -528,9 +650,8 @@ impl SatelliteArt {
         let seconds = self.beat_length();
         let begin = self.now();
         let hues = self.hues(None);
-        let mut beats = self
-            .beat_packet
-            .motion(&self.flight.get(), Emit::Beat, hues, seconds);
+        let cached = self.cached(Emit::Beat, None, hues, seconds);
+        let mut beats = self.beat_packet.play(&cached.flight);
         beats.extend(self.landing_parts(hues.to, &samples(STEPS, landing), seconds));
         let key = NSString::from_str(BEAT_KEY);
         CATransaction::begin();
@@ -647,19 +768,20 @@ impl SatelliteArt {
     pub(crate) fn shed(&self, emit: Emit, note: Option<&NSColor>) {
         let hues = self.hues(note.map(parts));
         let seconds = emit.seconds(self.beat_length());
-        let poses = samples(STEPS, |p| landing_of(emit, p));
         if self.still.get() {
             if emit != Emit::Heard {
+                let poses = samples(STEPS, |p| landing_of(emit, p));
                 let alphas: Vec<f64> = poses.iter().map(|&(_, _, glow)| glow / 0.7).collect();
                 self.flash(hues.to, &alphas, seconds);
             }
             return;
         }
         let begin = self.now();
+        let cached = self.cached(emit, note.map(parts), hues, seconds);
         let packet = Packets::new(self.arm.bounds());
-        let flight = packet.motion(&self.flight.get(), emit, hues, seconds);
+        let flight = packet.play(&cached.flight);
         self.once(&self.arm, packet.holder(), flight, seconds);
-        self.land(hues.to, &poses, seconds);
+        self.land(&cached, seconds);
         self.on_shed.send(Shed::Once {
             begin,
             rise: SHED_SHARE * seconds,
@@ -668,8 +790,56 @@ impl SatelliteArt {
         });
     }
 
-    /// A ring and a glow of `color` in the orb, through `poses`.
-    fn land(&self, color: Rgb, poses: &[(f64, f64, f64)], seconds: f64) {
+    /// The keyframes of a pulse of `emit` in the color of `note`, from the
+    /// cache, or built now and kept.
+    fn cached(&self, emit: Emit, note: Option<Rgb>, hues: Hues, seconds: f64) -> Rc<Cached> {
+        let found = self
+            .cache
+            .borrow()
+            .iter()
+            .find(|kept| {
+                kept.emit == emit && kept.note == note && (kept.seconds - seconds).abs() < 1e-9
+            })
+            .cloned();
+        if let Some(kept) = found {
+            return kept;
+        }
+        let side = self.side.get();
+        let color = hues.to;
+        let poses = samples(STEPS, |p| landing_of(emit, p));
+        let rings: Vec<_> = poses
+            .iter()
+            .map(|&(radius, _, _)| path_object(&ring_path(side, radius * side / 2.0)))
+            .collect();
+        let ring_colors: Vec<_> = poses
+            .iter()
+            .map(|&(_, alpha, _)| color_object(&cg(ring_color(color), alpha)))
+            .collect();
+        let glows: Vec<_> = poses
+            .iter()
+            .map(|&(_, _, alpha)| color_object(&cg(color, alpha)))
+            .collect();
+        let made = Rc::new(Cached {
+            emit,
+            note,
+            seconds,
+            flight: Rc::new(Motion::new(&self.flight.get(), emit, hues, seconds)),
+            glow: vec![keyframes(ns_string!("backgroundColor"), &glows, seconds)],
+            ring: vec![
+                keyframes(ns_string!("path"), &rings, seconds),
+                keyframes(ns_string!("strokeColor"), &ring_colors, seconds),
+            ],
+        });
+        let mut cache = self.cache.borrow_mut();
+        if cache.len() >= CACHED_SHEDS {
+            cache.remove(0);
+        }
+        cache.push(Rc::clone(&made));
+        made
+    }
+
+    /// The ring and the glow of `cached` in the orb.
+    fn land(&self, cached: &Cached, seconds: f64) {
         let Some(host) = self.art.layer() else {
             return;
         };
@@ -686,33 +856,12 @@ impl SatelliteArt {
             holder.addSublayer(&glow);
             holder.addSublayer(&circle);
         });
-        let rings: Vec<_> = poses
-            .iter()
-            .map(|&(radius, _, _)| path_object(&ring_path(side, radius * side / 2.0)))
-            .collect();
-        let ring_colors: Vec<_> = poses
-            .iter()
-            .map(|&(_, alpha, _)| color_object(&cg(ring_color(color), alpha)))
-            .collect();
-        let glows: Vec<_> = poses
-            .iter()
-            .map(|&(_, _, alpha)| color_object(&cg(color, alpha)))
-            .collect();
         self.once(
             &host,
             &holder,
             vec![
-                (
-                    glow,
-                    vec![keyframes(ns_string!("backgroundColor"), &glows, seconds)],
-                ),
-                (
-                    Retained::into_super(circle),
-                    vec![
-                        keyframes(ns_string!("path"), &rings, seconds),
-                        keyframes(ns_string!("strokeColor"), &ring_colors, seconds),
-                    ],
-                ),
+                (glow, cached.glow.clone()),
+                (Retained::into_super(circle), cached.ring.clone()),
             ],
             seconds,
         );

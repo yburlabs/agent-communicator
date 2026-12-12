@@ -21,11 +21,12 @@ mod store;
 pub use activity::{
     Activity, BLOOM_SECONDS, CROSS_SHARE, Change, Coalescer, Cue, Emit, HEARD_GAP_MS,
     LINGER_SECONDS, MARK_SHARE, MAX_BEAT_SECONDS, MIN_BEAT_SECONDS, Mood, Packet, SETTLE_SECONDS,
-    SHED_SHARE, Scene, TAIL_DOTS, TAIL_LAG, THROB_END_SHARE, TRAVEL_SHARE, beat_seconds, bloom,
-    bloom_pulse, breath, edge_flash, hue_shift, landing, packet, samples, settle, tail, throb,
+    SHED_SHARE, Scene, TAIL_DOTS, TAIL_LAG, TAIL_TAPER, THROB_END_SHARE, TRAVEL_SHARE,
+    beat_seconds, bloom, bloom_pulse, breath, edge_flash, hue_shift, landing, packet, samples,
+    settle, tail, throb,
 };
 pub use mark::{FEED_MARK, Mark};
-pub use orbit::{ORBIT_SECONDS, Orbit, badge, on_orb};
+pub use orbit::{ORBIT_SECONDS, Orbit, badge, bounce, on_orb};
 pub use place::{GAP, Rect, place};
 pub use reveal::{DWELL_SECONDS, Event, GRACE_SECONDS, PANEL_MARGIN, Reveal, Stage, Step};
 pub use store::NotesFeed;

@@ -1,38 +1,45 @@
-//! The packet of a pulse: a glowing dot that peels off the button's
-//! figure, runs out through the glass, flashes on its edge and flies free
-//! to the satellite with a short fading tail.
+//! The packet of a pulse: a fine point of light that peels off the
+//! button's figure, runs out through the glass, flashes on its edge and
+//! flies free to the satellite with a long, soft tail, like a comet.
 //!
-//! Only the dots show, never a path. Each part is a shape layer whose path
-//! is a small circle and whose fill holds the opacity, so a snapshot draws
-//! any frame as still values. A motion is keyframes of those paths and
-//! fills, from the curves of `notes_feed` core.
+//! Each grain of light is a shape layer with a small fixed disc. Its
+//! position and its fill, which holds the opacity, are the keyframes, so a
+//! snapshot draws any frame as still values and the render server never
+//! builds a path again. The curves come from `notes_feed` core.
+
+use core::cell::RefCell;
 
 use objc2::Message as _;
 use objc2::rc::Retained;
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{CGColor, CGMutablePath};
-use objc2_foundation::{NSRect, NSString, ns_string};
-use objc2_quartz_core::{CAAnimation, CALayer, CAShapeLayer};
+use objc2_foundation::{NSPoint, NSRect, NSString, ns_string};
+use objc2_quartz_core::{CAAnimation, CALayer, CAReplicatorLayer, CAShapeLayer};
 
-use notes_feed::{Emit, MARK_SHARE, TAIL_DOTS, edge_flash, hue_shift, packet, samples, tail};
+use notes_feed::{
+    Emit, MARK_SHARE, TAIL_DOTS, TAIL_LAG, TAIL_TAPER, edge_flash, hue_shift, packet, samples, tail,
+};
 
 use super::draw::{
     Rgb, cg, color_object, disc_path, fill_layer, keyframes, line_layer, middle, mix, path_object,
-    quietly,
+    point, quietly,
 };
 
 /// The keyframes of a packet's motion.
 const STEPS: usize = 60;
-/// How far the halo reaches around the packet: inside the glass it is the
-/// glow of the figure, outside a soft light around the packet.
-const HALO_INSIDE: f64 = 2.4;
-const HALO_OUTSIDE: f64 = 1.9;
 /// The widest edge flash, in points, for a throb of strength 1.
-const FLASH_RADIUS: f64 = 14.0;
-/// The line of the edge flash, in points.
-const FLASH_WIDTH: f64 = 2.0;
+const FLASH_RADIUS: f64 = 9.0;
+/// The line of the edge flash, in points: a hairline.
+const FLASH_WIDTH: f64 = 0.8;
+/// How strong the edge flash is at most.
+const FLASH_ALPHA: f64 = 0.7;
+/// How much light each copy of the tail's grain loses after the one
+/// before: the tail fades to almost nothing at its end.
+const TRAIL_FADE: f32 = -0.065;
+/// The size of the tail's grains, as a share of the core.
+const TRAIL_SIZE: f64 = 0.8;
 /// How white the core of the packet is.
-const CORE_WHITE: f64 = 0.7;
+const CORE_WHITE: f64 = 0.6;
 
 /// The way of a packet, in the arm's space: out of the figure to the edge
 /// of the glass in a straight line, then on a soft arc to the edge of the
@@ -106,64 +113,117 @@ impl Hues {
     }
 }
 
-/// A circle and its color.
-type Part = (CFRetained<CGMutablePath>, Retained<CGColor>);
+/// A grain of light and its color.
+type Grain = ((f64, f64), CFRetained<CGColor>);
 
-/// One frame of a packet: the path and the color of each part.
+/// One frame of a packet: where each grain is and its color.
 struct Frame {
-    /// The halo, the head and each dot of the tail: a circle and a fill.
-    dots: Vec<Part>,
+    /// The core, then each grain of the tail.
+    grains: Vec<Grain>,
     /// The flash on the glass edge: a circle and a line color.
-    flash: Part,
+    flash: (CFRetained<CGMutablePath>, CFRetained<CGColor>),
 }
 
-/// The frame of `emit` at progress `p` on `flight`.
-fn frame(flight: &Flight, emit: Emit, hues: Hues, p: f64) -> Frame {
-    let bright = emit.brightness();
-    let radius = emit.size_pt() / 2.0;
+/// How much grain `index` keeps of the core's size: 0 is the core.
+fn taper(index: usize) -> f64 {
+    TAIL_TAPER.powi(i32::try_from(index).unwrap_or(0))
+}
+
+/// The grain `index` of the tail at progress `p`, 0 the nearest: where it
+/// is and its color. Its light carries the swell of the packet.
+fn grain(flight: &Flight, emit: Emit, hues: Hues, p: f64, index: usize) -> Grain {
+    let dot = tail(p, index);
+    let share = (dot.size / taper(index + 1)).min(1.0);
+    (
+        flight.at(dot.reach),
+        cg(hues.at(dot.reach), dot.alpha * share * emit.brightness()),
+    )
+}
+
+/// The frame of `emit` at progress `p` on `flight`, with `tails` grains of
+/// the tail: a motion needs only the first, which the replicator repeats.
+fn frame(flight: &Flight, emit: Emit, hues: Hues, p: f64, tails: usize) -> Frame {
     let head = packet(p);
     let color = hues.at(head.reach);
-    let halo = if head.reach < 1.0 {
-        HALO_INSIDE
-    } else {
-        HALO_OUTSIDE
-    };
-    let at = flight.at(head.reach);
-    let mut dots = vec![
-        (
-            disc_path(at, radius * head.size * halo),
-            cg(color, 0.55 * head.alpha * bright),
+    let mut grains = vec![(
+        flight.at(head.reach),
+        cg(
+            mix(color, (1.0, 1.0, 1.0), CORE_WHITE),
+            head.alpha * head.size.min(1.0) * emit.brightness(),
         ),
-        (
-            disc_path(at, radius * head.size),
-            cg(mix(color, (1.0, 1.0, 1.0), CORE_WHITE), head.alpha * bright),
-        ),
-    ];
-    dots.extend((0..TAIL_DOTS).map(|index| {
-        let dot = tail(p, index);
-        (
-            disc_path(flight.at(dot.reach), radius * dot.size),
-            cg(hues.at(dot.reach), dot.alpha * bright),
-        )
-    }));
+    )];
+    grains.extend((0..tails).map(|index| grain(flight, emit, hues, p, index)));
     let (grow, alpha) = edge_flash(p);
     let widest = FLASH_RADIUS * 0.5f64.mul_add(emit.throb(), 0.5);
     Frame {
-        dots,
+        grains,
         flash: (
             disc_path(flight.cross, grow * widest),
-            cg(mix(color, (1.0, 1.0, 1.0), 0.5), alpha),
+            cg(mix(color, (1.0, 1.0, 1.0), 0.5), alpha * FLASH_ALPHA),
         ),
     }
 }
 
-/// The layers of one packet: the halo, the head, the tail and the flash.
+/// The keyframes of one pulse, built once and played on any packet: the
+/// core, the first grain of the tail, which the replicator repeats, and
+/// the flash.
+#[derive(Debug)]
+pub(crate) struct Motion {
+    core: f64,
+    seconds: f64,
+    parts: [Vec<Retained<CAAnimation>>; 3],
+}
+
+impl Motion {
+    /// The motion of `emit` on `flight` in `seconds`.
+    pub(crate) fn new(flight: &Flight, emit: Emit, hues: Hues, seconds: f64) -> Self {
+        let frames = samples(STEPS, |p| frame(flight, emit, hues, p, 1));
+        let grain_parts = |index: usize| {
+            let (places, fills): (Vec<_>, Vec<_>) = frames
+                .iter()
+                .filter_map(|shown| shown.grains.get(index))
+                .map(|((x, y), fill)| (point(*x, *y), color_object(fill)))
+                .unzip();
+            vec![
+                keyframes(ns_string!("position"), &places, seconds),
+                keyframes(ns_string!("fillColor"), &fills, seconds),
+            ]
+        };
+        let (paths, lines): (Vec<_>, Vec<_>) = frames
+            .iter()
+            .map(|shown| (path_object(&shown.flash.0), color_object(&shown.flash.1)))
+            .unzip();
+        Self {
+            core: emit.size_pt() / 2.0,
+            seconds,
+            parts: [
+                grain_parts(0),
+                grain_parts(1),
+                vec![
+                    keyframes(ns_string!("path"), &paths, seconds),
+                    keyframes(ns_string!("strokeColor"), &lines, seconds),
+                ],
+            ],
+        }
+    }
+}
+
+/// A layer and its animations.
+pub(crate) type Part = (Retained<CALayer>, Vec<Retained<CAAnimation>>);
+
+/// The layers of one packet: the core, the tail and the flash. The tail is
+/// one grain that a replicator draws again and again, each copy a little
+/// later and fainter, so a pulse adds only a few animations. A grain is a
+/// small fixed disc that moves, so the render server builds no path.
 #[derive(Debug)]
 pub(crate) struct Packets {
     holder: Retained<CALayer>,
-    /// The halo, the head, then each dot of the tail.
-    dots: Vec<Retained<CAShapeLayer>>,
+    core: Retained<CAShapeLayer>,
+    trail: Retained<CAReplicatorLayer>,
+    grain: Retained<CAShapeLayer>,
     flash: Retained<CAShapeLayer>,
+    /// The grains of a still frame, for a snapshot: made on the first pose.
+    still: RefCell<Vec<Retained<CAShapeLayer>>>,
 }
 
 impl Packets {
@@ -171,16 +231,22 @@ impl Packets {
     pub(crate) fn new(bounds: NSRect) -> Self {
         let holder = CALayer::new();
         let flash = line_layer(FLASH_WIDTH);
-        let dots: Vec<_> = (0..TAIL_DOTS + 2).map(|_| fill_layer()).collect();
+        let core = fill_layer();
+        let grain = fill_layer();
+        let trail = CAReplicatorLayer::new();
+        trail.addSublayer(&grain);
+        trail.setInstanceCount(isize::try_from(TAIL_DOTS).unwrap_or(1));
+        trail.setInstanceAlphaOffset(TRAIL_FADE);
         holder.addSublayer(&flash);
-        // The tail under the halo, the head on top.
-        for dot in dots.iter().skip(2).rev().chain(dots.iter().take(2)) {
-            holder.addSublayer(dot);
-        }
+        holder.addSublayer(&trail);
+        holder.addSublayer(&core);
         let packets = Self {
             holder,
-            dots,
+            core,
+            trail,
+            grain,
             flash,
+            still: RefCell::new(Vec::new()),
         };
         packets.set_bounds(bounds);
         packets
@@ -191,12 +257,15 @@ impl Packets {
         &self.holder
     }
 
-    /// Sizes every part to `bounds`.
+    /// Sizes the holder, the tail and the flash to `bounds`. A grain has no
+    /// size: its disc is around its position.
     pub(crate) fn set_bounds(&self, bounds: NSRect) {
         quietly(|| {
             self.holder.setFrame(bounds);
-            for layer in self.dots.iter().chain([&self.flash]) {
-                layer.setFrame(bounds);
+            self.flash.setFrame(bounds);
+            self.trail.setFrame(bounds);
+            for grain in [&self.core, &self.grain] {
+                grain.setBounds(NSRect::ZERO);
             }
         });
     }
@@ -204,21 +273,49 @@ impl Packets {
     /// Draws nothing.
     pub(crate) fn clear(&self) {
         quietly(|| {
-            for layer in &self.dots {
-                layer.setPath(None);
-                layer.setFillColor(None);
+            for grain in [&self.core, &self.grain]
+                .into_iter()
+                .chain(self.still.borrow().iter())
+            {
+                grain.setFillColor(None);
             }
             self.flash.setPath(None);
             self.flash.setStrokeColor(None);
         });
     }
 
-    /// Draws the frame of `emit` at progress `p`, for a snapshot.
-    pub(crate) fn pose(&self, flight: &Flight, emit: Emit, hues: Hues, p: f64) {
-        let shown = frame(flight, emit, hues, p);
+    fn shape(&self, core: f64) {
         quietly(|| {
-            for (layer, (path, fill)) in self.dots.iter().zip(&shown.dots) {
-                layer.setPath(Some(path));
+            self.core.setPath(Some(&disc_path((0.0, 0.0), core)));
+            self.grain
+                .setPath(Some(&disc_path((0.0, 0.0), core * TRAIL_SIZE)));
+        });
+    }
+
+    /// Draws the frame of `emit` at progress `p`, for a snapshot, with a
+    /// layer for each grain: a replicator draws only on the screen.
+    pub(crate) fn pose(&self, flight: &Flight, emit: Emit, hues: Hues, p: f64) {
+        let shown = frame(flight, emit, hues, p, TAIL_DOTS);
+        let core = emit.size_pt() / 2.0;
+        self.shape(core);
+        let mut still = self.still.borrow_mut();
+        while still.len() < TAIL_DOTS {
+            let layer = fill_layer();
+            layer.setBounds(NSRect::ZERO);
+            self.holder.insertSublayer_below(&layer, Some(&self.core));
+            still.push(layer);
+        }
+        quietly(|| {
+            self.trail.setHidden(true);
+            let layers = core::iter::once(&self.core).chain(still.iter());
+            for (index, (layer, ((x, y), fill))) in layers.zip(&shown.grains).enumerate() {
+                let radius = if index == 0 {
+                    core
+                } else {
+                    core * taper(index)
+                };
+                layer.setPath(Some(&disc_path((0.0, 0.0), radius)));
+                layer.setPosition(NSPoint::new(*x, *y));
                 layer.setFillColor(Some(fill));
             }
             self.flash.setPath(Some(&shown.flash.0));
@@ -226,51 +323,26 @@ impl Packets {
         });
     }
 
-    /// The motion of `emit` in `seconds`: each part and its keyframes.
-    pub(crate) fn motion(
-        &self,
-        flight: &Flight,
-        emit: Emit,
-        hues: Hues,
-        seconds: f64,
-    ) -> Vec<(Retained<CALayer>, Vec<Retained<CAAnimation>>)> {
-        let frames = samples(STEPS, |p| frame(flight, emit, hues, p));
-        let mut parts: Vec<_> = self
-            .dots
-            .iter()
-            .enumerate()
-            .map(|(index, layer)| {
-                let (paths, fills): (Vec<_>, Vec<_>) = frames
-                    .iter()
-                    .filter_map(|shown| shown.dots.get(index))
-                    .map(|(path, fill)| (path_object(path), color_object(fill)))
-                    .unzip();
-                (
-                    super_layer(layer),
-                    vec![
-                        keyframes(ns_string!("path"), &paths, seconds),
-                        keyframes(ns_string!("fillColor"), &fills, seconds),
-                    ],
-                )
-            })
-            .collect();
-        let (paths, lines): (Vec<_>, Vec<_>) = frames
-            .iter()
-            .map(|shown| (path_object(&shown.flash.0), color_object(&shown.flash.1)))
-            .unzip();
-        parts.push((
+    /// Each part with the animations of `motion`.
+    pub(crate) fn play(&self, motion: &Motion) -> Vec<Part> {
+        self.shape(motion.core);
+        quietly(|| {
+            self.trail.setHidden(false);
+            self.trail.setInstanceDelay(TAIL_LAG * motion.seconds);
+        });
+        [
+            super_layer(&self.core),
+            super_layer(&self.grain),
             super_layer(&self.flash),
-            vec![
-                keyframes(ns_string!("path"), &paths, seconds),
-                keyframes(ns_string!("strokeColor"), &lines, seconds),
-            ],
-        ));
-        parts
+        ]
+        .into_iter()
+        .zip(motion.parts.iter().cloned())
+        .collect()
     }
 
     /// Removes the animations of `key` from every part.
     pub(crate) fn remove(&self, key: &NSString) {
-        for layer in self.dots.iter().chain([&self.flash]) {
+        for layer in [&self.core, &self.grain, &self.flash] {
             layer.removeAnimationForKey(key);
         }
     }
@@ -282,7 +354,7 @@ fn super_layer(layer: &CAShapeLayer) -> Retained<CALayer> {
 
 #[cfg(test)]
 mod tests {
-    use objc2_foundation::{NSPoint, NSSize};
+    use objc2_foundation::NSSize;
 
     use super::*;
 

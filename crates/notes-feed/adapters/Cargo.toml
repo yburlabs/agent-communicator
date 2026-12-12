@@ -110,6 +110,7 @@ objc2-quartz-core = {
     "CALayer",
     "CAMediaTiming",
     "CAMediaTimingFunction",
+    "CAReplicatorLayer",
     "CAShapeLayer",
     "CATransaction",
     "block2",

@@ -225,6 +225,9 @@ pub(crate) struct Feed {
     /// screen keeps the window where it was, so tests read this.
     placed: Cell<NSRect>,
     invisible: Cell<bool>,
+    /// The alpha of the satellite of an invisible panel: 0, or a trace for
+    /// a profile, so the render server still draws it.
+    ghost: Cell<f64>,
     morphing: Cell<bool>,
     /// The number of the last morph: a newer one makes an older end stale.
     morph: Cell<u64>,
@@ -414,6 +417,7 @@ impl Feed {
                 screen: Cell::new(None),
                 placed: Cell::new(NSRect::ZERO),
                 invisible: Cell::new(false),
+                ghost: Cell::new(0.0),
                 morphing: Cell::new(false),
                 morph: Cell::new(0),
                 shown: RefCell::new(None),
@@ -685,7 +689,7 @@ impl Feed {
         self.satellite
             .place(button, orbit.park_angle(self.visible()));
         self.on_orb.set(false);
-        self.satellite.show(0.0);
+        self.satellite.show(self.ghost.get());
         if !self.invisible.get() {
             NSAnimationContext::beginGrouping();
             NSAnimationContext::currentContext().setDuration(FADE_SECONDS);
@@ -711,7 +715,7 @@ impl Feed {
             return;
         }
         if self.on_button.get() && !self.reduce_motion() {
-            self.satellite.start_orbit();
+            self.satellite.start_orbit(self.visible());
         } else {
             self.satellite.freeze();
         }
@@ -733,7 +737,8 @@ impl Feed {
         if hit != self.on_orb.get() {
             self.on_orb.set(hit);
             // On the orb, the window takes the click and shows the tooltip.
-            self.satellite.accept_mouse(hit);
+            // An invisible test copy never takes the user's clicks.
+            self.satellite.accept_mouse(hit && !self.invisible.get());
             self.send(if hit { Event::MiniIn } else { Event::MiniOut });
         }
         if hit && click {
@@ -959,8 +964,9 @@ impl Feed {
         self.state.borrow_mut().button = button;
         if self.satellite.is_shown() {
             let orbit = Orbit::around(button);
+            let screen = self.visible();
             self.satellite
-                .follow(button, orbit.park_angle(self.visible()));
+                .follow(button, orbit.park_angle(screen), screen);
         }
         if self.stage() == Stage::Full && !self.morphing.get() {
             let frame = self.frame_for(self.window.frame().size);
@@ -1012,12 +1018,12 @@ impl Feed {
         self.satellite
             .place(button, orbit.park_angle(self.visible()));
         if !self.reduce_motion() {
-            self.satellite.start_orbit();
+            self.satellite.start_orbit(self.visible());
         }
         if self.satellite.is_shown() {
             return;
         }
-        self.satellite.show(0.0);
+        self.satellite.show(self.ghost.get());
         if !self.invisible.get() {
             NSAnimationContext::beginGrouping();
             NSAnimationContext::currentContext().setDuration(FADE_SECONDS);
@@ -2227,6 +2233,14 @@ impl FeedPanel {
         self.feed.invisible.set(true);
         self.feed.window.setAlphaValue(0.0);
         self.feed.satellite.window().setAlphaValue(0.0);
+    }
+
+    /// Shows the satellite of an invisible panel with `alpha`, so low that
+    /// the user does not see it, for a profile: the render server skips a
+    /// window of alpha 0.
+    pub fn set_ghost(&self, alpha: f64) {
+        self.feed.ghost.set(alpha);
+        self.feed.satellite.window().setAlphaValue(alpha);
     }
 
     /// Fixes the visible area of the screen, for tests: a session with no

@@ -51,6 +51,7 @@ use super::action_menu::{self, ActionMenu, ActionTarget};
 use super::aurora::{AuroraLayers, Mode, Placement};
 use super::choice_menu::{self, ChoiceMenu, ChoiceTarget};
 use super::command_menu::{self, CommandItem, CommandTarget};
+use super::edge::LiveEdge;
 use super::figure::FigureLayers;
 use super::geometry::{
     GLASS_INSET, GLASS_SIDE, PANEL_SIDE, dragged_origin, is_drag, resting_origin,
@@ -232,6 +233,10 @@ struct Ivars {
     press: Cell<Option<Press>>,
     /// Overrides the system Reduce Motion setting, for tests.
     reduce_motion: Cell<Option<bool>>,
+    /// The living edge of the glass: a mask on the stage.
+    edge: LiveEdge,
+    /// The edge holds still now, if it was shown.
+    edge_still: Cell<Option<bool>>,
     /// Writes every hover, click and look to stderr too.
     trace: Cell<bool>,
     /// A solid circle in place of the glass, for snapshots only.
@@ -463,6 +468,8 @@ impl ButtonView {
             notes_target: RefCell::new(None),
             press: Cell::new(None),
             reduce_motion: Cell::new(None),
+            edge: LiveEdge::new(GLASS_SIDE),
+            edge_still: Cell::new(None),
             trace: Cell::new(false),
             fill: OnceCell::new(),
         });
@@ -499,6 +506,9 @@ impl ButtonView {
         }
         if let Some(shape) = ivars.shape.layer() {
             shape.addSublayer(ivars.figure.root());
+        }
+        if let Some(stage) = ivars.stage.layer() {
+            ivars.edge.clip(&stage);
         }
         ivars.particles.setFrame(bounds);
         if let Some(layer) = self.layer() {
@@ -681,6 +691,10 @@ impl ButtonView {
             FADE_SECONDS
         };
         let look = ivars.look.get();
+        if ivars.edge_still.get() != Some(reduce) {
+            ivars.edge_still.set(Some(reduce));
+            ivars.edge.show(reduce);
+        }
         if from == Mode::Hover {
             self.stop_loops_smoothly(reduce);
         }
@@ -1121,6 +1135,13 @@ impl FloatingButton {
     pub fn hide_from_user(&self) {
         self.panel.setAlphaValue(0.0);
         self.panel.setIgnoresMouseEvents(true);
+    }
+
+    /// Shows a panel hidden from the user with `alpha`, so low that the user
+    /// does not see it, for a profile: the render server skips a window of
+    /// alpha 0.
+    pub fn set_ghost(&self, alpha: f64) {
+        self.panel.setAlphaValue(alpha);
     }
 
     /// Tells if the user cannot see or hit the panel, after
