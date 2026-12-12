@@ -18,11 +18,12 @@
 //! helper holds its own permission. The same lines then go over the socket.
 
 mod events;
+mod windows;
 
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -67,6 +68,15 @@ impl Rect {
     }
 }
 
+/// A window of the browser: its number for the system and its rectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window {
+    /// The number that the system gives the window.
+    pub id: u32,
+    /// Where it is, in points.
+    pub rect: Rect,
+}
+
 /// What the helper asks the system to do. A fake implements it in tests.
 pub trait Sink {
     /// Click the left button at `at`.
@@ -88,15 +98,27 @@ pub trait Sink {
 
     /// A word for the permissions, such as `access=yes`.
     fn status(&self) -> String;
+
+    /// The front window of Google Chrome, if one shows on the screen.
+    fn window(&self) -> Option<Window>;
+
+    /// Write a picture of `window` to `path`, as a PNG whose pixels are points.
+    ///
+    /// # Errors
+    ///
+    /// Gives the reason if the system refused.
+    fn capture(&mut self, window: Window, path: &Path) -> Result<(), String>;
 }
 
 /// A command that passed the parser.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Command {
     Click(Point, Rect),
     Scroll(Point, i32, Rect),
     Release,
     Status,
+    Window,
+    Capture(PathBuf),
 }
 
 /// All numbers of `words`, which hold the word `in` once. The word is dropped.
@@ -136,12 +158,36 @@ const fn rect(x: i32, y: i32, width: i32, height: i32) -> Rect {
     }
 }
 
+/// A picture goes only to a PNG file at an absolute path with no `..`.
+fn picture_path(word: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(word);
+    let plain = path.is_absolute()
+        && path.extension().is_some_and(|ext| ext == "png")
+        && !path.components().any(|part| part == Component::ParentDir);
+    plain.then_some(path)
+}
+
+fn words_of(rect: Rect) -> String {
+    format!("{} {} {} {}", rect.x, rect.y, rect.width, rect.height)
+}
+
+/// The window of the browser, or the reason the helper has none.
+fn front(sink: &dyn Sink) -> Result<Window, String> {
+    sink.window()
+        .filter(|window| window.rect.sane())
+        .ok_or_else(|| "refused no window".to_owned())
+}
+
 /// Run one line against `sink` and give the answer.
 pub fn handle(line: &str, sink: &mut dyn Sink) -> String {
     let command = match line.trim() {
         "release" => Some(Command::Release),
         "status" => Some(Command::Status),
-        other => parse(other),
+        "window" => Some(Command::Window),
+        other => match other.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["capture", word] => picture_path(word).map(Command::Capture),
+            _ => parse(other),
+        },
     };
     let Some(command) = command else {
         return "refused not a command".to_owned();
@@ -152,6 +198,14 @@ pub fn handle(line: &str, sink: &mut dyn Sink) -> String {
             "ok".to_owned()
         }
         Command::Status => format!("ok {}", sink.status()),
+        Command::Window => front(sink).map_or_else(|e| e, |w| format!("ok {}", words_of(w.rect))),
+        Command::Capture(path) => match front(sink) {
+            Err(refusal) => refusal,
+            Ok(window) => match sink.capture(window, &path) {
+                Ok(()) => format!("ok {}", words_of(window.rect)),
+                Err(why) => format!("error {why}"),
+            },
+        },
         Command::Click(at, window) => guarded(at, window, || sink.click(at)),
         Command::Scroll(at, lines, window) => {
             if lines == 0 || lines.abs() > MAX_LINES {
@@ -266,6 +320,7 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         events: Vec<String>,
+        window: Option<Window>,
     }
 
     impl Sink for Fake {
@@ -287,10 +342,30 @@ mod tests {
         fn status(&self) -> String {
             "access=yes".to_owned()
         }
+
+        fn window(&self) -> Option<Window> {
+            self.window
+        }
+
+        fn capture(&mut self, window: Window, path: &Path) -> Result<(), String> {
+            self.events
+                .push(format!("capture {} {}", window.id, path.display()));
+            Ok(())
+        }
+    }
+
+    fn chrome() -> Window {
+        Window {
+            id: 77,
+            rect: rect(100, 50, 800, 600),
+        }
     }
 
     fn run_lines(lines: &str) -> (String, Vec<String>) {
-        let mut fake = Fake::default();
+        let mut fake = Fake {
+            window: Some(chrome()),
+            ..Fake::default()
+        };
         let mut out = Vec::new();
         serve(lines.as_bytes(), &mut out, &mut fake);
         (String::from_utf8(out).unwrap(), fake.events)
@@ -423,6 +498,44 @@ mod tests {
         let result = serve_socket(&path, Duration::from_millis(100), &mut Fake::default());
         assert_eq!(result, Err("the app did not connect".to_owned()));
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn the_window_and_a_capture_answer_with_the_rectangle() {
+        let (answers, events) = run_lines("window\ncapture /tmp/a.png\n");
+        assert_eq!(answers, "ok 100 50 800 600\nok 100 50 800 600\n");
+        assert_eq!(events, ["capture 77 /tmp/a.png", "release"]);
+    }
+
+    #[test]
+    fn without_a_window_nothing_is_captured() {
+        let mut fake = Fake::default();
+        let mut out = Vec::new();
+        serve(
+            b"window\ncapture /tmp/a.png\n".as_slice(),
+            &mut out,
+            &mut fake,
+        );
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "refused no window\nrefused no window\n"
+        );
+        assert_eq!(fake.events, ["release"]);
+    }
+
+    #[test]
+    fn a_picture_goes_only_to_a_png_file_at_a_plain_absolute_path() {
+        for line in [
+            "capture a.png",
+            "capture /tmp/a.jpg",
+            "capture /tmp/../etc/a.png",
+            "capture /tmp/a.png /tmp/b.png",
+            "capture",
+        ] {
+            let (answers, events) = run_lines(&format!("{line}\n"));
+            assert_eq!(answers, "refused not a command\n", "{line}");
+            assert_eq!(events, ["release"], "{line}");
+        }
     }
 
     #[test]
