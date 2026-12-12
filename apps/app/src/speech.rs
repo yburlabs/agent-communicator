@@ -26,6 +26,12 @@ fn catalog() -> Option<&'static Catalog> {
         .as_ref()
 }
 
+/// The store of models of the running bundle.
+pub(crate) fn model_store(data_dir: &Path) -> Option<Arc<dyn ModelStore>> {
+    let exe = std::env::current_exe().ok()?;
+    model_store_in(exe.parent()?, data_dir)
+}
+
 /// The store of models, with the tools of the bundle whose programs are in `macos`.
 fn model_store_in(macos: &Path, data_dir: &Path) -> Option<Arc<dyn ModelStore>> {
     let bundled = macos

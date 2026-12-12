@@ -35,21 +35,21 @@ stops. The app keeps only text, never audio.
 - The app does not open the microphone of a Bluetooth device. Opening it
   makes macOS switch the headset to the call profile: mono sound, lower
   quality, own volume. An app channel still hears what the headset plays.
-- The menu item "Микрофон Bluetooth-наушников" turns them on (off by
-  default). The file `bluetooth-input` holds the choice.
+- The item "Микрофон Bluetooth-наушников" turns them on (default off). The
+  file `bluetooth-input` holds it.
 
 ## Files
 
 - The journal is `transcripts.sqlite` in
   `~/Library/Application Support/<bundle id>/`, one for each app.
-- The models are in `Contents/Resources/models/`. `mise run models:fetch`
-  downloads them and checks their sha256 from `models.toml`.
+- Bundled models: `Contents/Resources/models/`. The recognizer is an
+  `asr` entry (`asr.rs`), tinyasr by default. The menu «Модель распознавания»
+  sets `asr-model`, and `Voice::restart` reopens the channels.
 
 ## Try it
 
-1. Run `mise run app:install`, click the button, and allow the microphone
-   and system audio.
-2. Speak, or play a video. Click the button again. Show the last 10 turns:
+1. Run `mise run app:install`, click the button, allow microphone and audio.
+2. Speak, or play a video. Click again. Show the last 10 turns:
 
 ```sh
 dir=~/Library/Application\ Support/com.yburlabs.agent-communicator.dev
